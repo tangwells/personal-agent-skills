@@ -22,10 +22,10 @@ argument-hint: "要蒸馏的材料、摘录范围或学习目标"
 确定一个材料范围：一章、一节、若干页、一个完整摘录分支或用户指定的一组节点。优先运行只读预检脚本收集材料正文、锚点、树上下文与元数据状态：
 
 ```sh
-bash scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...]
+bash scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...] > <work_dir>/preflight.json
 ```
 
-范围跨度过大时先拆成批次；**同章多卡批处理**：若同一学习集、同一章节或同一父分支下连续有多张摘录卡需要蒸馏（`sameSectionBatchable: true`），优先合并传入 `preflight-note.sh --note <id1> --note <id2> ...` 统一收集上下文，并在后续按来源卡分组评审，通过后再按各卡 `sourceNoteId` 逐组写入，避免逐卡重复派发子代理。
+将预检结果保存为 `<work_dir>/preflight.json`（位于临时目录或会话目录，不落入知识库或技能目录），供第 3 步 HTML 评审视图直接合并原文摘录与 7 项预检状态。范围跨度过大时先拆成批次；**同章多卡批处理**：若同一学习集、同一章节或同一父分支下连续有多张摘录卡需要蒸馏（`sameSectionBatchable: true`），优先合并传入 `preflight-note.sh --note <id1> --note <id2> ...` 统一收集上下文，并在后续按来源卡分组评审，通过后再按各卡 `sourceNoteId` 逐组写入，避免逐卡重复派发子代理。
 
 读取上下文时，若当前摘录来自扫描件且文字层可靠性存疑，或 `suspiciousChars` 检出疑似 PDF 编码/OCR 误识字符（如 `昀`、替换符或私用区字符），或用户说明同一父节点下的相邻卡片已人工复核，可读取直接父卡与相邻兄弟/子卡；核对精确措辞和扫描误识时，以页面图片优先。兄弟卡属于人工蒸馏结果，不是原书直接陈述，凡判断只能由其支持时，先扩大材料边界。证据角色的完整盘点见 [references/candidate-coverage.md](references/candidate-coverage.md)。
 
@@ -43,15 +43,15 @@ bash scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...]
 
 ## 3. 盘点覆盖、生成并评审初版命题
 
-读取 [references/candidate-review-template.md](references/candidate-review-template.md)，严格按模板输出候选、评估行、分隔线、固定 Q1–Q3 和条件性阻塞问题。候选正文统一使用 `text` 代码围栏；模板负责固定跨会话的输出形态，不自行增删候选结构、三个固定问题或视觉分隔。
+默认采用**交互式三栏 HTML 评审视图**（左栏「原文摘录」→ 中栏「陈述性命题 / 脑图正文 / 闪卡背面」→ 右栏「复习出题面 / 闪卡正面」），完整结构与回执规范见 [references/html-review-spec.md](references/html-review-spec.md)。仅当环境无法打开 HTML 或用户明确要求纯文本输出时，才回退使用 [references/candidate-review-template.md](references/candidate-review-template.md)。
 
 **正背面分离约定（不影响题型路由）**：按认知目标路由为 **QA** 与 **Choice** 的卡片，默认均采用**正面出题、背面陈述性命题**双字段输出——QA 复习卡正面保留独立、无歧义的问题；Choice 复习卡正面保留带 `（**字母**）` 粗体挖空答案提示的选择题干与 `A.–D.` 四选项且**严禁包含 `解析：`**（避免正面泄密）；两者的脑图卡背面均保留可独立阅读的完整陈述性命题（含 `**核心信息**` 标记），作为答案核对与知识树浏览正文，避免问答体或选择题结构混入知识树影响阅读；路由为 **Cloze** 的卡片天然是带 `**挖空**` 的陈述句，无需拆分正背面。
 
 先按 cognitive prompt 和 candidate-coverage 理解材料。生成候选前，盘点每个真值判断的认知作用及其检索方向，明确记录纳入、作为补充或排除的理由。压缩候选时必须复核定义、比较、误解、边界和应用是否仍可分别判断；关系本身若有独立学习价值，不能只藏在另一张卡的答案或解析里。
 
-候选数量不是质量指标。不要为了减少数量而删除独立判断，也不要为了覆盖栏目而拆出低价值术语卡。随后按 cognitive prompt 生成初版候选，并在模板的覆盖摘要中交代主要命题的纳入与排除。
+候选数量不是质量指标。不要为了减少数量而删除独立判断，也不要为了覆盖栏目而拆出低价值术语卡。随后按 cognitive prompt 生成初版候选与 `review-draft.json`（为每张候选及关键排除项标注原文逐字 `sources[].quote`，以支持左→中溯源高亮与 SVG 连线）。
 
-评审输出前结合 `preflight-note.sh` 回执完成 7 项来源预检：
+评审输出前结合 `preflight.json` 完成 7 项来源预检：
 
 - 来源卡是否有可用页面锚点与父卡上下文；
 - 来源卡是否有完整 `Reference / Section / Topic` 评论；
@@ -61,20 +61,32 @@ bash scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...]
 - 目标 Inbox 节点是否可唯一解析（`inboxTarget.status == "unique"`，默认 `知识树 / inbox`；不可唯一解析时需用户指定 `--inbox-note`/`inboxNoteId` 或显式跳过）；
 - 色板 `colorIndex=8` 是否仍为默认橙色 `#FF8000`，以及来源卡当前颜色（`sourceColor`：浅黄色 `0` 将在全部写入与验收通过后切换为橙色 `8`，非浅黄且非橙则按 `sourceColorWarning` 提示并在写入时跳过改色）。
 
-预检只读。若 `suspiciousChars` 命中疑似编码误识字符，在输入包中注明修正建议并按需核对页面图片。每项需要用户决定才能安全写入的阻塞，按模板从 Q4 起单独追加一个问题；没有阻塞时，在 Q3 后以 `前置检查全部通过。` 收尾。此阶段不修复元数据、不生成 IR、不调用写入脚本，也不修改 MarginNote。
+预检只读。若 `suspiciousChars` 命中疑似编码误识字符，在输入包中注明修正建议并按需核对页面图片。生成 `review-draft.json` 后运行：
 
-每个问题都给出推荐答案；用户回复“采用默认”即接受当前推荐集、推荐倾向、原子化结论和已有阻塞项的推荐处理并完成评审门。用户要求改写、增减候选、切换命题倾向或阻塞处理方式时，重新评估整组候选，并再次从模板开头完整输出，不能只修改局部问题或直接写入。
+```sh
+python3 scripts/render-review-html.py \
+  --preflight <work_dir>/preflight.json \
+  --draft <work_dir>/review-draft.json \
+  --out "${TMPDIR:-/tmp}/mn-distill-review-$(date +%Y%m%d-%H%M%S).html"
+```
+
+核对回执确保 `unmatchedQuotes == []` 且 `mechanicIssues == []`（若有未匹配引用或格式问题，先修正 `review-draft.json` 并重新渲染），随后在 macOS 执行 `open <html_path>` 打开页面。对话中**只输出极简摘要**（材料范围、候选数量与题型分布、7 项预检/阻塞提示、HTML 可点击路径、`本轮没有写入卡片。` 及操作引导），不重复输出长正文。此阶段不修复元数据、不生成 IR、不调用写入脚本，也不修改 MarginNote。
+
+**回执智能分流**：
+- 用户回复 **“采用默认”**：接受推荐保留集与默认预检/阻塞处理，直接进入第 4 步；
+- 用户粘贴 HTML **「定稿，可直接校验写入」** 回执（仅含保留/舍弃、阻塞选择或用户在页内亲自改好的最终文案，无 AI 改写意见）：直接以回执中最新文案组装最小 IR，运行 `audit-candidates.rb` 通过后进入第 4 步写入，不再出第二版 HTML；
+- 用户粘贴 **「需 AI 修订并重新生成 HTML」** 回执或在对话提出改写/扩写/重新拆并意见：重新评估整组候选，更新 `review-draft.json` 并使用 `--revision <N+1>` 重新渲染 HTML 打开二审。
 
 ### 算力分流
 
 本步推荐模型为 Gemini 4 Neon 级；高难专著、论文或需结合页面图片核对措辞时为 Carbon 级。主对话已运行在 Neon、Carbon 或同级强模型上，或运行环境不支持指定模型档位的子代理时，主对话直接执行本步。
 
-主对话运行在轻量档（如 Gemini 4 Hydrogen、Flash 系）时，把“覆盖盘点 → 初版候选 → 评审模板输出”委派给强档子代理：
+主对话运行在轻量档（如 Gemini 4 Hydrogen、Flash 系）时，把“覆盖盘点 → 初版候选 → `review-draft.json`”委派给强档子代理：
 
 - **调用**：Antigravity 用 `invoke_subagent`，`TypeName: "research"`（只读），`Model: "pro"`；其他运行环境用其等价的只读子代理与最高推理档。子代理调用无法单独设置思考等级，深度由 `pro` 档位和下方“逐条盘点”要求承担。
-- **主对话先完成**：第 1–2 步、来源预检（优先运行 `preflight-note.sh`，子代理不连接 MN）。把材料正文、上下文及证据角色、学习目的、读者水平、排除项、预检结论（含 `reviewDeck`、`inboxTarget`、`sourceColor` 与 `suspiciousChars`）写成一个输入包文件，放在当前会话临时目录（Antigravity 为 `<artifact dir>/scratch/`）。
-- **交给子代理**：输入包绝对路径，以及本 skill 目录下 `references/cognitive-card-prompt.md`、`references/candidate-coverage.md`、`references/candidate-review-template.md` 的绝对路径。要求它完整读取三份规范，逐条盘点每个真值判断的纳入、补充或排除理由，并在发送前自检全部措辞、错别字与模板结构，**仅在完全就绪后通过单条最终消息一次性输出完整模板**（不发局部勘误或二次重发），预检阻塞从 Q4 起追加。子代理只返回评审输出，不写任何文件、不调用 Bridge。
-- **主对话收回后**：核对输出覆盖输入包中的全部判断、模板结构完整，再原样展示给用户。用户要求改写时，用 `send_message` 发给同一子代理，让它重新完整输出整组候选。
+- **主对话先完成**：第 1–2 步、来源预检（运行 `preflight-note.sh` 并保存 `<work_dir>/preflight.json`，子代理不连接 MN）。把材料正文、上下文及证据角色、学习目的、读者水平、排除项、预检结论（含 `reviewDeck`、`inboxTarget`、`sourceColor` 与 `suspiciousChars`）写成一个输入包文件，放在当前会话临时目录（Antigravity 为 `<artifact dir>/scratch/`）。
+- **交给子代理**：输入包绝对路径，以及本 skill 目录下 `references/cognitive-card-prompt.md`、`references/candidate-coverage.md`、`references/html-review-spec.md` 的绝对路径。要求它完整读取三份规范，逐条盘点每个真值判断的纳入、补充或排除理由，并在发送前自检全部措辞、原文 `quote` 逐字匹配与正背面格式，**仅在完全就绪后通过单条最终消息一次性输出完整 `review-draft.json`**（不发局部勘误或二次重发）。子代理只返回 JSON，不写任何文件、不调用 Bridge。
+- **主对话收回后**：核对 JSON 覆盖输入包中的全部判断，写入 `<work_dir>/review-draft.json` 后运行 `render-review-html.py`（核对 `unmatchedQuotes == []`、`mechanicIssues == []`），打开 HTML 并在对话输出极简摘要。若需 AI 修订，用 `send_message` 发给同一子代理，让它重新完整输出更新后的 `review-draft.json`，再以 `--revision <N+1>` 重新渲染。
 - **回退**：子代理报错、读不到规范或输出不完整时，告知用户，由主对话按本节规范直接执行。
 
 评审门之后的 IR 生成、审计脚本和写入始终由主对话执行。

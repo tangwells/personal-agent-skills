@@ -31,6 +31,10 @@ description: "通过 MarginNote CLI 连接用户的 MarginNote，读取资料、
 4. 用同一连接读取 `GET /guide` 和 `GET /capabilities`。**每次新会话都要加载当前运行时规程**；
    在完整读取所需规程前，不调用业务接口。业务参数、确认规则、平台限制均以这两份响应为准。
    会话中 App 重启、实例改变或版本/hash 改变时，再取一次；长任务重连先核对任务状态。
+   规程分两层：`GET /guide` 无参返回 Root（日常规程，必须整页读完）；任务落到 Root 末尾索引列出的
+   低频场景时，再取 `GET /guide?topic=<name>`（`export`、`display`、`review`、`advanced`），或用
+   `GET /guide?full=1` 一次取全量。MCP 对应 `mn_guide(topic="<name>")` / `mn_guide(full=true)`。
+   非法 topic 返回 422，不会回退成 Root；旧 App 不认这些参数时返回的就是整份旧规程，可直接使用。
 5. 不把最新版手册中的功能强加给旧 App。缺少端点、规程读取失败或返回截断时，先补全说明或
    报告版本/连接限制，不找仓库脚本兜底、不猜写接口。旧服务没有 `/guide` 时只做连接诊断，
    请求更新 App 或由支持人员提供匹配的规程。

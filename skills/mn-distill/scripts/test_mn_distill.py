@@ -17,6 +17,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PREFLIGHT_SH = os.path.join(SCRIPT_DIR, "preflight-note.sh")
 WRITE_SH = os.path.join(SCRIPT_DIR, "write-atomic-cards.sh")
 AUDIT_RB = os.path.join(SCRIPT_DIR, "audit-candidates.rb")
+RENDER_HTML_PY = os.path.join(SCRIPT_DIR, "render-review-html.py")
 
 SOURCE_TOPIC_ID = "TOPIC-2026"
 SOURCE_STUDY_SET_TITLE = "2026"
@@ -649,6 +650,237 @@ class MnDistillTests(unittest.TestCase):
         self.assertEqual(res["failedStep"], "copy-to-inbox")
         self.assertFalse(any(p == "/bridge/v1/notes/metadata" for _, p, _ in self.state.requests))
         self.assertEqual(self.state.notes[SOURCE_NOTE_ID]["metadata"]["colorIndex"], 0)
+
+
+class TestRenderReviewHtml(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="mn-distill-html-test-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _write_json(self, name, obj):
+        path = os.path.join(self.tmp_dir, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, ensure_ascii=False)
+        return path
+
+    def _run_render(self, draft_obj, preflight_obj=None, revision=1):
+        draft_path = self._write_json("draft.json", draft_obj)
+        html_out = os.path.join(self.tmp_dir, "review.html")
+        cmd = ["python3", RENDER_HTML_PY, "--draft", draft_path, "--out", html_out, "--revision", str(revision)]
+        if preflight_obj is not None:
+            pf_path = self._write_json("preflight.json", preflight_obj)
+            cmd.extend(["--preflight", pf_path])
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=f"STDERR:\n{proc.stderr}\nSTDOUT:\n{proc.stdout}")
+        receipt = json.loads(proc.stdout)
+        with open(html_out, "r", encoding="utf-8") as fh:
+            html_text = fh.read()
+        return receipt, html_text
+
+    def _extract_payload(self, html_text):
+        marker = '<script id="review-payload" type="application/json">'
+        start = html_text.index(marker) + len(marker)
+        end = html_text.index("</script>", start)
+        raw = html_text[start:end].replace("<\\/", "</").replace("<\\!--", "<!--")
+        return json.loads(raw)
+
+    def test_single_note_preflight_merge_overlapping_and_ocr(self):
+        preflight = {
+            "ok": True,
+            "notes": [
+                {
+                    "noteid": SOURCE_NOTE_ID,
+                    "found": True,
+                    "studySetTitle": "2026",
+                    "section": "第1章 > 监督学习",
+                    "anchorOk": True,
+                    "sourceAnchor": {"bookmd5": BOOK_MD5, "page": 12, "hasExcerpt": True},
+                    "excerpts": [
+                        {
+                            "index": 0,
+                            "text": "分类使用带标签样例预测类别；逻辑回归因输出类别概率而常用于分类。某历史年份仅作背景昀。",
+                        }
+                    ],
+                    "metadata": {"complete": True},
+                    "suspiciousChars": [{"char": "昀", "excerptIndex": 0, "snippet": "仅作背景昀。"}],
+                    "palette": {"lightGreenOk": True, "orangeOk": True, "colorIndex1Hex": "#BEFFBE", "colorIndex8Hex": "#FF8000"},
+                    "sourceColor": {"colorIndex": 0, "isLightYellow": True, "isOrange": False},
+                    "reviewDeck": {"status": "unique", "deckId": DECK_ID, "title": "2026"},
+                    "inboxTarget": {"status": "unique", "noteid": INBOX_NOTE_ID, "studySetTitle": "知识树", "title": "inbox"},
+                    "blockers": [],
+                }
+            ],
+        }
+        draft = {
+            "title": "监督学习基础",
+            "scope": "第1章 > 监督学习",
+            "groups": [
+                {
+                    "sourceNoteId": f"marginnote4app://note/{SOURCE_NOTE_ID}/{SOURCE_TOPIC_ID}",
+                    "coverage": [
+                        {
+                            "id": "cov-excl",
+                            "judgement": "历史年份背景",
+                            "evidenceRole": "当前摘录",
+                            "cognitiveRole": "背景",
+                            "disposition": "exclude",
+                            "targetCardIds": [],
+                            "reason": "纯背景",
+                            "sources": [{"excerptIndex": 0, "quote": "某历史年份仅作背景"}],
+                        }
+                    ],
+                    "cards": [
+                        {
+                            "id": "A",
+                            "title": "分类定义",
+                            "type": "qa",
+                            "question": "分类使用什么数据并预测什么？",
+                            "body": "分类使用**带标签样例**预测**离散类别**。",
+                            "evaluation": {"status": "通过", "reason": "清晰"},
+                            "sources": [{"excerptIndex": 0, "quote": "分类使用带标签样例预测类别"}],
+                        },
+                        {
+                            "id": "B",
+                            "title": "逻辑回归定位",
+                            "type": "cloze",
+                            "body": "逻辑回归因输出 **类别概率** 而常用于分类。",
+                            "evaluation": {"status": "通过", "reason": "准确"},
+                            "sources": [
+                                {"excerptIndex": 0, "quote": "带标签样例预测类别"},
+                                {"excerptIndex": 0, "quote": "逻辑回归因输出类别概率而常用于分类"},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+        receipt, html_text = self._run_render(draft, preflight)
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt["unmatchedQuotes"], [])
+        self.assertEqual(receipt["mechanicIssues"], [])
+        self.assertIn("左栏 · 原文摘录", html_text)
+        self.assertIn("中栏 · 陈述性命题", html_text)
+        self.assertIn("右栏 · 复习出题面", html_text)
+
+        payload = self._extract_payload(html_text)
+        segs = payload["groups"][0]["excerpts"][0]["segments"]
+        self.assertTrue(any(set(s["cardIds"]) == {"A", "B"} for s in segs))
+        self.assertTrue(any("cov-excl" in s["covIds"] for s in segs))
+        self.assertTrue(any(s["isOcr"] and s["text"] == "昀" for s in segs))
+
+    def test_multi_note_batch(self):
+        preflight = {
+            "ok": True,
+            "notes": [
+                {"noteid": "N1", "found": True, "section": "节1", "excerpts": [{"index": 0, "text": "第一段原文内容。"}], "blockers": []},
+                {"noteid": "N2", "found": True, "section": "节1", "excerpts": [{"index": 0, "text": "第二段原文内容。"}], "blockers": []},
+            ],
+        }
+        draft = {
+            "title": "批处理测试",
+            "groups": [
+                {
+                    "sourceNoteId": "N1",
+                    "cards": [{"id": "A", "type": "cloze", "body": "第一段 **原文内容**。", "sources": [{"excerptIndex": 0, "quote": "第一段原文内容"}]}],
+                },
+                {
+                    "sourceNoteId": "N2",
+                    "cards": [{"id": "A", "type": "cloze", "body": "第二段 **原文内容**。", "sources": [{"excerptIndex": 0, "quote": "第二段原文内容"}]}],
+                },
+            ],
+        }
+        receipt, html_text = self._run_render(draft, preflight)
+        self.assertEqual(receipt["groupCount"], 2)
+        self.assertEqual(receipt["cardCount"], 2)
+        self.assertEqual(receipt["unmatchedQuotes"], [])
+        payload = self._extract_payload(html_text)
+        self.assertEqual(len(payload["groups"]), 2)
+        self.assertIn("第一段原文内容。", payload["groups"][0]["excerpts"][0]["text"])
+        self.assertIn("第二段原文内容。", payload["groups"][1]["excerpts"][0]["text"])
+
+    def test_fuzzy_quote_match_and_unmatched_report(self):
+        draft = {
+            "sourceNoteId": "N1",
+            "excerpts": [{"index": 0, "text": "模型   使用 “带标签” 样本—进行训练。"}],
+            "cards": [
+                {
+                    "id": "A",
+                    "type": "cloze",
+                    "body": "模型使用 **带标签样本** 训练。",
+                    "sources": [
+                        {"excerptIndex": 0, "quote": '…使用 "带标签" 样本–进行训练…'},
+                        {"excerptIndex": 0, "quote": "完全不存在于原文的句子"},
+                    ],
+                }
+            ],
+        }
+        receipt, _ = self._run_render(draft)
+        self.assertEqual(len(receipt["unmatchedQuotes"]), 1)
+        self.assertEqual(receipt["unmatchedQuotes"][0]["quote"], "完全不存在于原文的句子")
+
+    def test_mechanic_issues_and_blocker_autosynthesis(self):
+        preflight = {
+            "ok": True,
+            "notes": [
+                {
+                    "noteid": "N1",
+                    "found": True,
+                    "excerpts": [{"index": 0, "text": "测试原文。"}],
+                    "blockers": ["学习集「2026」缺少唯一同名复习卡组", "无法定位目标 Inbox 节点"],
+                }
+            ],
+        }
+        draft = {
+            "sourceNoteId": "N1",
+            "cards": [
+                {
+                    "id": "A",
+                    "type": "choice",
+                    "question": "Q: 测试题？（**B**）\n\nA. 一\nB. 二\nC. 三\nD. 四\n\n解析：正面泄密。",
+                    "body": "缺少加粗的背面。",
+                    "sources": [{"excerptIndex": 0, "quote": "测试原文"}],
+                }
+            ],
+        }
+        receipt, html_text = self._run_render(draft, preflight)
+        self.assertGreaterEqual(len(receipt["mechanicIssues"]), 2)
+        self.assertEqual(receipt["blockerCount"], 2)
+        payload = self._extract_payload(html_text)
+        self.assertEqual([b["id"] for b in payload["decisions"]["blockers"]], ["Q4", "Q5"])
+
+    def test_xss_and_script_closing_safety(self):
+        draft = {
+            "title": '<script>alert("xss")</script>',
+            "sourceNoteId": "N1",
+            "excerpts": [{"index": 0, "text": "原文含 </script><script>alert(1)</script> 字符。"}],
+            "cards": [
+                {
+                    "id": "A",
+                    "type": "cloze",
+                    "body": "注意 **</script><img onerror=alert(1)>** 的转义。",
+                    "sources": [{"excerptIndex": 0, "quote": "原文含 </script>"}],
+                }
+            ],
+        }
+        receipt, html_text = self._run_render(draft)
+        self.assertTrue(receipt["ok"])
+        self.assertNotIn('<script>alert("xss")</script>', html_text)
+        payload = self._extract_payload(html_text)
+        self.assertIn("</script>", payload["groups"][0]["excerpts"][0]["text"])
+
+    def test_standalone_shorthand_without_preflight(self):
+        draft = {
+            "sourceNoteId": "STANDALONE-1",
+            "excerpts": [{"index": 0, "text": "独立运行无需 preflight。"}],
+            "cards": [{"id": "A", "type": "cloze", "body": "独立运行 **无需 preflight**。", "sources": [{"excerptIndex": 0, "quote": "独立运行无需 preflight"}]}],
+        }
+        receipt, _ = self._run_render(draft, preflight_obj=None, revision=2)
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt["revision"], 2)
+        self.assertEqual(receipt["groupCount"], 1)
+        self.assertEqual(receipt["unmatchedQuotes"], [])
 
 
 if __name__ == "__main__":
