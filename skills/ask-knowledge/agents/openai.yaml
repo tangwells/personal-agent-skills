@@ -1,0 +1,5 @@
+interface:
+  display_name: "Ask Knowledge"
+  short_description: "Find the right knowledge workflow"
+policy:
+  allow_implicit_invocation: false

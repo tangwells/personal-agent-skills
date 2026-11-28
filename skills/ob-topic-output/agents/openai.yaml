@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 课题输出"
+  short_description: "把已连接知识综合为 Obsidian 课题文件"
+policy:
+  allow_implicit_invocation: false

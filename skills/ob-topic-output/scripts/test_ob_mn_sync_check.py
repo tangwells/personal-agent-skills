@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Unit tests for ob_mn_sync_check.py using temporary vaults and mock MN indices."""
+
+import datetime
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ob_mn_sync_check as sync_check  # noqa: E402
+
+
+ROOT_A = "11111111-1111-1111-1111-111111111111"
+CARD_A1 = "11111111-1111-1111-1111-111111111112"
+CARD_A2 = "11111111-1111-1111-1111-111111111113"
+CARD_DELETED = "11111111-1111-1111-1111-111111119999"
+
+ROOT_B = "22222222-2222-2222-2222-222222222221"
+CARD_B1 = "22222222-2222-2222-2222-222222222222"
+
+ROOT_C = "33333333-3333-3333-3333-333333333331"
+CARD_C1 = "33333333-3333-3333-3333-333333333332"
+
+ROOT_D = "44444444-4444-4444-4444-444444444441"
+CARD_D1 = "44444444-4444-4444-4444-444444444442"
+
+ROOT_INBOX = "99999999-9999-9999-9999-999999999991"
+CARD_INBOX = "99999999-9999-9999-9999-999999999992"
+
+
+def make_moc_data():
+    return {
+        "studySet": "知识树",
+        "topicid": "TOPIC-1",
+        "nodes": [
+            {
+                "noteid": ROOT_A.lower(),
+                "parent": None,
+                "title": "过拟合；Overfitting",
+                "bodyPreview": "",
+                "bodyText": "",
+                "origin": "",
+            },
+            {
+                "noteid": CARD_A1,
+                "parent": ROOT_A,
+                "title": "过拟合定义",
+                "bodyPreview": "模型相对于训练数据过于复杂",
+                "bodyText": "模型相对于训练数据过于复杂",
+                "origin": "《机器学习实战》 · p.49",
+            },
+            {
+                "noteid": CARD_A2,
+                "parent": ROOT_A,
+                "title": "早停边界",
+                "bodyPreview": "验证误差回升时停止训练",
+                "bodyText": "验证误差回升时停止训练",
+                "origin": "《深度学习》 · p.210",
+            },
+            {
+                "noteid": ROOT_B,
+                "parent": None,
+                "title": "正则化",
+                "bodyPreview": "",
+                "bodyText": "",
+                "origin": "",
+            },
+            {
+                "noteid": CARD_B1,
+                "parent": ROOT_B,
+                "title": "L2惩罚项",
+                "bodyPreview": "通过权重衰减限制复杂度",
+                "bodyText": "通过权重衰减限制复杂度",
+                "origin": "《机器学习实战》 · p.52",
+            },
+            {
+                "noteid": ROOT_C,
+                "parent": None,
+                "title": "数据建模",
+                "bodyPreview": "",
+                "bodyText": "",
+                "origin": "",
+            },
+            {
+                "noteid": CARD_C1,
+                "parent": ROOT_C,
+                "title": "范式折中",
+                "bodyPreview": "高并发查询需适度反规范化",
+                "bodyText": "高并发查询需适度反规范化",
+                "origin": "《数据密集型应用》 · p.35",
+            },
+            {
+                "noteid": ROOT_D,
+                "parent": None,
+                "title": "未挂载储备主题",
+                "bodyPreview": "",
+                "bodyText": "",
+                "origin": "",
+            },
+            {
+                "noteid": CARD_D1,
+                "parent": ROOT_D,
+                "title": "独立原子命题",
+                "bodyPreview": "这是一条纯储备卡片",
+                "bodyText": "这是一条纯储备卡片",
+                "origin": "",
+            },
+            {
+                "noteid": ROOT_INBOX,
+                "parent": None,
+                "title": "inbox",
+                "bodyPreview": "",
+                "bodyText": "",
+                "origin": "",
+            },
+            {
+                "noteid": CARD_INBOX,
+                "parent": ROOT_INBOX,
+                "title": "待审卡",
+                "bodyPreview": "不应参与 OB 匹配",
+                "bodyText": "不应参与 OB 匹配",
+                "origin": "",
+            },
+        ],
+    }
+
+
+def make_rel_data():
+    return {
+        "studySet": "知识树",
+        "topicid": "TOPIC-1",
+        "relations": [
+            {
+                "edgeId": "edge-conflict-1",
+                "owner_noteid": CARD_B1,
+                "source": {"noteid": CARD_B1, "title": "L2惩罚项", "preview": ""},
+                "target": {"noteid": CARD_A1, "title": "过拟合定义", "preview": ""},
+                "relation": "冲突/反驳",
+                "arrow": "→",
+                "display": "过拟合定义",
+                "qualifier": "依据：过参数化阶段双下降现象修正单纯参数约束假设",
+            },
+            {
+                "edgeId": "edge-causal-1",
+                "owner_noteid": ROOT_B,
+                "source": {"noteid": ROOT_B, "title": "正则化", "preview": ""},
+                "target": {"noteid": ROOT_A, "title": "过拟合", "preview": ""},
+                "relation": "因果",
+                "arrow": "→",
+                "display": "过拟合",
+                "qualifier": "",
+            },
+        ],
+    }
+
+
+class TestObMnSyncCheck(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.vault = self.root / "vault"
+        (self.vault / "05_Study").mkdir(parents=True)
+        (self.vault / "04_Project").mkdir(parents=True)
+
+        self.moc_path = self.root / "moc-index.json"
+        self.rel_path = self.root / "relations.json"
+        self.moc_path.write_text(
+            json.dumps(make_moc_data(), ensure_ascii=False), encoding="utf-8"
+        )
+        self.rel_path.write_text(
+            json.dumps(make_rel_data(), ensure_ascii=False), encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def run_check(self, roots=None, tag_filter=None):
+        moc_data, rel_data = sync_check.load_indices(
+            str(self.moc_path), str(self.rel_path), "知识树"
+        )
+        graph = sync_check.build_mn_graph(moc_data, rel_data)
+        studies = sync_check.scan_study_notes(
+            self.vault, graph["top_roots_by_id"], tag_filter=tag_filter
+        )
+        sync_check.scan_projects_and_link(self.vault, studies)
+        return sync_check.evaluate_sync(graph, studies, roots)
+
+    def test_tier1_single_and_multi_root_diff_relations_and_broken_links(self):
+        # Single-root subscription with 1 new card (CARD_A2), 1 conflict relation from CARD_B1, 1 broken link
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - Area/人工智能
+aliases:
+  - 过拟合
+---
+# 过拟合（Overfitting）
+
+> **MarginNote 入口**：[过拟合](marginnote4app://note/{ROOT_A.lower()})
+
+## 一、核心结论
+- 已有定义[^1]
+- 已删卡旧引用[^2]
+
+[^1]: `原文直接支持`｜[过拟合定义](marginnote4app://note/{CARD_A1})
+[^2]: `原文直接支持`｜[已删除卡](marginnote4app://note/{CARD_DELETED})
+""",
+            encoding="utf-8",
+        )
+
+        # Multi-root subscription subscribing to both ROOT_A and ROOT_B, citing CARD_A1 and CARD_B1
+        (self.vault / "05_Study" / "S26Q4_002.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 泛化控制
+---
+# 泛化控制专题
+
+> **MarginNote 入口**：[过拟合](marginnote4app://note/{ROOT_A})、[正则化](marginnote4app://note/{ROOT_B})
+
+## 一、已有内容
+- [定义](marginnote4app://note/{CARD_A1})
+- [惩罚项](marginnote4app://note/{CARD_B1})
+""",
+            encoding="utf-8",
+        )
+
+        report = self.run_check()
+        by_stem = {item["study_stem"]: item for item in report["tier1"]}
+
+        s1 = by_stem["S26Q4_001"]
+        self.assertEqual([c["noteid"] for c in s1["new_cards"]], [CARD_A2])
+        # Conflict relation from CARD_B1 (uncited) -> CARD_A1 (cited), plus ROOT_B -> ROOT_A
+        rel_ids = [r["edgeId"] for r in s1["new_relations"]]
+        self.assertIn("edge-conflict-1", rel_ids)
+        self.assertEqual(rel_ids[0], "edge-conflict-1")
+        self.assertEqual(s1["priority"], "P0")  # elevated by conflict relation
+        self.assertEqual(s1["broken_links"], [CARD_DELETED])
+
+        s2 = by_stem["S26Q4_002"]
+        self.assertEqual(len(s2["subscribed_roots"]), 2)
+        self.assertEqual([c["noteid"] for c in s2["new_cards"]], [CARD_A2])
+        # Both CARD_A1 & CARD_B1 and ROOT_A & ROOT_B are cited in S26Q4_002
+        self.assertEqual(s2["new_relations"], [])
+        self.assertEqual(s2["priority"], "P0")  # doing tag with new card
+
+    def test_tier2_unbound_alias_and_heading_matching(self):
+        # Exact alias match (S26Q3_001 style)
+        (self.vault / "05_Study" / "S26Q3_001.md").write_text(
+            """---
+tags:
+  - doing
+aliases:
+  - 数据建模
+---
+## 一、引言
+- 什么是数据建模
+""",
+            encoding="utf-8",
+        )
+        # Heading match only (no matching alias)
+        (self.vault / "05_Study" / "S26Q3_009.md").write_text(
+            """---
+tags:
+  - Area/软件工程
+aliases:
+  - 工程基础
+---
+## 一、数据建模与存储选型
+- 概览
+""",
+            encoding="utf-8",
+        )
+
+        report = self.run_check(roots=[ROOT_C])
+        self.assertEqual(len(report["tier2"]), 2)
+        first, second = report["tier2"][0], report["tier2"][1]
+        self.assertEqual(first["study_stem"], "S26Q3_001")
+        self.assertEqual(first["match_type"], "候选匹配（未绑定 MN）")
+        self.assertEqual(first["root_id"], ROOT_C)
+        self.assertEqual(first["root_card_count"], 1)
+
+        self.assertEqual(second["study_stem"], "S26Q3_009")
+        self.assertEqual(second["match_type"], "弱关联候选（未绑定 MN）")
+
+    def test_project_upward_rollup_via_wikilink_and_tag(self):
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - Project/模型训练项目
+aliases:
+  - 过拟合
+---
+# 过拟合
+
+> **MarginNote 入口**：[过拟合](marginnote4app://note/{ROOT_A})
+
+## 正文
+- 已有卡[^1]
+
+[^1]: [过拟合定义](marginnote4app://note/{CARD_A1})
+""",
+            encoding="utf-8",
+        )
+        # Project linked via wikilink [[S26Q4_001|过拟合笔记]]
+        (self.vault / "04_Project" / "P26_1.md").write_text(
+            """---
+tags:
+  - doing
+aliases:
+---
+# 描述
+- 名称：(name:: 装配线平衡算法开发)
+- 参考 [[S26Q4_001#一、核心|过拟合笔记]]
+""",
+            encoding="utf-8",
+        )
+        # Project linked via "#Project/模型训练项目" alias/tag
+        (self.vault / "04_Project" / "P26_2.md").write_text(
+            """---
+tags:
+  - doing
+aliases:
+  - "#Project/模型训练项目"
+---
+# 描述
+- 名称：(name:: 机器学习实验平台)
+""",
+            encoding="utf-8",
+        )
+
+        report = self.run_check(roots=[ROOT_A])
+        self.assertEqual(len(report["tier1"]), 1)
+        self.assertEqual(report["tier1"][0]["priority"], "P0")  # active project linked
+        impacts = {p["project_stem"]: p for p in report["project_impacts"]}
+        self.assertEqual(set(impacts.keys()), {"P26_1", "P26_2"})
+        self.assertIn("wikilink", impacts["P26_1"]["via"])
+        self.assertIn("tag", impacts["P26_2"]["via"])
+        self.assertEqual(impacts["P26_1"]["project_label"], "P26_1（装配线平衡算法开发）")
+
+    def test_roots_filtering_vs_patrol_and_unmounted_p2(self):
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 过拟合
+---
+# 过拟合
+
+> **MarginNote 入口**：[过拟合](marginnote4app://note/{ROOT_A})
+""",
+            encoding="utf-8",
+        )
+
+        # Incremental check touching only ROOT_D and ROOT_INBOX
+        inc_report = self.run_check(roots=[ROOT_D, ROOT_INBOX])
+        self.assertEqual(inc_report["mode"], "incremental")
+        self.assertEqual(inc_report["tier1"], [])
+        self.assertEqual(inc_report["tier2"], [])
+        self.assertEqual([r["noteid"] for r in inc_report["unmounted_roots"]], [ROOT_D])
+
+        # Patrol check via CLI with --json-out
+        json_out = self.root / "report.json"
+        rc = sync_check.main(
+            [
+                "--vault",
+                str(self.vault),
+                "--moc-json",
+                str(self.moc_path),
+                "--rel-json",
+                str(self.rel_path),
+                "--tag",
+                "doing",
+                "--json-out",
+                str(json_out),
+            ]
+        )
+        self.assertEqual(rc, 0)
+        cli_report = json.loads(json_out.read_text(encoding="utf-8"))
+        self.assertEqual(cli_report["mode"], "patrol")
+        self.assertEqual(len(cli_report["tier1"]), 1)
+        self.assertEqual(cli_report["tier1"][0]["study_stem"], "S26Q4_001")
+        unmounted_ids = {r["noteid"] for r in cli_report["unmounted_roots"]}
+        self.assertNotIn(ROOT_INBOX, unmounted_ids)
+        self.assertIn(ROOT_D, unmounted_ids)
+
+    def test_external_study_set_checklist_not_flagged_as_broken(self):
+        # Legacy reading checklist pointing to cards from another MN study set
+        (self.vault / "05_Study" / "S25Q1_018.md").write_text(
+            """---
+tags:
+  - done
+aliases:
+  - 《行测的思维》学习规划
+---
+# 常识
+- [x] [常识](marginnote4app://note/DF4B0E32-483E-47E5-BEE3-CACD9C29F9E6)
+- [x] [专题1](marginnote4app://note/3A26D54E-8665-4E79-8C7E-638AD9D29E9A)
+""",
+            encoding="utf-8",
+        )
+        report = self.run_check()
+        self.assertEqual(report["tier1"], [])
+
+    def test_resolve_vault_cwd_and_windows_appdata(self):
+        (self.vault / ".obsidian").mkdir()
+        with mock.patch("pathlib.Path.cwd", return_value=self.vault):
+            self.assertEqual(sync_check.resolve_vault(None), self.vault.resolve())
+
+        other_cwd = self.root / "other"
+        other_cwd.mkdir()
+        appdata = self.root / "AppData"
+        (appdata / "obsidian").mkdir(parents=True)
+        (appdata / "obsidian" / "obsidian.json").write_text(
+            json.dumps({"vaults": {"win1": {"path": str(self.vault)}}}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}), \
+             mock.patch("pathlib.Path.cwd", return_value=other_cwd):
+            self.assertEqual(sync_check.resolve_vault(None), self.vault.resolve())
+
+    def test_auto_offline_fallback_and_stale_warning(self):
+        snap_dir = self.vault / ".mn-snapshot"
+        snap_dir.mkdir()
+        (snap_dir / "moc-index.json").write_text(
+            json.dumps(make_moc_data(), ensure_ascii=False), encoding="utf-8"
+        )
+        (snap_dir / "relations.json").write_text(
+            json.dumps(make_rel_data(), ensure_ascii=False), encoding="utf-8"
+        )
+        stale_ts = (datetime.datetime.now().astimezone() - datetime.timedelta(days=20)).isoformat(
+            timespec="seconds"
+        )
+        (snap_dir / "snapshot-meta.json").write_text(
+            json.dumps({"schemaVersion": 1, "studySet": "知识树", "exportedAt": stale_ts}),
+            encoding="utf-8",
+        )
+
+        # Auto-fallback when Bridge credentials are absent
+        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=False):
+            moc_path, rel_path, info = sync_check.resolve_data_source(self.vault, None, None)
+        self.assertEqual(Path(moc_path), snap_dir / "moc-index.json")
+        self.assertEqual(Path(rel_path), snap_dir / "relations.json")
+        self.assertEqual(info["mode"], "offline-snapshot-auto")
+
+        # Explicit --offline CLI run emits stale snapshot notice in Markdown and data_source in JSON
+        json_out = self.root / "offline-report.json"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = sync_check.main(
+                ["--vault", str(self.vault), "--offline", "--json-out", str(json_out)]
+            )
+        self.assertEqual(rc, 0)
+        md_out = buf.getvalue()
+        self.assertIn("离线快照", md_out)
+        self.assertIn("快照已超过 20 天", md_out)
+        payload = json.loads(json_out.read_text(encoding="utf-8"))
+        self.assertEqual(payload["data_source"]["mode"], "offline-snapshot")
+        self.assertEqual(payload["data_source"]["age_days"], 20)
+
+    def test_offline_missing_snapshot_raises_clear_error(self):
+        with self.assertRaises(SystemExit) as ctx:
+            sync_check.main(["--vault", str(self.vault), "--offline"])
+        self.assertIn("离线快照模式缺少必需文件", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

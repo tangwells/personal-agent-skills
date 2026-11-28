@@ -1,0 +1,12 @@
+.DS_Store
+.env
+.env.*
+*.key
+*.pem
+credentials.json
+node_modules/
+__pycache__/
+*.pyc
+
+# Runtime state and generated outputs
+skills/mn-review-collect/mn-review-collect-state.json

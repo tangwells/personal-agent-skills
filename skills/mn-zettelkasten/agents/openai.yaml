@@ -1,0 +1,4 @@
+interface:
+  display_name: "MN 原子卡关系网"
+  short_description: "审核 inbox 闪卡命题与密度，确认后清理重复、拆分多目标、补边界并组织命题簇"
+  default_prompt: "用 $mn-zettelkasten 先只读审查知识树 inbox，确认后再按命题簇修订流程去重、拆分、补边界、写评论并迁移。"

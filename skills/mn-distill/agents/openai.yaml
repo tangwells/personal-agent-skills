@@ -1,0 +1,5 @@
+interface:
+  display_name: "MN 蒸馏"
+  short_description: "准备摘录、执行认知制卡并交接候选"
+policy:
+  allow_implicit_invocation: false

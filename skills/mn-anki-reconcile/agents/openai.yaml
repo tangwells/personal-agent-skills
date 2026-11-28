@@ -1,0 +1,4 @@
+interface:
+  display_name: "MN ↔ Anki Reconcile"
+  short_description: "Compare and safely prune selected Anki mirrors"
+  default_prompt: "Use $mn-anki-reconcile to compare the selected MarginNote review decks with Anki and report any stale notes before deletion."

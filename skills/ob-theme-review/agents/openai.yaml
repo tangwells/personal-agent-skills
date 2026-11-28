@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 主题复习"
+  short_description: "在 Obsidian 课题中检索、解释并定位理解缺口"
+policy:
+  allow_implicit_invocation: false

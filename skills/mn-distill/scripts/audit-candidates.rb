@@ -1,0 +1,378 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require "optparse"
+require "set"
+
+MAX_CARDS = 20
+OPTION_RE = /\A([A-D])\.\s+(.+)\z/u
+CHOICE_HEADER_RE = /\AQ:\s*.+（\*\*([A-D](?:,[A-D])*)\*\*）\z/u
+BOLD_RE = /\*\*[^*\n]+\*\*/u
+WHOLE_BOLD_RE = /\A\*\*[^*\n]+\*\*\z/u
+CLOZE_SYNTAX_RE = /\{\{c\d+::/u
+LABEL_PREFIX_RE = /(?:^|\n)\s*(?:正面|背面)\s*[：:]/u
+PAREN_MATH_RE = /\\\(|\\\)/u
+ANSWER_LINE_RE = /^\s*Answer\s*[：:]/iu
+EXPLANATION_LINE_RE = /^\s*解析\s*[：:]/u
+OPTION_MARK_RE = /(?:[✓✔]|\[[xX]\])/u
+FRONT_HINT_RE = /[?？]|\{\{.+?\}\}/u
+
+options = {}
+OptionParser.new do |parser|
+  parser.banner = "Usage: audit-candidates.rb --ir <cards.json>"
+  parser.on("--ir PATH", "mn-distill minimum IR") { |path| options[:ir] = path }
+end.parse!
+
+abort("missing --ir PATH") unless options[:ir]
+
+issues = []
+warnings = []
+type_counts = Hash.new(0)
+answer_positions = Hash.new(0)
+front_sync_count = 0
+
+begin
+  data = JSON.parse(File.read(options[:ir], encoding: "UTF-8"))
+rescue StandardError => error
+  puts JSON.pretty_generate(
+    ok: false,
+    issues: ["cannot read IR: #{error.message}"],
+    warnings: []
+  )
+  exit 1
+end
+
+issues << "IR root must be an object" unless data.is_a?(Hash)
+unless data.is_a?(Hash) && data["sourceNoteId"].is_a?(String) &&
+       !data["sourceNoteId"].empty?
+  issues << "sourceNoteId must be a non-empty string"
+end
+
+if data.is_a?(Hash) && data.key?("reviewDeckId") && !data["reviewDeckId"].nil?
+  unless data["reviewDeckId"].is_a?(String) && !data["reviewDeckId"].strip.empty?
+    issues << "reviewDeckId must be a non-empty string when provided"
+  end
+end
+
+if data.is_a?(Hash) && data.key?("inboxNoteId") && !data["inboxNoteId"].nil?
+  unless data["inboxNoteId"].is_a?(String) && !data["inboxNoteId"].strip.empty?
+    issues << "inboxNoteId must be a non-empty string when provided"
+  end
+end
+
+%w[skipReviewDeck skipInbox markSourceOrange].each do |flag_key|
+  next unless data.is_a?(Hash) && data.key?(flag_key) && !data[flag_key].nil?
+
+  unless [true, false].include?(data[flag_key])
+    issues << "#{flag_key} must be a boolean when provided"
+  end
+end
+
+skip_review_deck = data.is_a?(Hash) && data["skipReviewDeck"] == true
+
+cards = data.is_a?(Hash) ? data["cards"] : nil
+unless cards.is_a?(Array) && cards.length.between?(1, MAX_CARDS)
+  issues << "cards must be an array containing 1–#{MAX_CARDS} items"
+  cards = []
+end
+
+def split_markdown_blocks(body)
+  body.strip.split(/\n\s*\n/u, 2).map(&:strip)
+end
+
+def normalize_for_duplicate(text)
+  text.downcase.gsub(/[`*_>#\-\s，。；：、,.!?！？：:；（）()\[\]{}]/u, "")
+end
+
+def bigram_similarity(left, right)
+  left_pairs = Set.new(left.chars.each_cons(2).map(&:join))
+  right_pairs = Set.new(right.chars.each_cons(2).map(&:join))
+  return 1.0 if left_pairs.empty? && right_pairs.empty?
+
+  union = left_pairs | right_pairs
+  return 1.0 if union.empty?
+
+  (left_pairs & right_pairs).length.fdiv(union.length)
+end
+
+def check_common_mechanics(text, label, field_name, issues)
+  if text.match?(/^#\s/u)
+    issues << "#{label}: #{field_name} must not contain Markdown heading lines"
+  end
+  if LABEL_PREFIX_RE.match?(text)
+    issues << "#{label}: #{field_name} contains leftover review-template label ('正面：' or '背面：')"
+  end
+  if PAREN_MATH_RE.match?(text)
+    issues << "#{label}: #{field_name} uses '\\(' or '\\)' math delimiters; use '$$...$$' instead"
+  end
+  if CLOZE_SYNTAX_RE.match?(text)
+    issues << "#{label}: #{field_name} uses unsupported '{{cN::…}}' syntax"
+  end
+end
+
+def audit_choice(body, index, issues)
+  label = "card[#{index}]"
+  lines = body.lines.map(&:strip).reject(&:empty?)
+  header = lines.first
+  match = CHOICE_HEADER_RE.match(header.to_s)
+  unless match
+    issues << "#{label}: Choice must start with 'Q: …（**A-D**）' using full-width parentheses"
+    return nil
+  end
+
+  answers = match[1].split(",")
+  found_options = {}
+  explanation_found = false
+  lines.drop(1).each do |line|
+    if ANSWER_LINE_RE.match?(line)
+      issues << "#{label}: Choice must not contain a standalone 'Answer:' line"
+      next
+    end
+    if line.start_with?("解析：")
+      explanation_found = !line.delete_prefix("解析：").strip.empty?
+      next
+    end
+    option_match = OPTION_RE.match(line)
+    next unless option_match
+
+    letter, text = option_match.captures
+    issues << "#{label}: empty option #{letter}" if text.strip.empty?
+    if OPTION_MARK_RE.match?(text)
+      issues << "#{label}: option #{letter} must not contain checkmarks or [x] markers"
+    end
+    issues << "#{label}: duplicate option #{letter}" if found_options.key?(letter)
+    found_options[letter] = text.strip
+  end
+
+  unless found_options.keys.sort == %w[A B C D]
+    issues << "#{label}: Choice must contain exactly A, B, C and D"
+  end
+  if answers.uniq.length != answers.length ||
+     answers.any? { |letter| !found_options.key?(letter) }
+    issues << "#{label}: marked answer repeats or references a missing option"
+  end
+  issues << "#{label}: Choice needs a non-empty 解析： line" unless explanation_found
+  answers.length == 1 ? answers.first : nil
+end
+
+def audit_qa_single_body(body, index, issues, warnings)
+  label = "card[#{index}]"
+  question, answer = split_markdown_blocks(body)
+  unless question && answer && !question.empty? && !answer.empty?
+    issues << "#{label}: QA needs a question block and an answer block"
+    return
+  end
+  unless question.include?("?") || question.include?("？")
+    issues << "#{label}: QA first block does not contain a question mark"
+  end
+  if !BOLD_RE.match?(answer)
+    issues << "#{label}: QA answer has no bold core information"
+  elsif WHOLE_BOLD_RE.match?(answer.strip)
+    warnings << "#{label}: entire QA answer is wrapped in bold; bold only core phrases"
+  end
+end
+
+def audit_choice_split(body, question, index, issues, warnings)
+  label = "card[#{index}]"
+  lines = question.lines.map(&:strip).reject(&:empty?)
+  header = lines.first
+  match = CHOICE_HEADER_RE.match(header.to_s)
+  unless match
+    issues << "#{label}: split Choice question (front) must start with 'Q: …（**A-D**）' using full-width parentheses"
+    return nil
+  end
+
+  answers = match[1].split(",")
+  found_options = {}
+  lines.drop(1).each do |line|
+    if EXPLANATION_LINE_RE.match?(line)
+      issues << "#{label}: split Choice question (front) must not contain '解析：' (leaks answer on flashcard front)"
+      next
+    end
+    if ANSWER_LINE_RE.match?(line)
+      issues << "#{label}: split Choice question (front) must not contain a standalone 'Answer:' line"
+      next
+    end
+    option_match = OPTION_RE.match(line)
+    next unless option_match
+
+    letter, text = option_match.captures
+    issues << "#{label}: empty option #{letter}" if text.strip.empty?
+    if OPTION_MARK_RE.match?(text)
+      issues << "#{label}: option #{letter} must not contain checkmarks or [x] markers"
+    end
+    issues << "#{label}: duplicate option #{letter}" if found_options.key?(letter)
+    found_options[letter] = text.strip
+  end
+
+  unless found_options.keys.sort == %w[A B C D]
+    issues << "#{label}: split Choice question (front) must contain exactly A, B, C and D"
+  end
+  if answers.uniq.length != answers.length ||
+     answers.any? { |letter| !found_options.key?(letter) }
+    issues << "#{label}: marked answer repeats or references a missing option"
+  end
+
+  if !BOLD_RE.match?(body)
+    issues << "#{label}: split Choice back (body) has no bold core information"
+  elsif WHOLE_BOLD_RE.match?(body.strip)
+    warnings << "#{label}: entire Choice back (body) is wrapped in bold; bold only core phrases"
+  end
+
+  body_lines = body.lines.map(&:strip).reject(&:empty?)
+  if body.start_with?("Q:") || body_lines.any? { |line| OPTION_RE.match?(line) }
+    issues << "#{label}: split Choice back (body) must be a declarative proposition, not a multiple-choice question"
+  end
+
+  first_block, second_block = split_markdown_blocks(body)
+  if second_block && (first_block.include?("?") || first_block.include?("？"))
+    warnings << "#{label}: split Choice back (body) still looks like Q&A; back should be a declarative proposition"
+  end
+
+  answers.length == 1 ? answers.first : nil
+end
+
+def audit_qa_split(body, question, index, issues, warnings)
+  label = "card[#{index}]"
+  if !BOLD_RE.match?(body)
+    issues << "#{label}: QA back (body) has no bold core information"
+  elsif WHOLE_BOLD_RE.match?(body.strip)
+    warnings << "#{label}: entire QA back (body) is wrapped in bold; bold only core phrases"
+  end
+
+  first_block, second_block = split_markdown_blocks(body)
+  if second_block && (first_block.include?("?") || first_block.include?("？"))
+    warnings << "#{label}: QA back (body) still looks like Q&A; back should be a declarative proposition"
+  end
+
+  unless FRONT_HINT_RE.match?(question)
+    warnings << "#{label}: question contains neither a question mark nor '{{...}}' cloze"
+  end
+end
+
+def audit_cloze(body, index, issues, warnings)
+  label = "card[#{index}]"
+  blanks = body.scan(BOLD_RE)
+  if blanks.empty?
+    issues << "#{label}: Cloze contains no '**…**' blank"
+  elsif blanks.length > 3
+    warnings << "#{label}: Cloze has #{blanks.length} bold blanks (>3)"
+  end
+end
+
+normalized_bodies = []
+normalized_questions = []
+
+cards.each_with_index do |card, zero_index|
+  index = zero_index + 1
+  label = "card[#{index}]"
+  unless card.is_a?(Hash) && card["body"].is_a?(String)
+    issues << "#{label}: body must be a string"
+    next
+  end
+
+  body = card["body"].strip
+  if body.empty?
+    issues << "#{label}: body is empty"
+    next
+  end
+  check_common_mechanics(body, label, "body", issues)
+
+  has_question = false
+  question_text = nil
+  if card.key?("question") && !card["question"].nil?
+    if !card["question"].is_a?(String) || card["question"].strip.empty?
+      issues << "#{label}: question must be a non-empty string when provided"
+    else
+      has_question = true
+      question_text = card["question"].strip
+      check_common_mechanics(question_text, label, "question", issues)
+      normalized_questions << [index, normalize_for_duplicate(question_text)]
+    end
+  end
+
+  if has_question
+    front_sync_count += 1
+    if question_text.start_with?("Q:")
+      type_counts["choice"] += 1
+      answer = audit_choice_split(body, question_text, index, issues, warnings)
+      answer_positions[answer] += 1 if answer
+    else
+      type_counts["qa"] += 1
+      audit_qa_split(body, question_text, index, issues, warnings)
+    end
+  elsif body.start_with?("Q:")
+    type_counts["choice"] += 1
+    answer = audit_choice(body, index, issues)
+    answer_positions[answer] += 1 if answer
+    unless skip_review_deck
+      warnings << "#{label}: single-body Choice without split 'question' will expose '解析：' on the review card front and put multiple-choice syntax into the knowledge tree; prefer split Choice with 'question' (front) and declarative 'body' (back)"
+    end
+  else
+    first_block, = split_markdown_blocks(body)
+    if first_block && (first_block.include?("?") || first_block.include?("？"))
+      type_counts["qa"] += 1
+      audit_qa_single_body(body, index, issues, warnings)
+    else
+      type_counts["cloze"] += 1
+      audit_cloze(body, index, issues, warnings)
+    end
+  end
+  normalized_bodies << [index, normalize_for_duplicate(body)]
+end
+
+normalized_bodies.combination(2).each do |left, right|
+  left_index, left_body = left
+  right_index, right_body = right
+  if left_body == right_body
+    issues << "card[#{left_index}] and card[#{right_index}] are exact duplicates"
+    next
+  end
+  ratio = bigram_similarity(left_body, right_body)
+  if ratio >= 0.94
+    warnings << format(
+      "card[%d] and card[%d] are highly similar (similarity=%.3f)",
+      left_index,
+      right_index,
+      ratio
+    )
+  end
+end
+
+normalized_questions.combination(2).each do |left, right|
+  left_index, left_q = left
+  right_index, right_q = right
+  if left_q == right_q
+    issues << "card[#{left_index}] and card[#{right_index}] have exact duplicate questions"
+  end
+end
+
+if answer_positions.values.sum > 1
+  dominant_answer, dominant_count = answer_positions.max_by { |_, count| count }
+  if dominant_count == answer_positions.values.sum
+    warnings << "all single-answer Choices use position #{dominant_answer}; " \
+                "consider the user's presentation preference"
+  end
+end
+
+if skip_review_deck && front_sync_count.positive?
+  issues << "skipReviewDeck cannot be true when cards contain split QA/Choice custom question fronts"
+end
+
+deck_sync_count = skip_review_deck ? 0 : cards.length
+
+result = {
+  ok: issues.empty?,
+  sourceNoteId: data.is_a?(Hash) ? data["sourceNoteId"] : nil,
+  cardCount: cards.length,
+  deckSyncCount: deck_sync_count,
+  frontSyncCount: front_sync_count,
+  typeCounts: type_counts,
+  answerPositions: answer_positions,
+  issues: issues,
+  warnings: warnings
+}
+
+puts JSON.pretty_generate(result)
+exit(result[:ok] ? 0 : 1)

@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 闪念回流"
+  short_description: "捕获闪念并路由到阅读、主题或输出"
+policy:
+  allow_implicit_invocation: false
