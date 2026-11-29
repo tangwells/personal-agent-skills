@@ -12,6 +12,10 @@
 | 中栏 | 陈述性命题（脑图正文 / 闪卡背面） | 候选 `body`（含 `**核心信息**`） | 脑图原子卡正文 & 闪卡背面（IR `"body"`） |
 | 右栏 | 复习出题面（闪卡正面 / Cloze 挖空预览） | QA/Choice 的 `question`；Cloze 则预览 `body` 挖空遮罩 | 复习卡自定义正面（IR `"question"`；Cloze 自动模式入组） |
 
+页面交互与渲染特性：
+- **原文与侧栏渲染**：左栏「原文摘录」与右侧可折叠「覆盖摘要与排除项」抽屉支持 `$$...$$` 与行内 `$...$` KaTeX 公式及基础 Markdown 渲染，不改变 `sources[].quote` 原文匹配基准。
+- **卡片交互与排版**：正文自动渲染 Markdown 脚注（`[^1]` 上标与文末脚注区）；遮罩态支持 Choice 点选选项即时自测与 Cloze 逐空点按揭晓；点击「编辑」在中右双栏原位对照修改并支持「恢复原稿」；支持键盘快审（`J/K`、`1/2/3`、`E`、`Space`、`M`、`H`、`C`、`?`、`Esc`）。
+
 ## 2. `review-draft.json` 结构契约
 
 模型在完成第 1–2 步与覆盖盘点后，生成一份 `review-draft.json`（不直接手写 HTML）：
@@ -91,12 +95,12 @@
 - **原文字句引用 `sources[].quote`**：
   - 必须为原文摘录（`excerptIndex`）或补充上下文（`contextId`）的**逐字子串**（渲染器亦支持空白与中英文标点归一化匹配，但不允许改写原字）。
   - 支持**一卡多段引用**（`sources` 数组多个对象）及**多卡重叠引用同一句**。
-  - 排除项与补充项（`coverage` 中 `disposition` 为 `exclude` / `supplement`）建议同样填写 `sources`，以便在底表点击时反向高亮左侧对应原文。
+  - 排除项与补充项（`coverage` 中 `disposition` 为 `exclude` / `supplement`）建议同样填写 `sources`，以便在右侧可折叠「覆盖摘要与排除项」抽屉点击时反向高亮左侧对应原文；抽屉展开时不阻塞主区核对，且非保留项支持一键标记「＋ 要求补卡」。
 - **卡片 `type` 与正背面字段**：
   - `"qa"`：正背面分离默认同时填写 `"question"` 与 `"body"`；若为单正文兼容卡可省略 `"question"`。
   - `"choice"`：正背面分离默认同时填写 `"question"`（`Q: 题干（**B**）` + 空行 + `A.–D.` 四选项，**严禁含 `解析：`**）与 `"body"`（陈述性命题，含 `**核心信息**`）。
   - `"cloze"`：仅填写 `"body"`（含 `**挖空**`），省略 `"question"`。
-- **前置阻塞项 `blockers`（不再呈现 Q1–Q3 评审决策）**：HTML 评审页已通过顶部预检条与逐卡操作按钮覆盖常规确认，不再在底部渲染 `评审决策（Q1–Q3）`；`blockers`（或兼容旧版 `decisions.blockers`）可留空由 `--preflight` 自动合成 Q4+ 阻塞项，仅当存在未解决阻塞项时在底部渲染「前置阻塞处理」卡片。如需补充额外选项，可按 `{id, sourceNoteId?, title, detail, options, recommended}` 显式传入。
+- **前置阻塞项 `blockers`（不再呈现 Q1–Q3 评审决策）**：HTML 评审页已通过顶栏可展开的「预检」状态入口与逐卡操作按钮覆盖常规确认，不再在底部渲染 `评审决策（Q1–Q3）`；`blockers`（或兼容旧版 `decisions.blockers`）可留空由 `--preflight` 自动合成 Q4+ 阻塞项，仅当存在未解决阻塞项时在底部渲染「前置阻塞处理」卡片。如需补充额外选项，可按 `{id, sourceNoteId?, title, detail, options, recommended}` 显式传入。
 
 ## 3. 渲染脚本调用与回执校验
 
@@ -159,4 +163,5 @@ python3 scripts/render-review-html.py \
    - 用户仅调整了保留/舍弃勾选、阻塞项选项，或直接在页面内亲自修改了卡片 `question` / `body` 终稿，且**没有任何 AI 改写/扩写/重新拆分要求**。
    - 主对话按回执中保留卡片的最新正文与阻塞项决议直接组装最小 IR，运行 `audit-candidates.rb`；机械校验通过后直接执行 `write-atomic-cards.sh`，无需再出第二版 HTML。若 `audit-candidates.rb` 报错，向用户指出具体格式问题或协助修正后确认。
 3. **修订二审（`## 评审回执（需 AI 修订并重新生成 HTML）` 或用户在对话提出改写/增删意见）**：
+   - 在覆盖摘要抽屉中勾选「＋ 要求补卡」的非保留项也会在回执中生成 `要求从覆盖项补卡：` 列表，触发本分支。
    - 重新评估整组候选，更新 `review-draft.json`，使用 `--revision <N+1>` 重新运行 `render-review-html.py`，校验回执无误后再次 `open` 新版 HTML 请用户确认。

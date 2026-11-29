@@ -17,14 +17,14 @@ from typing import Any
 MAX_CARDS = 20
 
 CARD_PALETTE = [
-    {"name": "emerald", "accent": "#15803D", "bg": "rgba(21,128,61,0.12)", "border": "#86EFAC"},
-    {"name": "blue", "accent": "#1D4ED8", "bg": "rgba(29,78,216,0.11)", "border": "#93C5FD"},
-    {"name": "amber", "accent": "#B45309", "bg": "rgba(180,83,9,0.12)", "border": "#FCD34D"},
-    {"name": "purple", "accent": "#7E22CE", "bg": "rgba(126,34,206,0.11)", "border": "#D8B4FE"},
-    {"name": "rose", "accent": "#BE123C", "bg": "rgba(190,18,60,0.11)", "border": "#FDA4AF"},
-    {"name": "teal", "accent": "#0F766E", "bg": "rgba(15,118,110,0.12)", "border": "#5EEAD4"},
-    {"name": "indigo", "accent": "#4338CA", "bg": "rgba(67,56,202,0.11)", "border": "#A5B4FC"},
-    {"name": "orange", "accent": "#C2410C", "bg": "rgba(194,65,12,0.12)", "border": "#FDBA74"},
+    {"name": "teal", "accent": "#0F766E", "bg": "rgba(15,118,110,0.09)", "border": "#99F6E4"},
+    {"name": "cobalt", "accent": "#1D4ED8", "bg": "rgba(29,78,216,0.09)", "border": "#BFDBFE"},
+    {"name": "ochre", "accent": "#B45309", "bg": "rgba(180,83,9,0.10)", "border": "#FDE68A"},
+    {"name": "plum", "accent": "#7E22CE", "bg": "rgba(126,34,206,0.09)", "border": "#E9D5FF"},
+    {"name": "crimson", "accent": "#BE123C", "bg": "rgba(190,18,60,0.09)", "border": "#FECDD3"},
+    {"name": "forest", "accent": "#15803D", "bg": "rgba(21,128,61,0.09)", "border": "#BBF7D0"},
+    {"name": "indigo", "accent": "#4338CA", "bg": "rgba(67,56,202,0.09)", "border": "#C7D2FE"},
+    {"name": "sienna", "accent": "#C2410C", "bg": "rgba(194,65,12,0.09)", "border": "#FED7AA"},
 ]
 
 CHOICE_HEADER_RE = re.compile(r"^Q:\s*.+（\*\*([A-D](?:,[A-D])*)\*\*）$")
@@ -761,484 +761,712 @@ HTML_TEMPLATE = r"""<!doctype html>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <style>
     :root {
-      --bg-canvas: #F7F5F0;
-      --bg-card: #FFFFFF;
-      --bg-muted: #F1EFE9;
-      --border: #E4E0D8;
-      --border-strong: #CEC7B8;
-      --text-main: #1F2937;
-      --text-sub: #57534E;
-      --text-faint: #78716C;
-      --brand: #15803D;
-      --brand-soft: #ECFDF5;
+      --bg-canvas: #F7F8FA;
+      --bg-surface: #FFFFFF;
+      --bg-subtle: #F1F3F5;
+      --bg-hover: #F3F4F6;
+      --border: #E5E7EB;
+      --border-strong: #CBD5E1;
+      --ink: #111827;
+      --ink-secondary: #4B5563;
+      --ink-muted: #6B7280;
+      --accent: #0F766E;
+      --accent-hover: #115E59;
+      --accent-soft: #F0FDFA;
+      --ok: #15803D;
+      --ok-soft: #ECFDF5;
       --warn: #B45309;
-      --warn-soft: #FEF3C7;
+      --warn-soft: #FFFBEB;
       --danger: #B91C1C;
       --danger-soft: #FEF2F2;
-      --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05);
-      --shadow-md: 0 6px 18px rgba(28, 25, 23, 0.08);
+      --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
+      --shadow-md: 0 8px 24px rgba(17, 24, 39, 0.08);
       --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, serif;
+      --text-lg: 15.5px;
+      --text-base: 14.5px;
+      --text-sm: 13px;
     }
+
     * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
     html, body {
       margin: 0;
       padding: 0;
       background: var(--bg-canvas);
-      color: var(--text-main);
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
-      font-size: 14px;
-      line-height: 1.6;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-base);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
     }
-    code, pre, textarea.code-input {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
     }
-    /* Sticky Top Header */
+
+    /* Sticky Single-Line Header */
     .top-bar {
       position: sticky;
       top: 0;
       z-index: 40;
       background: rgba(255, 255, 255, 0.94);
-      backdrop-filter: blur(8px);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
-      padding: 10px 20px;
-      box-shadow: var(--shadow-sm);
+    }
+    .top-inner {
+      max-width: 1560px;
+      margin: 0 auto;
+      padding: 0 24px;
     }
     .top-row {
-      max-width: 1520px;
-      margin: 0 auto;
+      min-height: 56px;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 16px;
     }
     .title-group {
       display: flex;
       align-items: baseline;
       flex-wrap: wrap;
       gap: 10px;
+      min-width: 0;
     }
     .title-group h1 {
       margin: 0;
-      font-size: 17px;
+      font-size: 18px;
       font-weight: 700;
-      color: #111827;
-    }
-    .rev-badge {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: #E0F2FE;
-      color: #0369A1;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .meta-sub {
-      font-size: 12px;
-      color: var(--text-sub);
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .toolbar {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
+      flex-shrink: 0;
     }
+
+    /* Controls & Connected Segmented Groups */
     .btn {
       appearance: none;
-      border: 1px solid var(--border-strong);
-      background: #fff;
-      color: var(--text-main);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 11px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 6px 12px;
       border-radius: 7px;
       cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .btn:hover { background: var(--bg-muted); }
-    .btn.active {
-      background: #1F2937;
-      color: #fff;
-      border-color: #1F2937;
-    }
-    .btn-primary {
-      background: var(--brand);
-      color: #fff;
-      border-color: var(--brand);
-    }
-    .btn-primary:hover { background: #166534; }
-    .preflight-strip {
-      max-width: 1520px;
-      margin: 8px auto 0;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
-    }
-    .pf-pill {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--bg-muted);
-      color: var(--text-sub);
+      gap: 6px;
+      white-space: nowrap;
+      transition: background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .pf-pill.ok { background: var(--brand-soft); border-color: #A7F3D0; color: #065F46; }
-    .pf-pill.warn { background: var(--warn-soft); border-color: #FDE68A; color: #92400E; }
-    .pf-pill.block { background: var(--danger-soft); border-color: #FECACA; color: #991B1B; font-weight: 700; }
+    .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .btn.active {
+      background: var(--ink);
+      color: #fff;
+      border-color: var(--ink);
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+    }
+    .btn-ghost:hover {
+      background: var(--bg-subtle);
+      border-color: transparent;
+      color: var(--ink);
+    }
+
+    .seg-group {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+    }
+    .seg-opt {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s cubic-bezier(0.22, 1, 0.36, 1), color 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .seg-opt:hover { color: var(--ink); }
+    .seg-opt.active {
+      background: var(--bg-surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 24, 39, 0.08);
+    }
+    .seg-opt.keep.active { color: var(--ok); }
+    .seg-opt.revise.active { color: var(--warn); }
+    .seg-opt.drop.active { color: var(--danger); }
+
+    /* Preflight Status Trigger & Collapsible Tray */
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .status-dot.ok { background: var(--ok); }
+    .status-dot.warn { background: var(--warn); }
+    .status-dot.block { background: var(--danger); }
+    .status-dot.unknown { background: var(--ink-muted); }
+
+    .pf-tray {
+      border-top: 1px solid var(--border);
+      padding: 10px 0 12px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px 18px;
+    }
+    .pf-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      line-height: 1.45;
+    }
+    .pf-item .status-dot { margin-top: 6px; }
+    .pf-item strong { color: var(--ink); font-weight: 600; }
+
     .group-tabs {
-      max-width: 1520px;
-      margin: 8px auto 0;
+      border-top: 1px solid var(--border);
+      padding: 8px 0;
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
     }
     .group-tab {
-      border: 1px solid var(--border);
-      background: var(--bg-muted);
-      color: var(--text-sub);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: inherit;
       padding: 4px 10px;
       border-radius: 6px;
-      font-size: 12px;
+      font-size: var(--text-sm);
+      font-weight: 500;
       cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
     }
+    .group-tab:hover { background: var(--bg-subtle); color: var(--ink); }
     .group-tab.active {
-      background: #111827;
+      background: var(--ink);
       color: #fff;
-      border-color: #111827;
       font-weight: 600;
     }
+
     .alert-banner {
-      max-width: 1520px;
-      margin: 10px auto 0;
+      margin: 0 0 10px;
       padding: 8px 12px;
-      border-radius: 8px;
-      font-size: 12px;
+      border-radius: 7px;
+      font-size: var(--text-sm);
       border: 1px solid #FECACA;
       background: var(--danger-soft);
-      color: #991B1B;
+      color: var(--danger);
     }
+
     /* Main Workspace */
     .page-wrap {
-      max-width: 1520px;
-      margin: 16px auto 90px;
-      padding: 0 20px;
+      max-width: 1560px;
+      margin: 20px auto 88px;
+      padding: 0 24px;
     }
     .workspace {
       position: relative;
       display: grid;
-      grid-template-columns: minmax(300px, 34%) 1fr;
-      gap: 24px;
+      grid-template-columns: minmax(330px, 35%) 1fr;
+      gap: 28px;
       align-items: start;
     }
-    .col-headers-right {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 14px;
-      margin-bottom: 10px;
-    }
-    .col-title {
-      font-size: 12px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--text-sub);
-      padding: 6px 10px;
-      background: var(--bg-muted);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
+
+    /* Left Column: Original Source Sheet (Serif Typography) */
     .source-pane {
       position: sticky;
-      top: 112px;
-      max-height: calc(100vh - 130px);
+      top: 72px;
+      max-height: calc(100vh - 144px);
       overflow-y: auto;
-      background: var(--bg-card);
+      background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 14px;
       box-shadow: var(--shadow-sm);
       z-index: 2;
     }
+    .pane-head {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-surface);
+      position: sticky;
+      top: 0;
+      z-index: 3;
+    }
+    .pane-title {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .pane-meta {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .source-body {
+      padding: 18px 20px 22px;
+      font-family: var(--font-serif);
+      font-size: var(--text-lg);
+      line-height: 1.9;
+      color: var(--ink);
+    }
     .excerpt-block {
-      padding: 10px 12px;
-      background: #FCFBF8;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      margin-bottom: 10px;
       white-space: pre-wrap;
       word-break: break-word;
-      font-size: 13.5px;
-      line-height: 1.75;
+    }
+    .excerpt-block + .excerpt-block {
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
     }
     .src-seg {
       border-radius: 3px;
       padding: 1px 0;
-      transition: background-color 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+      transition: background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .src-seg.dimmed { opacity: 0.42; }
+    .src-seg.dimmed { opacity: 0.36; }
     .src-seg.cov-active {
-      background: #FEF3C7;
-      border-bottom: 2px dashed #D97706;
+      background: var(--warn-soft) !important;
+      box-shadow: inset 0 -2px 0 var(--warn) !important;
+      opacity: 1 !important;
     }
     .src-seg.ocr-warn {
-      background: #FEE2E2;
-      border-bottom: 2px wavy #DC2626;
+      background: var(--danger-soft);
+      border-bottom: 2px wavy var(--danger);
       cursor: help;
     }
     .src-pill {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 10px;
+      font-family: var(--font-sans);
+      font-size: 11px;
       font-weight: 700;
       line-height: 1;
-      padding: 2px 5px;
-      margin: 0 3px 0 1px;
+      padding: 2px 6px;
+      margin: 0 4px 0 1px;
       border-radius: 4px;
       color: #fff;
       cursor: pointer;
-      vertical-align: middle;
+      vertical-align: 1px;
       user-select: none;
+      transition: opacity 0.15s ease, transform 0.15s ease;
     }
+    .src-pill:hover { transform: translateY(-1px); }
     .src-pill.cov-pill {
-      background: #D97706;
+      background: var(--warn);
+      display: none;
     }
+    .src-pill.cov-pill.visible { display: inline-flex; }
+
     .extra-ctx {
-      margin-top: 10px;
-      border-top: 1px dashed var(--border);
-      padding-top: 8px;
+      margin-top: 16px;
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      font-family: var(--font-sans);
     }
     .extra-ctx summary {
       cursor: pointer;
-      font-size: 12px;
+      font-size: var(--text-sm);
       font-weight: 600;
-      color: var(--text-sub);
+      color: var(--ink-secondary);
+      user-select: none;
     }
-    /* Cards Workspace */
+    .extra-ctx-item {
+      margin-top: 12px;
+      font-family: var(--font-serif);
+      font-size: var(--text-base);
+      line-height: 1.8;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .extra-ctx-label {
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+
+    /* Right Workspace: Cards & Unified Column Headers */
     .cards-pane {
       position: relative;
       z-index: 2;
+      min-width: 0;
     }
-    .card-row {
-      background: var(--bg-card);
+    .col-headers-right {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      margin-bottom: 12px;
+      background: var(--bg-surface);
       border: 1px solid var(--border);
-      border-left-width: 4px;
-      border-radius: var(--radius);
-      padding: 12px 14px;
-      margin-bottom: 14px;
+      border-radius: 8px;
       box-shadow: var(--shadow-sm);
-      transition: opacity 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    }
+    .col-header-cell {
+      padding: 9px 18px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+    .col-header-cell + .col-header-cell {
+      border-left: 1px solid var(--border);
+    }
+
+    /* Card Surface (No Nested Boxes) */
+    .card-row {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-left-width: 3px;
+      border-radius: var(--radius);
+      margin-bottom: 16px;
+      box-shadow: var(--shadow-sm);
+      transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .card-row.focused {
       box-shadow: var(--shadow-md);
+      border-color: var(--border-strong);
     }
-    .card-row.dimmed { opacity: 0.55; }
+    .card-row.dimmed { opacity: 0.48; }
     .card-row.dropped {
-      opacity: 0.48;
-      background: #FAFAF9;
+      opacity: 0.45;
+      background: #FAFAFB;
     }
+
     .card-head {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-id-title {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-width: 0;
+    }
+    .card-letter {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 5px;
+      font-size: var(--text-sm);
+      font-weight: 700;
+      color: #fff;
+      flex-shrink: 0;
+    }
+    .card-title-text {
+      font-size: var(--text-lg);
+      font-weight: 600;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+    .card-meta-inline {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Two-column Split inside Card (Hairline Separator Only) */
+    .card-cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: stretch;
+    }
+    .card-col {
+      position: relative;
+      padding: 16px 18px;
+      min-width: 0;
+      font-size: var(--text-base);
+      line-height: 1.75;
+    }
+    .card-col-front {
+      border-left: 1px solid var(--border);
+      background: #FCFCFD;
+    }
+    .mobile-col-label {
+      display: none;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 8px;
+    }
+    .anchor-dot {
+      position: absolute;
+      left: -6px;
+      top: 22px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid #fff;
+      box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.16);
+    }
+
+    /* Markdown, Footnotes & Formula Styling */
+    .md-render p { margin: 0 0 8px; }
+    .md-render p:last-child { margin-bottom: 0; }
+    .md-render ul, .md-render ol { margin: 6px 0; padding-left: 20px; }
+    .md-render li { margin: 3px 0; }
+    .md-render code {
+      background: var(--bg-subtle);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 0.9em;
+    }
+    .core-bold {
+      background: rgba(15, 118, 110, 0.10);
+      color: var(--ink);
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-weight: 600;
+      border-bottom: 1.5px solid rgba(15, 118, 110, 0.42);
+    }
+    .fn-ref {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      margin-left: 1px;
+      vertical-align: super;
+      line-height: 0;
+    }
+    .fn-block {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: var(--text-sm);
+      line-height: 1.6;
+      color: var(--ink-secondary);
+    }
+    .fn-item {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .fn-item + .fn-item { margin-top: 4px; }
+    .fn-num {
+      font-weight: 600;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Interactive Review Front (Cloze + Choice Self-Testing) */
+    .cloze-mask {
+      display: inline-block;
+      background: #EEF2FF;
+      color: transparent;
+      text-shadow: 0 0 8px rgba(67, 56, 202, 0.55);
+      border-bottom: 1.5px dashed #6366F1;
+      border-radius: 4px;
+      padding: 0 6px;
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 0.15s ease, color 0.15s ease, text-shadow 0.15s ease;
+    }
+    .cloze-mask.revealed {
+      background: var(--ok-soft);
+      color: var(--ok);
+      text-shadow: none;
+      border-bottom: 1.5px solid #86EFAC;
+      font-weight: 600;
+    }
+
+    .choice-q {
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+    .choice-ans-bar {
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .choice-ans-pill {
+      appearance: none;
+      border: 1px dashed #6366F1;
+      background: #EEF2FF;
+      color: #3730A3;
+      font-family: inherit;
+      padding: 2px 10px;
+      border-radius: 6px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .choice-ans-pill.revealed {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border: 1px solid #86EFAC;
+    }
+    .choice-ans-pill.wrong-hint {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid #FECACA;
+    }
+    .choice-opts {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: grid;
+      gap: 6px;
+    }
+    .choice-opt {
+      padding: 7px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      font-size: var(--text-base);
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+    .choice-opt.interactive { cursor: pointer; }
+    .choice-opt.interactive:hover {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+    }
+    .choice-opt.is-picked-wrong {
+      background: var(--danger-soft);
+      border-color: #FCA5A5;
+      color: var(--danger);
+    }
+    .choice-opt.is-correct.revealed,
+    .choice-opt.is-picked-right {
+      background: var(--ok-soft);
+      border-color: #6EE7B7;
+      color: var(--ok);
+      font-weight: 600;
+    }
+    .choice-opt-letter {
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    /* Inline Split Editor & Remark Box */
+    .inline-edit {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border-strong);
+    }
+    .inline-edit-label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      margin-bottom: 6px;
+    }
+    textarea.code-input {
+      width: 100%;
+      min-height: 92px;
+      padding: 9px 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      resize: vertical;
+      background: var(--bg-surface);
+      color: var(--ink);
+    }
+    textarea.code-input:focus {
+      outline: 2px solid rgba(15, 118, 110, 0.25);
+      border-color: var(--accent);
+    }
+    .remark-box {
+      padding: 12px 18px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--warn-soft);
+    }
+    .card-foot {
+      padding: 9px 18px;
+      border-top: 1px solid var(--border);
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 10px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--bg-muted);
-    }
-    .card-id-title {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      flex-wrap: wrap;
-    }
-    .card-badge {
-      font-size: 11px;
-      font-weight: 700;
-      color: #fff;
-      padding: 2px 7px;
-      border-radius: 5px;
-    }
-    .type-badge {
-      font-size: 11px;
-      font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: var(--bg-muted);
-      color: var(--text-sub);
-      border: 1px solid var(--border);
-    }
-    .eval-badge {
-      font-size: 11px;
-      padding: 1px 6px;
-      border-radius: 4px;
-    }
-    .eval-pass { background: var(--brand-soft); color: #065F46; }
-    .eval-cond { background: var(--warn-soft); color: #92400E; }
-    .eval-fail { background: var(--danger-soft); color: #991B1B; }
-    .card-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 5px;
-    }
-    .seg-btn {
-      border: 1px solid var(--border-strong);
-      background: #fff;
-      color: var(--text-sub);
-      font-size: 11px;
-      font-weight: 600;
-      padding: 3px 8px;
-      border-radius: 5px;
-      cursor: pointer;
-    }
-    .seg-btn.keep.active { background: #15803D; color: #fff; border-color: #15803D; }
-    .seg-btn.revise.active { background: #B45309; color: #fff; border-color: #B45309; }
-    .seg-btn.drop.active { background: #B91C1C; color: #fff; border-color: #B91C1C; }
-    .card-cols {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 14px;
-      align-items: stretch;
-    }
-    .panel-box {
-      position: relative;
-      background: #FCFCFA;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 13.5px;
-    }
-    .anchor-dot {
-      position: absolute;
-      left: -6px;
-      top: 18px;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      border: 2px solid #fff;
-      box-shadow: 0 0 0 1px rgba(0,0,0,0.15);
-    }
-    .panel-label {
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--text-faint);
-      margin-bottom: 5px;
-      display: flex;
-      justify-content: space-between;
-    }
-    .md-render p { margin: 0 0 6px; }
-    .md-render p:last-child { margin-bottom: 0; }
-    .md-render ul, .md-render ol { margin: 4px 0; padding-left: 18px; }
-    .md-render pre {
-      background: #F3F4F6;
-      padding: 7px 9px;
-      border-radius: 6px;
-      overflow-x: auto;
-      font-size: 12px;
-    }
-    .md-render code {
-      background: #F3F4F6;
-      padding: 1px 4px;
-      border-radius: 4px;
-      font-size: 12px;
-    }
-    .core-bold {
-      background: #FEF9C3;
-      padding: 0 2px;
-      border-radius: 3px;
-      font-weight: 700;
-    }
-    /* Review Mask Mode */
-    .cloze-mask {
-      display: inline-block;
-      background: #E0E7FF;
-      color: transparent;
-      text-shadow: 0 0 7px rgba(67, 56, 202, 0.55);
-      border: 1px dashed #6366F1;
-      border-radius: 4px;
-      padding: 0 6px;
-      cursor: pointer;
-      user-select: none;
-      transition: all 0.15s ease;
-    }
-    .cloze-mask.revealed {
-      background: #DCFCE7;
-      color: #166534;
-      text-shadow: none;
-      border: 1px solid #86EFAC;
-      font-weight: 700;
-    }
-    .choice-q { font-weight: 600; margin-bottom: 8px; }
-    .choice-ans-pill {
-      display: inline-block;
-      margin-left: 4px;
-      padding: 0 7px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      background: #E0E7FF;
-      color: #3730A3;
-      border: 1px dashed #6366F1;
-      cursor: pointer;
-    }
-    .choice-ans-pill.revealed {
-      background: #DCFCE7;
-      color: #166534;
-      border: 1px solid #86EFAC;
-    }
-    .choice-opts { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
-    .choice-opt {
-      padding: 5px 8px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: #fff;
-      font-size: 13px;
-    }
-    .choice-opt.is-correct.revealed {
-      background: #ECFDF5;
-      border-color: #6EE7B7;
-      font-weight: 600;
-    }
-    .card-foot {
-      margin-top: 8px;
-      font-size: 12px;
-      color: var(--text-sub);
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 6px;
-    }
-    .edit-box, .remark-box {
-      margin-top: 8px;
-      padding: 9px;
-      border-radius: 7px;
-      background: var(--bg-muted);
-      border: 1px solid var(--border);
-    }
-    textarea.code-input {
-      width: 100%;
-      min-height: 76px;
-      padding: 7px;
-      border: 1px solid var(--border-strong);
-      border-radius: 6px;
-      font-size: 12.5px;
-      line-height: 1.5;
-      resize: vertical;
-      background: #fff;
     }
     .live-audit {
-      margin-top: 5px;
-      font-size: 11.5px;
-      color: #991B1B;
+      color: var(--danger);
+      font-weight: 500;
     }
+
     /* SVG Connector Layer */
     #connector-svg {
       position: absolute;
@@ -1249,102 +1477,214 @@ HTML_TEMPLATE = r"""<!doctype html>
       z-index: 5;
       overflow: visible;
     }
-    /* Bottom Section */
+
+    /* Blockers Section */
     .bottom-section {
-      margin-top: 28px;
-      display: grid;
-      gap: 18px;
+      margin-top: 24px;
     }
     .section-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      border: 1px solid #FECACA;
       border-radius: var(--radius);
-      padding: 16px 18px;
+      padding: 16px 20px;
       box-shadow: var(--shadow-sm);
     }
     .section-card h2 {
-      margin: 0 0 10px;
-      font-size: 15px;
+      margin: 0 0 12px;
+      font-size: var(--text-lg);
       font-weight: 700;
-    }
-    table.cov-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
-    table.cov-table th, table.cov-table td {
-      text-align: left;
-      padding: 7px 9px;
-      border-bottom: 1px solid var(--bg-muted);
-      vertical-align: top;
-    }
-    table.cov-table th {
-      font-size: 11px;
-      text-transform: uppercase;
-      color: var(--text-faint);
-      border-bottom: 1px solid var(--border);
-    }
-    table.cov-table tr.cov-row { cursor: pointer; }
-    table.cov-table tr.cov-row:hover { background: #FAFAF8; }
-    table.cov-table tr.cov-row.active { background: #FEF3C7; }
-    .disp-pill {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 4px;
-    }
-    .disp-keep { background: var(--brand-soft); color: #065F46; }
-    .disp-supplement { background: #E0F2FE; color: #0369A1; }
-    .disp-exclude { background: var(--warn-soft); color: #92400E; }
-    .q-block {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 11px 13px;
-      margin-bottom: 10px;
-      background: #FCFBF9;
+      color: var(--danger);
     }
     .q-block.blocker {
-      border-color: #FECACA;
-      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      background: var(--danger-soft);
     }
-    .q-title { font-weight: 700; margin-bottom: 6px; }
-    .q-opts { display: grid; gap: 5px; margin: 6px 0; }
-    .q-opt { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; cursor: pointer; }
-    .q-input {
-      width: 100%;
-      margin-top: 6px;
-      padding: 6px 8px;
+    .q-title { font-weight: 600; margin-bottom: 6px; }
+    .q-opts { display: grid; gap: 6px; margin-top: 8px; }
+    .q-opt { display: flex; align-items: flex-start; gap: 8px; font-size: var(--text-base); cursor: pointer; }
+
+    /* Non-Blocking Coverage Right Drawer */
+    .cov-drawer {
+      position: fixed;
+      top: 56px;
+      right: 0;
+      bottom: 56px;
+      width: min(410px, 92vw);
+      z-index: 44;
+      background: var(--bg-surface);
+      border-left: 1px solid var(--border);
+      box-shadow: -8px 0 28px rgba(17, 24, 39, 0.08);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+    .cov-drawer.open {
+      transform: translateX(0);
+      pointer-events: auto;
+    }
+    .cov-drawer-header {
+      padding: 14px 18px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .cov-drawer-header h2 {
+      margin: 0;
+      font-size: var(--text-lg);
+      font-weight: 700;
+    }
+    .cov-drawer-sub {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+    .cov-filters {
+      padding: 10px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-canvas);
+    }
+    .cov-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .cov-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      background: var(--bg-surface);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .cov-item:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+    .cov-item.active {
+      background: var(--warn-soft);
+      border-color: var(--warn);
+    }
+    .cov-item.promoted {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .cov-meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: var(--text-sm);
+    }
+    .cov-disp {
+      font-weight: 600;
+    }
+    .cov-disp.keep { color: var(--ok); }
+    .cov-disp.supplement { color: #0369A1; }
+    .cov-disp.exclude { color: var(--warn); }
+    .cov-roles {
+      color: var(--ink-muted);
+    }
+    .cov-judge {
+      font-size: var(--text-base);
+      line-height: 1.55;
+      color: var(--ink);
+      font-weight: 500;
+    }
+    .cov-reason {
+      margin-top: 4px;
+      font-size: var(--text-sm);
+      line-height: 1.5;
+      color: var(--ink-secondary);
+    }
+    .cov-promote-row {
+      margin-top: 8px;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .cov-promote-btn {
+      appearance: none;
       border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 3px 10px;
       border-radius: 6px;
-      font-size: 12.5px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
-    /* Sticky Bottom Action Bar */
+    .cov-promote-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .cov-promote-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* Slim Bottom Dock */
     .bottom-bar {
       position: fixed;
       bottom: 0;
       left: 0;
       right: 0;
+      height: 56px;
       z-index: 45;
-      background: rgba(255, 255, 255, 0.96);
-      backdrop-filter: blur(8px);
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       border-top: 1px solid var(--border);
-      padding: 10px 20px;
     }
     .bottom-bar-inner {
-      max-width: 1520px;
+      max-width: 1560px;
+      height: 100%;
       margin: 0 auto;
+      padding: 0 24px;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
     }
+    .bottom-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+    }
+    #bottom-status {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bottom-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Modals (Reply Preview & Keyboard Help) */
     .modal-backdrop {
       position: fixed;
       inset: 0;
       z-index: 60;
-      background: rgba(17, 24, 39, 0.48);
+      background: rgba(17, 24, 39, 0.42);
       display: none;
       align-items: center;
       justify-content: center;
@@ -1352,87 +1692,109 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
     .modal-backdrop.open { display: flex; }
     .modal-box {
-      width: min(760px, 100%);
-      background: #fff;
-      border-radius: 10px;
-      padding: 16px;
+      width: min(720px, 100%);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
       box-shadow: var(--shadow-md);
+    }
+    .kbd-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px 18px;
+      margin-top: 12px;
+      font-size: var(--text-sm);
+    }
+    .kbd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 4px 0;
+      border-bottom: 1px solid var(--bg-subtle);
+    }
+    kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      color: var(--ink);
     }
     .math-fallback {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      background: #F3F4F6;
+      background: var(--bg-subtle);
       padding: 2px 5px;
       border-radius: 4px;
-      font-size: 12.5px;
+      font-size: 0.9em;
     }
+
+    /* Responsive Mobile */
     @media (max-width: 980px) {
-      .workspace { grid-template-columns: 1fr; }
-      .source-pane { position: static; max-height: 360px; }
-      .card-cols, .col-headers-right { grid-template-columns: 1fr; }
+      .top-inner, .page-wrap, .bottom-bar-inner { padding-left: 14px; padding-right: 14px; }
+      .top-row { flex-wrap: wrap; padding: 8px 0; }
+      .toolbar { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+      .workspace { grid-template-columns: 1fr; gap: 16px; }
+      .source-pane { position: static; max-height: 340px; }
+      .col-headers-right { display: none; }
+      .card-cols { grid-template-columns: 1fr; }
+      .card-col-front { border-left: none; border-top: 1px solid var(--border); }
+      .mobile-col-label { display: block; }
       #connector-svg { display: none; }
+      .cov-drawer { top: 0; bottom: 56px; width: min(390px, 100vw); z-index: 55; }
+      #btn-kbd-help { display: none; }
     }
   </style>
 </head>
 <body>
   <header class="top-bar">
-    <div class="top-row">
-      <div class="title-group">
-        <h1 id="hdr-title"></h1>
-        <span class="rev-badge" id="hdr-rev"></span>
-        <span class="meta-sub" id="hdr-meta"></span>
+    <div class="top-inner">
+      <div class="top-row">
+        <div class="title-group">
+          <h1 id="hdr-title"></h1>
+          <span class="meta-sub" id="hdr-meta"></span>
+        </div>
+        <div class="toolbar">
+          <button class="btn" id="btn-toggle-pf-detail" type="button"></button>
+          <div class="seg-group" role="group" aria-label="预览模式">
+            <button class="seg-opt active" id="btn-mode-mask" type="button">遮罩</button>
+            <button class="seg-opt" id="btn-mode-plain" type="button">明文</button>
+          </div>
+          <div class="seg-group" role="group" aria-label="高亮模式">
+            <button class="seg-opt active" id="btn-hl-all" type="button">全标</button>
+            <button class="seg-opt" id="btn-hl-focus" type="button">聚焦</button>
+          </div>
+          <button class="btn" id="btn-toggle-coverage" type="button">覆盖摘要 (0)</button>
+        </div>
       </div>
-      <div class="toolbar">
-        <button class="btn" id="btn-toggle-highlights" type="button">高亮：全部</button>
-        <button class="btn active" id="btn-toggle-mask" type="button">出题预览：复习遮罩态</button>
-        <button class="btn" id="btn-toggle-pf-detail" type="button">预检详情</button>
-        <button class="btn btn-primary" id="btn-copy-top" type="button">复制评审回复</button>
-      </div>
+      <div class="pf-tray" id="preflight-detail" style="display:none;"></div>
+      <div class="group-tabs" id="group-tabs" style="display:none;"></div>
+      <div class="alert-banner" id="global-alert" style="display:none;"></div>
     </div>
-    <div class="preflight-strip" id="preflight-strip"></div>
-    <div class="preflight-strip" id="preflight-detail" style="display:none; padding-top:6px;"></div>
-    <div class="group-tabs" id="group-tabs"></div>
-    <div class="alert-banner" id="global-alert" style="display:none;"></div>
   </header>
 
   <main class="page-wrap">
     <section class="workspace" id="workspace">
       <svg id="connector-svg"></svg>
       <aside class="source-pane" id="source-pane">
-        <div class="col-title">
-          <span>左栏 · 原文摘录</span>
-          <span id="source-meta-tag" style="font-weight:500;"></span>
+        <div class="pane-head">
+          <span class="pane-title">原文摘录</span>
+          <span class="pane-meta" id="source-meta-tag"></span>
         </div>
-        <div id="source-content" style="margin-top:10px;"></div>
+        <div class="source-body" id="source-content"></div>
       </aside>
       <div class="cards-pane" id="cards-pane">
         <div class="col-headers-right">
-          <div class="col-title"><span>中栏 · 陈述性命题（脑图正文 / 闪卡背面）</span></div>
-          <div class="col-title"><span>右栏 · 复习出题面（闪卡正面 / Cloze 预览）</span></div>
+          <div class="col-header-cell">陈述性命题 · 脑图正文 / 闪卡背面</div>
+          <div class="col-header-cell">复习出题面 · 闪卡正面 / Cloze 预览</div>
         </div>
         <div id="cards-list"></div>
       </div>
     </section>
 
     <section class="bottom-section">
-      <div class="section-card" id="coverage-card">
-        <h2>覆盖摘要与排除项（点击行定位原文或卡片）</h2>
-        <div style="overflow-x:auto;">
-          <table class="cov-table">
-            <thead>
-              <tr>
-                <th>来源判断</th>
-                <th>证据角色</th>
-                <th>认知作用</th>
-                <th>处理</th>
-                <th>理由</th>
-              </tr>
-            </thead>
-            <tbody id="coverage-tbody"></tbody>
-          </table>
-        </div>
-        <div id="excluded-bg-wrap" style="margin-top:10px; font-size:12.5px; color:var(--text-sub);"></div>
-      </div>
-
       <div class="section-card" id="decisions-card" style="display:none;">
         <h2>前置阻塞处理</h2>
         <div id="decisions-container"></div>
@@ -1440,11 +1802,29 @@ HTML_TEMPLATE = r"""<!doctype html>
     </section>
   </main>
 
+  <aside class="cov-drawer" id="cov-drawer" aria-hidden="true">
+    <div class="cov-drawer-header">
+      <div>
+        <h2>覆盖摘要与排除项</h2>
+        <div class="cov-drawer-sub">点击条目定位原文或卡片，非保留项可标记补卡</div>
+      </div>
+      <button class="btn btn-ghost" id="btn-close-cov-drawer" type="button">收起 ✕</button>
+    </div>
+    <div class="cov-filters" id="cov-filters"></div>
+    <div class="cov-drawer-body" id="cov-drawer-body">
+      <div id="coverage-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="excluded-bg-wrap" style="margin-top:6px; font-size:13px; color:var(--ink-secondary); line-height:1.55;"></div>
+    </div>
+  </aside>
+
   <div class="bottom-bar">
     <div class="bottom-bar-inner">
-      <div id="bottom-status" style="font-size:12.5px; color:var(--text-sub);"></div>
-      <div style="display:flex; gap:8px;">
-        <button class="btn" id="btn-preview-reply" type="button">预览回执文本</button>
+      <div class="bottom-left">
+        <span id="bottom-status"></span>
+        <button class="btn btn-ghost" id="btn-kbd-help" type="button" style="padding:4px 8px;">? 快捷键</button>
+      </div>
+      <div class="bottom-actions">
+        <button class="btn" id="btn-preview-reply" type="button">预览回执</button>
         <button class="btn btn-primary" id="btn-copy-bottom" type="button">复制评审回复</button>
       </div>
     </div>
@@ -1452,13 +1832,32 @@ HTML_TEMPLATE = r"""<!doctype html>
 
   <div class="modal-backdrop" id="reply-modal">
     <div class="modal-box">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-        <strong>评审回执文本（可直接复制粘贴回对话）</strong>
-        <button class="btn" id="btn-close-modal" type="button">关闭</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong>评审回执文本（可直接粘贴回对话）</strong>
+        <button class="btn btn-ghost" id="btn-close-modal" type="button">关闭</button>
       </div>
       <textarea id="reply-textarea" class="code-input" style="min-height:240px;" readonly></textarea>
-      <div style="margin-top:8px; display:flex; justify-content:flex-end; gap:8px;">
+      <div style="margin-top:10px; display:flex; justify-content:flex-end; gap:8px;">
         <button class="btn btn-primary" id="btn-modal-copy" type="button">复制全部</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="kbd-modal">
+    <div class="modal-box" style="width:min(540px, 100%);">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>键盘快审快捷键</strong>
+        <button class="btn btn-ghost" id="btn-close-kbd" type="button">关闭</button>
+      </div>
+      <div class="kbd-grid">
+        <div class="kbd-row"><span>上/下一张卡片</span><span><kbd>K</kbd> / <kbd>J</kbd></span></div>
+        <div class="kbd-row"><span>保留 / 改写 / 舍弃</span><span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></span></div>
+        <div class="kbd-row"><span>原位编辑当前卡</span><span><kbd>E</kbd></span></div>
+        <div class="kbd-row"><span>揭晓 Choice/Cloze 答案</span><span><kbd>Space</kbd></span></div>
+        <div class="kbd-row"><span>切换遮罩 / 明文</span><span><kbd>M</kbd></span></div>
+        <div class="kbd-row"><span>切换全标 / 聚焦</span><span><kbd>H</kbd></span></div>
+        <div class="kbd-row"><span>开关覆盖摘要侧栏</span><span><kbd>C</kbd></span></div>
+        <div class="kbd-row"><span>取消锁定 / 关闭浮层</span><span><kbd>Esc</kbd></span></div>
       </div>
     </div>
   </div>
@@ -1474,11 +1873,15 @@ HTML_TEMPLATE = r"""<!doctype html>
       showAllHighlights: true,
       maskMode: true,
       showPreflightDetail: false,
+      coverageOpen: false,
+      coverageFilter: "all",
       extraCtxOpenByGroup: {},
       hoveredCardId: null,
       pinnedCardId: null,
       pinnedCovId: null,
       cardStates: {},
+      choiceTries: {},
+      covPromote: {},
       blockerChoices: {}
     };
 
@@ -1493,6 +1896,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           body: c.body || "",
           aiRemark: ""
         };
+        state.choiceTries[key] = { picked: {}, revealed: false };
       });
     });
 
@@ -1520,12 +1924,36 @@ HTML_TEMPLATE = r"""<!doctype html>
     function renderMathAndMarkdown(raw, opts) {
       opts = opts || {};
       var normalized = String(raw || "").replace(/\r\n?/g, "\n");
+      var footnotes = [];
+      var bodyText = normalized;
+
+      if (!opts.inline) {
+        var fnLines = [];
+        var keptLines = [];
+        normalized.split("\n").forEach(function (ln) {
+          var fm = ln.match(/^\[\^([^\]]+)\]:[ \t]*(.+)$/);
+          if (fm) {
+            footnotes.push({ id: fm[1], text: fm[2].trim() });
+          } else {
+            keptLines.push(ln);
+          }
+        });
+        bodyText = keptLines.join("\n").replace(/\n+$/, "");
+      }
+
       var mathBlocks = [];
-      var protectedText = normalized.replace(/\$\$([\s\S]+?)\$\$/g, function (_, expr) {
+      var protectedText = bodyText.replace(/\$\$([\s\S]+?)\$\$/g, function (_, expr) {
         var idx = mathBlocks.length;
         mathBlocks.push(expr);
         return "@@MATH_BLOCK_" + idx + "@@";
       });
+      if (opts.singleDollar) {
+        protectedText = protectedText.replace(/(^|[^\\])\$(\S(?:[^\n$]*?\S)?)\$/g, function (_, prefix, expr) {
+          var idx = mathBlocks.length;
+          mathBlocks.push(expr);
+          return prefix + "@@MATH_BLOCK_" + idx + "@@";
+        });
+      }
 
       var codeSpans = [];
       protectedText = protectedText.replace(/`([^`\n]+)`/g, function (_, code) {
@@ -1544,15 +1972,25 @@ HTML_TEMPLATE = r"""<!doctype html>
         htmlStr = htmlStr.replace(/\*\*([^*\n]+)\*\*/g, '<span class="core-bold">$1</span>');
       }
       htmlStr = htmlStr.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+      htmlStr = htmlStr.replace(/\[\^([^\]]+)\]/g, '<sup class="fn-ref">$1</sup>');
 
       var out;
       if (opts.inline) {
         out = htmlStr.replace(/\n/g, "<br/>");
       } else {
-        var paras = htmlStr.split(/\n\s*\n/).map(function (p) {
-          return "<p>" + p.replace(/\n/g, "<br/>") + "</p>";
-        });
-        out = paras.join("");
+        var blocks = htmlStr.split(/\n\s*\n/).filter(function (b) { return b.trim().length > 0; });
+        out = blocks.map(function (blk) {
+          var lines = blk.split("\n");
+          var isUl = lines.every(function (l) { return /^\s*[-*]\s+/.test(l); });
+          var isOl = lines.every(function (l) { return /^\s*\d+\.\s+/.test(l); });
+          if (isUl) {
+            return "<ul>" + lines.map(function (l) { return "<li>" + l.replace(/^\s*[-*]\s+/, "") + "</li>"; }).join("") + "</ul>";
+          }
+          if (isOl) {
+            return "<ol>" + lines.map(function (l) { return "<li>" + l.replace(/^\s*\d+\.\s+/, "") + "</li>"; }).join("") + "</ol>";
+          }
+          return "<p>" + lines.join("<br/>") + "</p>";
+        }).join("");
       }
 
       out = out.replace(/@@CODE_SPAN_(\d+)@@/g, function (_, idxStr) {
@@ -1562,6 +2000,15 @@ HTML_TEMPLATE = r"""<!doctype html>
         var expr = mathBlocks[Number(idxStr)] || "";
         return '<span class="math-slot" data-tex="' + escHtml(expr) + '"><span class="math-fallback">$$' + escHtml(expr) + "$$</span></span>";
       });
+
+      if (footnotes.length > 0) {
+        out += '<aside class="fn-block">' + footnotes.map(function (fn) {
+          return '<div class="fn-item"><span class="fn-num">[' + escHtml(fn.id) + ']</span><span>' +
+            renderMathAndMarkdown(fn.text, { inline: true, singleDollar: opts.singleDollar }) +
+            "</span></div>";
+        }).join("") + "</aside>";
+      }
+
       return out;
     }
 
@@ -1644,42 +2091,50 @@ HTML_TEMPLATE = r"""<!doctype html>
 
     function renderHeader() {
       document.getElementById("hdr-title").textContent = PAYLOAD.title;
-      document.getElementById("hdr-rev").textContent = "v" + PAYLOAD.revision;
       var tc = PAYLOAD.typeCounts || {};
       document.getElementById("hdr-meta").textContent =
-        PAYLOAD.scope + " · 共 " + PAYLOAD.totalCards + " 张（QA " + (tc.qa || 0) + " / Choice " + (tc.choice || 0) + " / Cloze " + (tc.cloze || 0) + "）";
+        "v" + PAYLOAD.revision + " · " + PAYLOAD.scope + " · " + PAYLOAD.totalCards + " 张 (QA " + (tc.qa || 0) + " / Choice " + (tc.choice || 0) + " / Cloze " + (tc.cloze || 0) + ")";
 
-      var btnHl = document.getElementById("btn-toggle-highlights");
-      btnHl.textContent = state.showAllHighlights ? "高亮：全部" : "高亮：仅当前";
-      btnHl.classList.toggle("active", state.showAllHighlights);
-
-      var btnMask = document.getElementById("btn-toggle-mask");
-      btnMask.textContent = state.maskMode ? "出题预览：复习遮罩态" : "出题预览：明文态";
-      btnMask.classList.toggle("active", state.maskMode);
+      document.getElementById("btn-mode-mask").classList.toggle("active", state.maskMode);
+      document.getElementById("btn-mode-plain").classList.toggle("active", !state.maskMode);
+      document.getElementById("btn-hl-all").classList.toggle("active", state.showAllHighlights);
+      document.getElementById("btn-hl-focus").classList.toggle("active", !state.showAllHighlights);
 
       var g = activeGroup();
-      var strip = document.getElementById("preflight-strip");
-      var detail = document.getElementById("preflight-detail");
-      strip.innerHTML = "";
-      detail.innerHTML = "";
-      (g.preflightSummary.items || []).forEach(function (it) {
-        var icon = it.status === "ok" ? "✓" : (it.status === "block" ? "✕" : (it.status === "warn" ? "!" : "?"));
-        var pill = document.createElement("span");
-        pill.className = "pf-pill " + it.status;
-        pill.textContent = icon + " " + it.label;
-        pill.title = it.detail;
-        strip.appendChild(pill);
+      var covTotal = (g.coverage || []).length;
+      var btnCov = document.getElementById("btn-toggle-coverage");
+      btnCov.textContent = "覆盖摘要 (" + covTotal + ")";
+      btnCov.classList.toggle("active", state.coverageOpen);
 
-        var dpill = document.createElement("span");
-        dpill.className = "pf-pill " + it.status;
-        dpill.textContent = it.label + "：" + it.detail;
-        detail.appendChild(dpill);
+      var covDrawer = document.getElementById("cov-drawer");
+      covDrawer.classList.toggle("open", state.coverageOpen);
+      covDrawer.setAttribute("aria-hidden", state.coverageOpen ? "false" : "true");
+
+      var pfItems = g.preflightSummary.items || [];
+      var okCnt = pfItems.filter(function (i) { return i.status === "ok"; }).length;
+      var blockCnt = pfItems.filter(function (i) { return i.status === "block"; }).length;
+      var warnCnt = pfItems.filter(function (i) { return i.status === "warn"; }).length;
+      var dotCls = blockCnt > 0 ? "block" : (warnCnt > 0 ? "warn" : (okCnt === pfItems.length && pfItems.length > 0 ? "ok" : "unknown"));
+      var pfLabel = blockCnt > 0 ? ("预检 · " + blockCnt + " 项阻塞") : (warnCnt > 0 ? ("预检 · " + warnCnt + " 项提醒") : ("预检 " + okCnt + "/" + pfItems.length));
+
+      var btnPf = document.getElementById("btn-toggle-pf-detail");
+      btnPf.innerHTML = '<span class="status-dot ' + dotCls + '"></span><span>' + escHtml(pfLabel) + "</span>";
+      btnPf.classList.toggle("active", state.showPreflightDetail);
+
+      var detail = document.getElementById("preflight-detail");
+      detail.innerHTML = "";
+      pfItems.forEach(function (it) {
+        var row = document.createElement("div");
+        row.className = "pf-item";
+        row.innerHTML = '<span class="status-dot ' + escHtml(it.status) + '"></span><span><strong>' + escHtml(it.label) + "：</strong>" + escHtml(it.detail) + "</span>";
+        detail.appendChild(row);
       });
-      detail.style.display = state.showPreflightDetail ? "flex" : "none";
+      detail.style.display = state.showPreflightDetail ? "grid" : "none";
 
       var tabs = document.getElementById("group-tabs");
       tabs.innerHTML = "";
       if (PAYLOAD.groups.length > 1) {
+        tabs.style.display = "flex";
         PAYLOAD.groups.forEach(function (grp, idx) {
           var b = document.createElement("button");
           b.type = "button";
@@ -1694,6 +2149,8 @@ HTML_TEMPLATE = r"""<!doctype html>
           });
           tabs.appendChild(b);
         });
+      } else {
+        tabs.style.display = "none";
       }
 
       var alertEl = document.getElementById("global-alert");
@@ -1716,7 +2173,6 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
 
     function renderSourceSegments(segments, cardMap) {
-      var activeId = state.pinnedCardId || state.hoveredCardId;
       return segments.map(function (seg) {
         var htmlPart = "";
         (seg.startCardIds || []).forEach(function (cid) {
@@ -1725,50 +2181,71 @@ HTML_TEMPLATE = r"""<!doctype html>
           htmlPart += '<span class="src-pill" data-card-pill="' + escHtml(cid) + '" style="background:' + card.color.accent + ';">' + escHtml(cid) + "</span>";
         });
         (seg.startCovIds || []).forEach(function (covId) {
-          if (state.pinnedCovId === covId) {
-            htmlPart += '<span class="src-pill cov-pill">排除/补充</span>';
-          }
+          htmlPart += '<span class="src-pill cov-pill" data-cov-pill="' + escHtml(covId) + '">覆盖项</span>';
         });
 
         var cls = ["src-seg"];
-        var styleStr = "";
-        var segCards = seg.cardIds || [];
-        var hasCov = (seg.covIds || []).indexOf(state.pinnedCovId) !== -1;
+        if (seg.isOcr) cls.push("ocr-warn");
+        var attrs = 'class="' + cls.join(" ") + '"';
+        if ((seg.cardIds || []).length > 0) attrs += ' data-cards="' + escHtml(seg.cardIds.join(",")) + '"';
+        if ((seg.covIds || []).length > 0) attrs += ' data-cov-ids="' + escHtml(seg.covIds.join(",")) + '"';
+        if (seg.isOcr) attrs += ' data-ocr="1" title="疑似 OCR / PDF 编码误识字符，请核对页面图片"';
+        return htmlPart + "<span " + attrs + ">" + renderMathAndMarkdown(seg.text, { inline: true, singleDollar: true }) + "</span>";
+      }).join("");
+    }
 
-        if (seg.isOcr) {
-          cls.push("ocr-warn");
-        } else if (hasCov) {
-          cls.push("cov-active");
-        } else if (segCards.length > 0) {
-          var chosenId = (activeId && segCards.indexOf(activeId) !== -1) ? activeId : segCards[0];
+    function updateSourceHighlights() {
+      var g = activeGroup();
+      var cardMap = {};
+      g.cards.forEach(function (c) { cardMap[c.id] = c; });
+      var activeId = state.pinnedCardId || state.hoveredCardId;
+      var container = document.getElementById("source-content");
+      if (!container) return;
+
+      container.querySelectorAll(".src-pill[data-cov-pill]").forEach(function (pill) {
+        var isMatch = Boolean(state.pinnedCovId && pill.getAttribute("data-cov-pill") === state.pinnedCovId);
+        pill.classList.toggle("visible", isMatch);
+      });
+
+      container.querySelectorAll(".src-seg").forEach(function (segEl) {
+        if (segEl.getAttribute("data-ocr") === "1") return;
+        var covIds = (segEl.getAttribute("data-cov-ids") || "").split(",").filter(Boolean);
+        var hasCov = Boolean(state.pinnedCovId && covIds.indexOf(state.pinnedCovId) !== -1);
+        var segCards = (segEl.getAttribute("data-cards") || "").split(",").filter(Boolean);
+
+        segEl.classList.toggle("cov-active", hasCov);
+        segEl.classList.remove("dimmed");
+        segEl.style.backgroundColor = "";
+        segEl.style.boxShadow = "";
+
+        if (hasCov) return;
+
+        if (segCards.length > 0) {
+          var hasActive = Boolean(activeId && segCards.indexOf(activeId) !== -1);
+          var chosenId = hasActive ? activeId : segCards[0];
           var cObj = cardMap[chosenId];
-          var shouldShow = state.showAllHighlights || (activeId && segCards.indexOf(activeId) !== -1);
+          var shouldShow = state.showAllHighlights || hasActive;
           if (shouldShow && cObj) {
-            styleStr = "background:" + cObj.color.bg + ";";
-            if (activeId && segCards.indexOf(activeId) !== -1) {
-              styleStr += "box-shadow: inset 0 -2px 0 " + cObj.color.accent + ";";
+            segEl.style.backgroundColor = cObj.color.bg;
+            if (hasActive) {
+              segEl.style.boxShadow = "inset 0 -2px 0 " + cObj.color.accent;
             }
           }
-          if (activeId && segCards.indexOf(activeId) === -1) {
-            cls.push("dimmed");
+          if (activeId && !hasActive) {
+            segEl.classList.add("dimmed");
           }
         } else if (activeId) {
-          cls.push("dimmed");
+          segEl.classList.add("dimmed");
         }
-
-        var attrs = 'class="' + cls.join(" ") + '"';
-        if (styleStr) attrs += ' style="' + styleStr + '"';
-        if (segCards.length > 0) attrs += ' data-cards="' + escHtml(segCards.join(",")) + '"';
-        if (seg.isOcr) attrs += ' title="疑似 OCR / PDF 编码误识字符，请核对页面图片"';
-        return htmlPart + "<span " + attrs + ">" + escHtml(seg.text) + "</span>";
-      }).join("");
+      });
     }
 
     function renderSourcePane() {
       var g = activeGroup();
       var anchor = g.sourceAnchor || {};
+      var shortId = (g.sourceNoteId || "").slice(0, 8);
       document.getElementById("source-meta-tag").textContent =
-        (g.sourceNoteId || "") + (anchor.page ? " · p." + anchor.page : "");
+        (shortId ? shortId + "…" : "") + (anchor.page ? " · p." + anchor.page : "");
 
       var cardMap = {};
       g.cards.forEach(function (c) { cardMap[c.id] = c; });
@@ -1783,7 +2260,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         var openAttr = state.extraCtxOpenByGroup[g.index] ? " open" : "";
         out += '<details class="extra-ctx"' + openAttr + '><summary>查看辅助上下文（' + g.extraContext.length + " 段）</summary>";
         g.extraContext.forEach(function (ctx) {
-          out += '<div class="excerpt-block" style="margin-top:8px;"><div style="font-size:11px;font-weight:700;color:var(--text-faint);margin-bottom:4px;">[' +
+          out += '<div class="extra-ctx-item"><div class="extra-ctx-label">[' +
             escHtml(ctx.role) + "] " + escHtml(ctx.label) + "</div>" +
             renderSourceSegments(ctx.segments || [], cardMap) + "</div>";
         });
@@ -1800,12 +2277,16 @@ HTML_TEMPLATE = r"""<!doctype html>
           state.extraCtxOpenByGroup[g.index] = detailsEl.open;
         });
       }
+      hydrateKatex(container);
+      updateSourceHighlights();
       if (pane) pane.scrollTop = prevScrollTop;
     }
 
-    function renderFrontPreview(card, cstate) {
+    function renderFrontPreview(card, cstate, cardKey) {
       var qText = (cstate.question || "").replace(/\r\n?/g, "\n").trim();
       var bText = (cstate.body || "").replace(/\r\n?/g, "\n").trim();
+      var tryState = state.choiceTries[cardKey] || { picked: {}, revealed: false };
+
       if (card.type === "choice" && qText) {
         var lines = qText.split(/\n/).map(function (l) { return l.trim(); }).filter(Boolean);
         var header = lines[0] || "";
@@ -1816,19 +2297,38 @@ HTML_TEMPLATE = r"""<!doctype html>
           ansLetters = m[1].split(",");
           qStem = header.slice(0, m.index);
         }
+
+        var isRevealed = !state.maskMode || tryState.revealed;
+        var hasWrongPick = Object.keys(tryState.picked).some(function (k) { return ansLetters.indexOf(k) === -1; });
+        var hasRightPick = Object.keys(tryState.picked).some(function (k) { return ansLetters.indexOf(k) !== -1; });
+
+        var ansBtnCls = "choice-ans-pill" + (isRevealed ? " revealed" : (hasWrongPick ? " wrong-hint" : ""));
+        var ansText = isRevealed
+          ? ((hasRightPick ? "✓ 正确 · " : "") + "答案：" + ansLetters.join(","))
+          : (hasWrongPick ? "误选，点击重试或揭晓答案" : "点选选项自测 · 或点击揭晓");
+
         var ansHtml = ansLetters.length
-          ? '<span class="choice-ans-pill' + (state.maskMode ? "" : " revealed") + '" data-action="toggle-choice-ans" data-ans="' + escHtml(ansLetters.join(",")) + '">' +
-            (state.maskMode ? "答案：点击揭晓" : "答案：" + escHtml(ansLetters.join(","))) + "</span>"
+          ? '<div class="choice-ans-bar"><button type="button" class="' + ansBtnCls + '" data-action="toggle-choice-ans" data-card-key="' + escHtml(cardKey) + '" data-ans="' + escHtml(ansLetters.join(",")) + '">' + escHtml(ansText) + "</button></div>"
           : "";
+
         var optsHtml = lines.slice(1).map(function (ln) {
           var om = ln.match(/^([A-D])\.\s+(.+)$/);
           if (!om) return "<div>" + renderMathAndMarkdown(ln, { inline: true }) + "</div>";
-          var isCorr = ansLetters.indexOf(om[1]) !== -1;
-          var cls = "choice-opt" + (isCorr ? " is-correct" : "") + (!state.maskMode ? " revealed" : "");
-          return '<li class="' + cls + '"><strong>' + escHtml(om[1]) + ".</strong> " + renderMathAndMarkdown(om[2], { inline: true }) + "</li>";
+          var letter = om[1];
+          var isCorr = ansLetters.indexOf(letter) !== -1;
+          var wasPicked = Boolean(tryState.picked[letter]);
+          var cls = "choice-opt" + (state.maskMode ? " interactive" : "");
+          if (isCorr) cls += " is-correct";
+          if (isRevealed && isCorr) cls += " revealed";
+          if (wasPicked && isCorr) cls += " is-picked-right";
+          if (wasPicked && !isCorr) cls += " is-picked-wrong";
+          return '<li class="' + cls + '" data-action="pick-choice-opt" data-card-key="' + escHtml(cardKey) + '" data-opt-letter="' + escHtml(letter) + '" data-is-correct="' + (isCorr ? "1" : "0") + '">' +
+            '<span class="choice-opt-letter">' + escHtml(letter) + '.</span><span>' + renderMathAndMarkdown(om[2], { inline: true }) + "</span></li>";
         }).join("");
-        return '<div class="choice-q">' + renderMathAndMarkdown(qStem, { inline: true }) + ansHtml + '</div><ul class="choice-opts">' + optsHtml + "</ul>";
+
+        return '<div class="choice-q">' + renderMathAndMarkdown(qStem, { inline: true }) + "</div>" + ansHtml + '<ul class="choice-opts">' + optsHtml + "</ul>";
       }
+
       if (card.type === "qa" && qText) {
         return '<div class="md-render">' + renderMathAndMarkdown(qText) + "</div>";
       }
@@ -1847,7 +2347,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       g.cards.forEach(function (card) {
         var key = g.index + "::" + card.id;
         var cs = state.cardStates[key];
-        var evalCls = card.evaluation.status === "通过" ? "eval-pass" : (card.evaluation.status === "条件通过" ? "eval-cond" : "eval-fail");
+        var evalDotCls = card.evaluation.status === "通过" ? "ok" : (card.evaluation.status === "条件通过" ? "warn" : "block");
         var typeLabel = card.type === "qa" ? "QA · 正背面分离" : (card.type === "choice" ? "Choice · 正背面分离" : "Cloze · 语境挖空");
         var liveIssues = auditCardClient(card, cs);
         var unmatchedCnt = (card.sources || []).filter(function (s) { return s.matched === false; }).length;
@@ -1860,60 +2360,71 @@ HTML_TEMPLATE = r"""<!doctype html>
         row.style.borderLeftColor = card.color.accent;
         row.setAttribute("data-card-id", card.id);
 
-        var htmlStr =
+        var metaParts = [
+          escHtml(typeLabel),
+          '<span style="display:inline-flex;align-items:center;gap:4px;"><span class="status-dot ' + evalDotCls + '"></span>' + escHtml(card.evaluation.status) + "</span>"
+        ];
+        if (cs.edited) metaParts.push('<span style="color:var(--accent);font-weight:600;">已编辑</span>');
+        if (unmatchedCnt > 0) metaParts.push('<span style="color:var(--danger);font-weight:600;">引用待核对(' + unmatchedCnt + ")</span>");
+
+        var editBodyHtml = cs.editing
+          ? '<div class="inline-edit"><div class="inline-edit-label">编辑脑图正文 / 闪卡背面（body）</div>' +
+            '<textarea class="code-input" data-edit="body">' + escHtml(cs.body) + "</textarea></div>"
+          : "";
+
+        var editFrontHtml = (cs.editing && card.type !== "cloze")
+          ? '<div class="inline-edit"><div class="inline-edit-label">编辑闪卡正面（question）</div>' +
+            '<textarea class="code-input" data-edit="question">' + escHtml(cs.question) + "</textarea></div>"
+          : "";
+
+        var remarkHtml = cs.status === "revise"
+          ? '<div class="remark-box"><div class="inline-edit-label" style="color:var(--warn);">AI 改写意见（将触发修订版二审）</div>' +
+            '<textarea class="code-input" style="min-height:52px;" data-edit="remark" placeholder="例如：请拆分边界条件，或调整干扰项 B/C 的区分度…">' + escHtml(cs.aiRemark) + "</textarea></div>"
+          : "";
+
+        var reasonHtml = card.evaluation.reason
+          ? "<span>评估：" + escHtml(card.evaluation.reason) + "</span>"
+          : "<span></span>";
+
+        var footVisible = Boolean(card.evaluation.reason || liveIssues.length > 0);
+
+        row.innerHTML =
           '<div class="card-head">' +
             '<div class="card-id-title">' +
-              '<span class="card-badge" style="background:' + card.color.accent + ';">候选 ' + escHtml(card.id) + "</span>" +
-              "<strong>" + escHtml(card.title) + "</strong>" +
-              '<span class="type-badge">' + escHtml(typeLabel) + "</span>" +
-              '<span class="eval-badge ' + evalCls + '">' + escHtml(card.evaluation.status) + "</span>" +
-              (cs.edited ? '<span class="type-badge" style="background:#DBEAFE;color:#1E40AF;">已编辑</span>' : "") +
-              (unmatchedCnt > 0 ? '<span class="eval-badge eval-fail">引用待核对(' + unmatchedCnt + ")</span>" : "") +
+              '<span class="card-letter" style="background:' + card.color.accent + ';">' + escHtml(card.id) + "</span>" +
+              '<span class="card-title-text">' + escHtml(card.title) + "</span>" +
+              '<span class="card-meta-inline">' + metaParts.join(" · ") + "</span>" +
             "</div>" +
             '<div class="card-actions">' +
-              '<button type="button" class="seg-btn keep' + (cs.status === "keep" ? " active" : "") + '" data-act="keep">保留</button>' +
-              '<button type="button" class="seg-btn revise' + (cs.status === "revise" ? " active" : "") + '" data-act="revise">需AI改写</button>' +
-              '<button type="button" class="seg-btn drop' + (cs.status === "drop" ? " active" : "") + '" data-act="drop">舍弃</button>' +
-              '<button type="button" class="seg-btn" data-act="toggle-edit">' + (cs.editing ? "完成编辑" : "编辑源码") + "</button>" +
+              '<div class="seg-group" role="group" aria-label="分流决策">' +
+                '<button type="button" class="seg-opt keep' + (cs.status === "keep" ? " active" : "") + '" data-act="keep">保留</button>' +
+                '<button type="button" class="seg-opt revise' + (cs.status === "revise" ? " active" : "") + '" data-act="revise">改写</button>' +
+                '<button type="button" class="seg-opt drop' + (cs.status === "drop" ? " active" : "") + '" data-act="drop">舍弃</button>' +
+              "</div>" +
+              '<button type="button" class="btn' + (cs.editing ? " active" : "") + '" data-act="toggle-edit" style="padding:4px 10px;">' + (cs.editing ? "完成" : "编辑") + "</button>" +
+              (cs.edited ? '<button type="button" class="btn btn-ghost" data-act="reset-edit" style="padding:4px 8px;">恢复原稿</button>' : "") +
             "</div>" +
           "</div>" +
           '<div class="card-cols">' +
-            '<div class="panel-box" data-prop-box="' + escHtml(card.id) + '">' +
+            '<div class="card-col" data-prop-box="' + escHtml(card.id) + '">' +
               '<span class="anchor-dot" data-anchor-dot="' + escHtml(card.id) + '" style="background:' + card.color.accent + ';"></span>' +
-              '<div class="panel-label"><span>陈述性命题（脑图正文 / 闪卡背面）</span></div>' +
+              '<div class="mobile-col-label">陈述性命题（脑图正文 / 闪卡背面）</div>' +
               '<div class="md-render" data-body-preview="1">' + renderMathAndMarkdown(cs.body) + "</div>" +
+              editBodyHtml +
             "</div>" +
-            '<div class="panel-box">' +
-              '<div class="panel-label"><span>' + (card.type === "cloze" ? "复习挖空预览（点按显隐）" : "复习出题面（闪卡正面）") + "</span></div>" +
-              '<div data-front-preview="1">' + renderFrontPreview(card, cs) + "</div>" +
+            '<div class="card-col card-col-front">' +
+              '<div class="mobile-col-label">' + (card.type === "cloze" ? "复习挖空预览" : "复习出题面（闪卡正面）") + "</div>" +
+              '<div data-front-preview="1">' + renderFrontPreview(card, cs, key) + "</div>" +
+              editFrontHtml +
             "</div>" +
           "</div>" +
-          '<div class="card-foot">' +
-            "<span>评估：" + escHtml(card.evaluation.reason || "—") + "</span>" +
-          "</div>" +
-          '<div class="live-audit" data-live-audit="1" style="' + (liveIssues.length > 0 ? "" : "display:none;") + '">' +
-            (liveIssues.length > 0 ? "格式提醒：" + escHtml(liveIssues.join("；")) : "") +
+          remarkHtml +
+          '<div class="card-foot" style="' + (footVisible ? "" : "display:none;") + '">' +
+            reasonHtml +
+            '<span class="live-audit" data-live-audit="1" style="' + (liveIssues.length > 0 ? "" : "display:none;") + '">' +
+              (liveIssues.length > 0 ? "格式提醒：" + escHtml(liveIssues.join("；")) : "") +
+            "</span>" +
           "</div>";
-
-        if (cs.editing) {
-          htmlStr += '<div class="edit-box">';
-          if (card.type !== "cloze") {
-            htmlStr += '<div style="font-size:11px;font-weight:700;margin-bottom:4px;">闪卡正面（question）：</div>' +
-              '<textarea class="code-input" data-edit="question">' + escHtml(cs.question) + "</textarea>";
-          }
-          htmlStr += '<div style="font-size:11px;font-weight:700;margin:6px 0 4px;">脑图正文 / 闪卡背面（body）：</div>' +
-            '<textarea class="code-input" data-edit="body">' + escHtml(cs.body) + "</textarea>";
-          htmlStr += "</div>";
-        }
-
-        if (cs.status === "revise") {
-          htmlStr += '<div class="remark-box">' +
-            '<div style="font-size:11px;font-weight:700;margin-bottom:4px;color:#92400E;">AI 改写意见（将触发修订版 HTML 二审）：</div>' +
-            '<textarea class="code-input" style="min-height:52px;" data-edit="remark" placeholder="例如：请拆分边界条件，或调整干扰项 B/C 的区分度…">' + escHtml(cs.aiRemark) + "</textarea>" +
-            "</div>";
-        }
-
-        row.innerHTML = htmlStr;
 
         row.addEventListener("mouseenter", function () {
           state.hoveredCardId = card.id;
@@ -1927,9 +2438,10 @@ HTML_TEMPLATE = r"""<!doctype html>
         });
         row.addEventListener("click", function (ev) {
           if (ev.target.closest("button, textarea, input, label, [data-action]")) return;
+          var sel = window.getSelection ? window.getSelection().toString().trim() : "";
+          if (sel) return;
           state.pinnedCardId = (state.pinnedCardId === card.id) ? null : card.id;
           state.pinnedCovId = null;
-          renderSourcePane();
           applyFocusVisuals();
           if (state.pinnedCardId) scrollSourceToCard(card.id);
         });
@@ -1943,9 +2455,21 @@ HTML_TEMPLATE = r"""<!doctype html>
               renderCardsPane();
               renderBottomStatus();
               scheduleConnectors();
+              if (act === "revise") {
+                var newRow = findByDataAttr(document, "data-card-id", card.id);
+                var rta = newRow ? newRow.querySelector('[data-edit="remark"]') : null;
+                if (rta) rta.focus();
+              }
             } else if (act === "toggle-edit") {
               cs.editing = !cs.editing;
               renderCardsPane();
+              scheduleConnectors();
+            } else if (act === "reset-edit") {
+              cs.question = card.question || "";
+              cs.body = card.body || "";
+              cs.edited = false;
+              renderCardsPane();
+              renderBottomStatus();
               scheduleConnectors();
             }
           });
@@ -1962,12 +2486,14 @@ HTML_TEMPLATE = r"""<!doctype html>
             var bodyPrev = row.querySelector("[data-body-preview]");
             if (bodyPrev) bodyPrev.innerHTML = renderMathAndMarkdown(cs.body);
             var frontPrev = row.querySelector("[data-front-preview]");
-            if (frontPrev) frontPrev.innerHTML = renderFrontPreview(card, cs);
+            if (frontPrev) frontPrev.innerHTML = renderFrontPreview(card, cs, key);
             var auditEl = row.querySelector("[data-live-audit]");
             if (auditEl) {
               var newIssues = auditCardClient(card, cs);
-              auditEl.style.display = newIssues.length > 0 ? "block" : "none";
+              auditEl.style.display = newIssues.length > 0 ? "inline" : "none";
               auditEl.textContent = newIssues.length > 0 ? ("格式提醒：" + newIssues.join("；")) : "";
+              var footEl = row.querySelector(".card-foot");
+              if (footEl) footEl.style.display = (card.evaluation.reason || newIssues.length > 0) ? "flex" : "none";
             }
             hydrateKatex(row);
             renderBottomStatus();
@@ -1984,27 +2510,91 @@ HTML_TEMPLATE = r"""<!doctype html>
 
     function renderCoverageAndDecisions() {
       var g = activeGroup();
-      var tbody = document.getElementById("coverage-tbody");
-      tbody.innerHTML = "";
+      var covItems = g.coverage || [];
+      var counts = { all: covItems.length, keep: 0, supplement: 0, exclude: 0 };
+      covItems.forEach(function (cov) {
+        if (cov.disposition === "keep") counts.keep++;
+        else if (cov.disposition === "supplement") counts.supplement++;
+        else counts.exclude++;
+      });
 
-      (g.coverage || []).forEach(function (cov) {
-        var tr = document.createElement("tr");
-        tr.className = "cov-row" + (state.pinnedCovId === cov.id ? " active" : "");
-        tr.setAttribute("data-cov-id", cov.id);
-        var dispCls = cov.disposition === "keep" ? "disp-keep" : (cov.disposition === "supplement" ? "disp-supplement" : "disp-exclude");
+      var filtersEl = document.getElementById("cov-filters");
+      filtersEl.innerHTML = "";
+      var segGroup = document.createElement("div");
+      segGroup.className = "seg-group";
+      [
+        { key: "all", label: "全部 " + counts.all },
+        { key: "keep", label: "保留 " + counts.keep },
+        { key: "supplement", label: "补充 " + counts.supplement },
+        { key: "exclude", label: "排除 " + counts.exclude }
+      ].forEach(function (f) {
+        if (f.key !== "all" && counts[f.key] === 0) return;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "seg-opt" + (state.coverageFilter === f.key ? " active" : "");
+        btn.textContent = f.label;
+        btn.addEventListener("click", function () {
+          state.coverageFilter = f.key;
+          renderCoverageAndDecisions();
+        });
+        segGroup.appendChild(btn);
+      });
+      filtersEl.appendChild(segGroup);
+
+      var listEl = document.getElementById("coverage-list");
+      listEl.innerHTML = "";
+      var filtered = covItems.filter(function (cov) {
+        if (state.coverageFilter === "all") return true;
+        return cov.disposition === state.coverageFilter;
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<div style="font-size:13px; color:var(--ink-muted); padding:12px 4px;">当前筛选下暂无条目</div>';
+      }
+
+      filtered.forEach(function (cov) {
+        var promoteKey = g.index + "::" + cov.id;
+        var isPromoted = Boolean(state.covPromote[promoteKey]);
+        var item = document.createElement("div");
+        item.className = "cov-item" + (state.pinnedCovId === cov.id ? " active" : "") + (isPromoted ? " promoted" : "");
+        item.setAttribute("data-cov-id", cov.id);
+
+        var dispCls = cov.disposition === "keep" ? "keep" : (cov.disposition === "supplement" ? "supplement" : "exclude");
         var dispLabel = cov.disposition === "keep" ? ("保留 → " + (cov.targetCardIds || []).join(", ")) : (cov.disposition === "supplement" ? "补充" : "排除");
-        tr.innerHTML =
-          "<td>" + escHtml(cov.judgement) + "</td>" +
-          "<td>" + escHtml(cov.evidenceRole) + "</td>" +
-          "<td>" + escHtml(cov.cognitiveRole) + "</td>" +
-          '<td><span class="disp-pill ' + dispCls + '">' + escHtml(dispLabel) + "</span></td>" +
-          "<td>" + escHtml(cov.reason) + "</td>";
-        tr.addEventListener("click", function () {
+        var promoteHtml = cov.disposition !== "keep"
+          ? '<div class="cov-promote-row"><button type="button" class="cov-promote-btn' + (isPromoted ? " active" : "") + '" data-promote-cov="' + escHtml(cov.id) + '">' +
+            (isPromoted ? "✓ 已标记补卡" : "＋ 要求补卡") + "</button></div>"
+          : "";
+
+        item.innerHTML =
+          '<div class="cov-meta-row">' +
+            '<span class="cov-disp ' + dispCls + '">' + escHtml(dispLabel) + "</span>" +
+            '<span class="cov-roles">' + escHtml(cov.cognitiveRole) + " · " + escHtml(cov.evidenceRole) + "</span>" +
+          "</div>" +
+          '<div class="cov-judge">' + renderMathAndMarkdown(cov.judgement, { inline: true, singleDollar: true }) + "</div>" +
+          '<div class="cov-reason">' + renderMathAndMarkdown(cov.reason, { inline: true, singleDollar: true }) + "</div>" +
+          promoteHtml;
+
+        var promoteBtn = item.querySelector("[data-promote-cov]");
+        if (promoteBtn) {
+          promoteBtn.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            if (state.covPromote[promoteKey]) {
+              delete state.covPromote[promoteKey];
+            } else {
+              state.covPromote[promoteKey] = true;
+            }
+            renderCoverageAndDecisions();
+            renderBottomStatus();
+          });
+        }
+
+        item.addEventListener("click", function () {
           if (cov.disposition === "keep" && (cov.targetCardIds || []).length > 0) {
             var cid = cov.targetCardIds[0];
             state.pinnedCardId = cid;
             state.pinnedCovId = null;
-            tbody.querySelectorAll("tr.cov-row").forEach(function (r) { r.classList.remove("active"); });
+            listEl.querySelectorAll(".cov-item").forEach(function (r) { r.classList.remove("active"); });
             applyFocusVisuals();
             var targetRow = findByDataAttr(document, "data-card-id", cid);
             if (targetRow) targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2012,7 +2602,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           } else {
             state.pinnedCardId = null;
             state.pinnedCovId = (state.pinnedCovId === cov.id) ? null : cov.id;
-            tbody.querySelectorAll("tr.cov-row").forEach(function (r) {
+            listEl.querySelectorAll(".cov-item").forEach(function (r) {
               r.classList.toggle("active", r.getAttribute("data-cov-id") === state.pinnedCovId);
             });
             applyFocusVisuals();
@@ -2022,8 +2612,9 @@ HTML_TEMPLATE = r"""<!doctype html>
             }
           }
         });
-        tbody.appendChild(tr);
+        listEl.appendChild(item);
       });
+      hydrateKatex(document.getElementById("cov-drawer"));
 
       var bgWrap = document.getElementById("excluded-bg-wrap");
       var bgs = PAYLOAD.excludedBackground || [];
@@ -2044,8 +2635,8 @@ HTML_TEMPLATE = r"""<!doctype html>
       var htmlDec = "";
       blockers.forEach(function (b) {
         htmlDec += '<div class="q-block blocker"><div class="q-title">' + escHtml(b.id) + " · " + escHtml(b.title) +
-          (b.sourceNoteId ? ' <span style="font-weight:400;font-size:12px;">(' + escHtml(b.sourceNoteId) + ")</span>" : "") + "</div>" +
-          '<div style="font-size:12.5px;margin-bottom:6px;">' + escHtml(b.detail) + '</div><div class="q-opts">';
+          (b.sourceNoteId ? ' <span style="font-weight:400;font-size:13px;">(' + escHtml(b.sourceNoteId) + ")</span>" : "") + "</div>" +
+          '<div style="font-size:13px;margin-bottom:6px;">' + escHtml(b.detail) + '</div><div class="q-opts">';
         (b.options || []).forEach(function (opt) {
           var chk = state.blockerChoices[b.id] === opt ? " checked" : "";
           htmlDec += '<label class="q-opt"><input type="radio" name="blk-' + escHtml(b.id) + '" value="' + escHtml(opt) + '"' + chk + " /><span>" + escHtml(opt) + "</span></label>";
@@ -2069,7 +2660,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         row.classList.toggle("focused", activeId === cid);
         row.classList.toggle("dimmed", Boolean(activeId && activeId !== cid));
       });
-      renderSourcePane();
+      updateSourceHighlights();
       scheduleConnectors();
     }
 
@@ -2146,7 +2737,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
 
     function buildReplyText() {
-      var needsAi = false;
+      var needsAi = Object.keys(state.covPromote).length > 0;
       var hasInlineEdits = false;
       var hasSelectionChange = false;
 
@@ -2181,6 +2772,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         var drops = [];
         var revises = [];
         var editedBlocks = [];
+        var promotes = [];
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
           if (cs.status === "keep") keeps.push(c.id);
@@ -2197,10 +2789,16 @@ HTML_TEMPLATE = r"""<!doctype html>
             editedBlocks.push(block.join("\n"));
           }
         });
+        (g.coverage || []).forEach(function (cov) {
+          if (state.covPromote[g.index + "::" + cov.id]) {
+            promotes.push(cov.id + "：" + cov.judgement);
+          }
+        });
         lines.push("- **来源卡**：`" + (g.sourceNoteId || g.groupLabel) + "`");
         lines.push("  - 保留：" + (keeps.length ? keeps.join(", ") : "无"));
         if (drops.length) lines.push("  - 舍弃：" + drops.join(", "));
         if (revises.length) lines.push("  - 需 AI 改写：\n    - " + revises.join("\n    - "));
+        if (promotes.length) lines.push("  - 要求从覆盖项补卡：\n    - " + promotes.join("\n    - "));
         if (editedBlocks.length) {
           lines.push("");
           lines.push(editedBlocks.join("\n\n"));
@@ -2220,6 +2818,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 
     function renderBottomStatus() {
       var keepCnt = 0, revCnt = 0, dropCnt = 0, invalidKeepCnt = 0;
+      var promoteCnt = Object.keys(state.covPromote).length;
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
@@ -2235,17 +2834,18 @@ HTML_TEMPLATE = r"""<!doctype html>
         });
       });
       var modeText;
-      if (revCnt > 0) {
+      if (revCnt > 0 || promoteCnt > 0) {
         modeText = "将生成修订版 HTML 二审";
       } else if (keepCnt === 0) {
         modeText = "全部舍弃，不写入卡片";
       } else if (invalidKeepCnt > 0) {
-        modeText = "存在 " + invalidKeepCnt + " 张保留卡有格式提醒，请修正后写入";
+        modeText = "存在 " + invalidKeepCnt + " 张保留卡有格式提醒";
       } else {
         modeText = "可直接校验并写入";
       }
+      var promoteStr = promoteCnt > 0 ? (" · 补卡 " + promoteCnt) : "";
       document.getElementById("bottom-status").textContent =
-        "本轮没有写入卡片 · 当前选择：保留 " + keepCnt + " / 需AI改写 " + revCnt + " / 舍弃 " + dropCnt + "（" + modeText + "）";
+        "本轮未写入 · 保留 " + keepCnt + " · 改写 " + revCnt + " · 舍弃 " + dropCnt + promoteStr + " · " + modeText;
     }
 
     function copyTextWithFallback(text) {
@@ -2257,7 +2857,6 @@ HTML_TEMPLATE = r"""<!doctype html>
       }
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(function () {
-          showSuccess(document.getElementById("btn-copy-top"));
           showSuccess(document.getElementById("btn-copy-bottom"));
         }).catch(function () {
           legacyCopy(text);
@@ -2277,7 +2876,6 @@ HTML_TEMPLATE = r"""<!doctype html>
         try { ok = document.execCommand("copy"); } catch (e) {}
         document.body.removeChild(ta);
         if (ok) {
-          showSuccess(document.getElementById("btn-copy-top"));
           showSuccess(document.getElementById("btn-copy-bottom"));
         } else {
           openReplyModal(t);
@@ -2300,25 +2898,53 @@ HTML_TEMPLATE = r"""<!doctype html>
       scheduleConnectors();
     }
 
-    document.getElementById("btn-toggle-highlights").addEventListener("click", function () {
-      state.showAllHighlights = !state.showAllHighlights;
-      renderHeader();
-      renderSourcePane();
-    });
+    function moveActiveCard(delta) {
+      var g = activeGroup();
+      if (!g.cards || g.cards.length === 0) return;
+      var curId = state.pinnedCardId;
+      var idx = curId ? g.cards.findIndex(function (c) { return c.id === curId; }) : -1;
+      var nextIdx = idx === -1 ? (delta > 0 ? 0 : g.cards.length - 1) : (idx + delta + g.cards.length) % g.cards.length;
+      var nextCard = g.cards[nextIdx];
+      state.pinnedCardId = nextCard.id;
+      state.pinnedCovId = null;
+      applyFocusVisuals();
+      var targetRow = findByDataAttr(document, "data-card-id", nextCard.id);
+      if (targetRow) targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      scrollSourceToCard(nextCard.id);
+    }
 
-    document.getElementById("btn-toggle-mask").addEventListener("click", function () {
-      state.maskMode = !state.maskMode;
+    /* Event Bindings */
+    document.getElementById("btn-mode-mask").addEventListener("click", function () {
+      state.maskMode = true;
       renderHeader();
       renderCardsPane();
     });
-
+    document.getElementById("btn-mode-plain").addEventListener("click", function () {
+      state.maskMode = false;
+      renderHeader();
+      renderCardsPane();
+    });
+    document.getElementById("btn-hl-all").addEventListener("click", function () {
+      state.showAllHighlights = true;
+      renderHeader();
+      updateSourceHighlights();
+    });
+    document.getElementById("btn-hl-focus").addEventListener("click", function () {
+      state.showAllHighlights = false;
+      renderHeader();
+      updateSourceHighlights();
+    });
     document.getElementById("btn-toggle-pf-detail").addEventListener("click", function () {
       state.showPreflightDetail = !state.showPreflightDetail;
       renderHeader();
     });
-
-    document.getElementById("btn-copy-top").addEventListener("click", function () {
-      copyTextWithFallback(buildReplyText());
+    document.getElementById("btn-toggle-coverage").addEventListener("click", function () {
+      state.coverageOpen = !state.coverageOpen;
+      renderHeader();
+    });
+    document.getElementById("btn-close-cov-drawer").addEventListener("click", function () {
+      state.coverageOpen = false;
+      renderHeader();
     });
     document.getElementById("btn-copy-bottom").addEventListener("click", function () {
       copyTextWithFallback(buildReplyText());
@@ -2333,6 +2959,12 @@ HTML_TEMPLATE = r"""<!doctype html>
       var ta = document.getElementById("reply-textarea");
       ta.select();
       copyTextWithFallback(ta.value);
+    });
+    document.getElementById("btn-kbd-help").addEventListener("click", function () {
+      document.getElementById("kbd-modal").classList.add("open");
+    });
+    document.getElementById("btn-close-kbd").addEventListener("click", function () {
+      document.getElementById("kbd-modal").classList.remove("open");
     });
 
     document.getElementById("source-pane").addEventListener("click", function (ev) {
@@ -2355,26 +2987,125 @@ HTML_TEMPLATE = r"""<!doctype html>
         clozeEl.classList.toggle("revealed");
         return;
       }
+
+      var optEl = ev.target.closest('[data-action="pick-choice-opt"]');
+      if (optEl && state.maskMode) {
+        var cKey = optEl.getAttribute("data-card-key");
+        var letter = optEl.getAttribute("data-opt-letter");
+        var isCorr = optEl.getAttribute("data-is-correct") === "1";
+        var ts = state.choiceTries[cKey] || { picked: {}, revealed: false };
+        ts.picked[letter] = true;
+        if (isCorr) ts.revealed = true;
+        state.choiceTries[cKey] = ts;
+        var g = activeGroup();
+        var cardId = cKey.split("::")[1];
+        var card = g.cards.find(function (c) { return c.id === cardId; });
+        var box = optEl.closest("[data-front-preview]");
+        if (card && box) {
+          box.innerHTML = renderFrontPreview(card, state.cardStates[cKey], cKey);
+          hydrateKatex(box);
+          scheduleConnectors();
+        }
+        return;
+      }
+
       var choiceAns = ev.target.closest('[data-action="toggle-choice-ans"]');
       if (choiceAns) {
-        var revealed = choiceAns.classList.toggle("revealed");
-        var ans = choiceAns.getAttribute("data-ans") || "";
-        choiceAns.textContent = revealed ? ("答案：" + ans) : "答案：点击揭晓";
-        var box = choiceAns.closest(".panel-box");
-        if (box) {
-          box.querySelectorAll(".choice-opt.is-correct").forEach(function (li) {
-            li.classList.toggle("revealed", revealed);
-          });
+        var cKey2 = choiceAns.getAttribute("data-card-key");
+        if (cKey2 && state.choiceTries[cKey2]) {
+          state.choiceTries[cKey2].revealed = !state.choiceTries[cKey2].revealed;
+          var g2 = activeGroup();
+          var cardId2 = cKey2.split("::")[1];
+          var card2 = g2.cards.find(function (c) { return c.id === cardId2; });
+          var box2 = choiceAns.closest("[data-front-preview]");
+          if (card2 && box2) {
+            box2.innerHTML = renderFrontPreview(card2, state.cardStates[cKey2], cKey2);
+            hydrateKatex(box2);
+            scheduleConnectors();
+          }
         }
       }
     });
 
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") {
+        if (document.activeElement && document.activeElement.matches("input, textarea")) {
+          document.activeElement.blur();
+          return;
+        }
         state.pinnedCardId = null;
         state.pinnedCovId = null;
+        if (state.coverageOpen) {
+          state.coverageOpen = false;
+          renderHeader();
+        }
         document.getElementById("reply-modal").classList.remove("open");
+        document.getElementById("kbd-modal").classList.remove("open");
         applyFocusVisuals();
+        return;
+      }
+
+      if (ev.target && ev.target.closest && ev.target.closest("input, textarea, [contenteditable]")) return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+      var keyLower = ev.key.toLowerCase();
+      if (keyLower === "j" || ev.key === "ArrowDown") {
+        ev.preventDefault();
+        moveActiveCard(1);
+      } else if (keyLower === "k" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        moveActiveCard(-1);
+      } else if (keyLower === "m") {
+        state.maskMode = !state.maskMode;
+        renderHeader();
+        renderCardsPane();
+      } else if (keyLower === "h") {
+        state.showAllHighlights = !state.showAllHighlights;
+        renderHeader();
+        updateSourceHighlights();
+      } else if (keyLower === "c") {
+        state.coverageOpen = !state.coverageOpen;
+        renderHeader();
+      } else if (ev.key === "?") {
+        document.getElementById("kbd-modal").classList.toggle("open");
+      } else if (["1", "2", "3", "e", " "].indexOf(keyLower) !== -1) {
+        var g = activeGroup();
+        var targetId = state.pinnedCardId || state.hoveredCardId || (g.cards[0] && g.cards[0].id);
+        if (!targetId) return;
+        var cardObj = g.cards.find(function (c) { return c.id === targetId; });
+        var cKey = g.index + "::" + targetId;
+        var cs = state.cardStates[cKey];
+        if (!cardObj || !cs) return;
+        if (keyLower === "1" || keyLower === "2" || keyLower === "3") {
+          cs.status = keyLower === "1" ? "keep" : (keyLower === "2" ? "revise" : "drop");
+          renderCardsPane();
+          renderBottomStatus();
+          scheduleConnectors();
+          if (cs.status === "revise") {
+            var rEl = findByDataAttr(document, "data-card-id", targetId);
+            var taEl = rEl ? rEl.querySelector('[data-edit="remark"]') : null;
+            if (taEl) taEl.focus();
+          }
+        } else if (keyLower === "e") {
+          ev.preventDefault();
+          cs.editing = !cs.editing;
+          renderCardsPane();
+          scheduleConnectors();
+        } else if (ev.key === " ") {
+          ev.preventDefault();
+          var cardRow = findByDataAttr(document, "data-card-id", targetId);
+          if (!cardRow) return;
+          if (cardObj.type === "choice") {
+            state.choiceTries[cKey].revealed = !state.choiceTries[cKey].revealed;
+            var fBox = cardRow.querySelector("[data-front-preview]");
+            if (fBox) {
+              fBox.innerHTML = renderFrontPreview(cardObj, cs, cKey);
+              hydrateKatex(fBox);
+            }
+          } else if (cardObj.type === "cloze") {
+            cardRow.querySelectorAll(".cloze-mask").forEach(function (el) { el.classList.toggle("revealed"); });
+          }
+        }
       }
     });
 
@@ -2397,7 +3128,6 @@ HTML_TEMPLATE = r"""<!doctype html>
 </body>
 </html>
 """
-
 
 def render_html(payload: dict[str, Any]) -> str:
     esc = html.escape

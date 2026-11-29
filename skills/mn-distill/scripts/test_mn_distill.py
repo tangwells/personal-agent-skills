@@ -760,9 +760,9 @@ class TestRenderReviewHtml(unittest.TestCase):
         self.assertTrue(receipt["ok"])
         self.assertEqual(receipt["unmatchedQuotes"], [])
         self.assertEqual(receipt["mechanicIssues"], [])
-        self.assertIn("左栏 · 原文摘录", html_text)
-        self.assertIn("中栏 · 陈述性命题", html_text)
-        self.assertIn("右栏 · 复习出题面", html_text)
+        self.assertIn("原文摘录", html_text)
+        self.assertIn("陈述性命题 · 脑图正文 / 闪卡背面", html_text)
+        self.assertIn("复习出题面 · 闪卡正面 / Cloze 预览", html_text)
 
         payload = self._extract_payload(html_text)
         segs = payload["groups"][0]["excerpts"][0]["segments"]
@@ -926,7 +926,7 @@ class TestRenderReviewHtml(unittest.TestCase):
                     "section": "第1章 > 测试",
                     "anchorOk": True,
                     "sourceAnchor": {"bookmd5": BOOK_MD5, "page": 10, "hasExcerpt": True},
-                    "excerpts": [{"index": 0, "text": "分类使用带标签样例预测类别；回归预测数值目标。纯背景句。"}],
+                    "excerpts": [{"index": 0, "text": "分类使用带标签样例预测类别（输入 $x \\in \\mathbb{R}$）；回归预测数值目标。纯背景句。"}],
                     "metadata": {"complete": True},
                     "suspiciousChars": [],
                     "palette": {"lightGreenOk": True, "orangeOk": True, "colorIndex1Hex": "#BEFFBE", "colorIndex8Hex": "#FF8000"},
@@ -957,7 +957,7 @@ class TestRenderReviewHtml(unittest.TestCase):
                         },
                         {
                             "id": "cov-2",
-                            "judgement": "纯背景句",
+                            "judgement": "纯背景句（如 $t=1960$）",
                             "evidenceRole": "当前摘录",
                             "cognitiveRole": "背景",
                             "disposition": "exclude",
@@ -972,7 +972,7 @@ class TestRenderReviewHtml(unittest.TestCase):
                             "title": "分类定义",
                             "type": "qa",
                             "question": "分类预测什么？",
-                            "body": "分类使用**带标签样例**预测**类别**（参考 `a*b*c`）。",
+                            "body": "分类使用**带标签样例**预测**类别**（参考 `a*b*c`）[^1]。\n\n[^1]: 示例含 $$y=wx$$。",
                             "evaluation": {"status": "通过", "reason": "清晰"},
                             "sources": [{"excerptIndex": 0, "quote": "分类使用带标签样例预测类别"}],
                         },
@@ -1076,7 +1076,7 @@ MockEl.prototype.addEventListener = function (ev, fn) {{
   this.listeners[ev].push(fn);
 }};
 MockEl.prototype.dispatch = function (ev, evObj) {{
-  (this.listeners[ev] || []).forEach(function (fn) {{ fn(evObj || {{ target: this }}); }}, this);
+  (this.listeners[ev] || []).forEach(function (fn) {{ fn(evObj || {{ target: this, stopPropagation: function () {{}} }}); }}, this);
 }};
 MockEl.prototype.querySelectorAll = function (sel) {{
   if (sel === "[data-edit]" || sel === "[data-act]") return [];
@@ -1088,6 +1088,10 @@ MockEl.prototype.querySelectorAll = function (sel) {{
   return [];
 }};
 MockEl.prototype.querySelector = function (sel) {{
+  if (sel === "[data-promote-cov]" && this._innerHTML.indexOf("data-promote-cov=") !== -1) {{
+    if (!this._promoteBtn) this._promoteBtn = new MockEl("button", "");
+    return this._promoteBtn;
+  }}
   var res = this.querySelectorAll(sel);
   return res.length ? res[0] : null;
 }};
@@ -1097,13 +1101,15 @@ MockEl.prototype.scrollIntoView = function () {{}};
 MockEl.prototype.select = function () {{}};
 
 var ids = [
-  "hdr-title", "hdr-rev", "hdr-meta", "btn-toggle-highlights", "btn-toggle-mask",
-  "btn-toggle-pf-detail", "btn-copy-top", "preflight-strip", "preflight-detail",
-  "group-tabs", "global-alert", "workspace", "connector-svg", "source-pane",
-  "source-meta-tag", "source-content", "cards-pane", "cards-list", "coverage-card",
-  "coverage-tbody", "excluded-bg-wrap", "decisions-card", "decisions-container",
-  "bottom-status", "btn-preview-reply", "btn-copy-bottom", "reply-modal",
-  "btn-close-modal", "reply-textarea", "btn-modal-copy", "review-payload"
+  "bottom-status", "btn-close-cov-drawer", "btn-close-kbd", "btn-close-modal",
+  "btn-copy-bottom", "btn-hl-all", "btn-hl-focus", "btn-kbd-help",
+  "btn-modal-copy", "btn-mode-mask", "btn-mode-plain", "btn-preview-reply",
+  "btn-toggle-coverage", "btn-toggle-pf-detail", "cards-list", "cards-pane",
+  "connector-svg", "cov-drawer", "cov-filters", "coverage-list",
+  "decisions-card", "decisions-container", "excluded-bg-wrap", "global-alert",
+  "group-tabs", "hdr-meta", "hdr-title", "kbd-modal", "preflight-detail",
+  "reply-modal", "reply-textarea", "review-payload", "source-content",
+  "source-meta-tag", "source-pane", "workspace"
 ];
 var byId = {{}};
 ids.forEach(function (id) {{ byId[id] = new MockEl("div", id); }});
@@ -1140,15 +1146,39 @@ if (byId["hdr-title"].textContent !== "JSC 运行时测试") {{
 if (byId["source-content"].innerHTML.indexOf("分类使用带标签样例预测类别") === -1) {{
   throw new Error("source-content missing excerpt");
 }}
+if (byId["source-content"].innerHTML.indexOf('data-tex="x \\\\in \\\\mathbb{{R}}"') === -1) {{
+  throw new Error("source-content missing inline single-dollar KaTeX");
+}}
 if (byId["cards-list"].children.length !== 3) {{
   throw new Error("cards-list count mismatch: " + byId["cards-list"].children.length);
 }}
+var cardAHtml = byId["cards-list"].children[0].innerHTML;
+if (cardAHtml.indexOf('class="fn-ref"') === -1 || cardAHtml.indexOf('class="fn-block"') === -1 || cardAHtml.indexOf('data-tex="y=wx"') === -1) {{
+  throw new Error("Card A missing rendered footnote or KaTeX");
+}}
 var choiceHtml = byId["cards-list"].children[1].innerHTML;
-if (choiceHtml.indexOf("<strong>A.</strong> <p>") !== -1) {{
+if (choiceHtml.indexOf('<span class="choice-opt-letter">A.</span><span><p>') !== -1 || choiceHtml.indexOf("choice-opt-letter") === -1) {{
   throw new Error("Choice option should render inline without <p> wrapper");
 }}
-if (byId["coverage-tbody"].children.length !== 2) {{
-  throw new Error("coverage-tbody count mismatch: " + byId["coverage-tbody"].children.length);
+if (byId["coverage-list"].children.length !== 2) {{
+  throw new Error("coverage-list count mismatch: " + byId["coverage-list"].children.length);
+}}
+if (byId["coverage-list"].children[1].innerHTML.indexOf('data-tex="t=1960"') === -1) {{
+  throw new Error("coverage-list item missing inline single-dollar KaTeX");
+}}
+if (byId["btn-toggle-coverage"].textContent !== "覆盖摘要 (2)") {{
+  throw new Error("btn-toggle-coverage text mismatch: " + byId["btn-toggle-coverage"].textContent);
+}}
+if (byId["cov-drawer"].classList.contains("open")) {{
+  throw new Error("cov-drawer should start closed");
+}}
+byId["btn-toggle-coverage"].dispatch("click");
+if (!byId["cov-drawer"].classList.contains("open")) {{
+  throw new Error("cov-drawer should open on toggle click");
+}}
+byId["btn-close-cov-drawer"].dispatch("click");
+if (byId["cov-drawer"].classList.contains("open")) {{
+  throw new Error("cov-drawer should close on close button click");
 }}
 if (byId["decisions-card"].style.display !== "") {{
   throw new Error("decisions-card should be visible when blockers exist");
@@ -1162,6 +1192,17 @@ if (/Q[123]|评审决策/.test(byId["decisions-container"].innerHTML)) {{
 if (byId["bottom-status"].textContent.indexOf("保留 3") === -1) {{
   throw new Error("bottom-status mismatch: " + byId["bottom-status"].textContent);
 }}
+byId["coverage-list"].children[1]._promoteBtn.dispatch("click");
+if (byId["bottom-status"].textContent.indexOf("补卡 1") === -1) {{
+  throw new Error("bottom-status missing promote count: " + byId["bottom-status"].textContent);
+}}
+byId["btn-preview-reply"].dispatch("click");
+if (byId["reply-textarea"].value.indexOf("## 评审回执（需 AI 修订并重新生成 HTML）") === -1 ||
+    byId["reply-textarea"].value.indexOf("要求从覆盖项补卡") === -1 ||
+    byId["reply-textarea"].value.indexOf("cov-2") === -1) {{
+  throw new Error("promote reply mismatch: " + byId["reply-textarea"].value);
+}}
+byId["coverage-list"].children[1]._promoteBtn.dispatch("click");
 byId["btn-preview-reply"].dispatch("click");
 if (byId["reply-textarea"].value !== "采用默认") {{
   throw new Error("preview reply mismatch: " + byId["reply-textarea"].value);
