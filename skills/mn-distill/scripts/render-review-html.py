@@ -124,7 +124,7 @@ def _check_common_mechanics(text: str, label: str, field_name: str, issues: list
     if LABEL_PREFIX_RE.search(text):
         issues.append(f"{label}: {field_name} contains leftover review-template label ('正面：' or '背面：')")
     if PAREN_MATH_RE.search(text):
-        issues.append(f"{label}: {field_name} uses '\\(' or '\\)' math delimiters; use '$$...$$' instead")
+        issues.append(f"{label}: {field_name} uses '\\(' or '\\)' math delimiters; use '$...$' (inline) or '$$...$$' (display) instead")
     if CLOZE_SYNTAX_RE.search(text):
         issues.append(f"{label}: {field_name} uses unsupported '{{{{cN::…}}}}' syntax")
 
@@ -1949,13 +1949,13 @@ HTML_TEMPLATE = r"""<!doctype html>
       var mathBlocks = [];
       var protectedText = bodyText.replace(/\$\$([\s\S]+?)\$\$/g, function (_, expr) {
         var idx = mathBlocks.length;
-        mathBlocks.push(expr);
+        mathBlocks.push({ expr: expr, display: !opts.inline });
         return "@@MATH_BLOCK_" + idx + "@@";
       });
-      if (opts.singleDollar) {
+      if (opts.singleDollar !== false) {
         protectedText = protectedText.replace(/(^|[^\\])\$(\S(?:[^\n$]*?\S)?)\$/g, function (_, prefix, expr) {
           var idx = mathBlocks.length;
-          mathBlocks.push(expr);
+          mathBlocks.push({ expr: expr, display: false });
           return prefix + "@@MATH_BLOCK_" + idx + "@@";
         });
       }
@@ -2002,8 +2002,11 @@ HTML_TEMPLATE = r"""<!doctype html>
         return "<code>" + escHtml(codeSpans[Number(idxStr)] || "") + "</code>";
       });
       out = out.replace(/@@MATH_BLOCK_(\d+)@@/g, function (_, idxStr) {
-        var expr = mathBlocks[Number(idxStr)] || "";
-        return '<span class="math-slot" data-tex="' + escHtml(expr) + '"><span class="math-fallback">$$' + escHtml(expr) + "$$</span></span>";
+        var item = mathBlocks[Number(idxStr)] || { expr: "", display: false };
+        var expr = item.expr || "";
+        var dispAttr = item.display ? ' data-display="1"' : "";
+        var fallback = item.display ? "$$" + escHtml(expr) + "$$" : "$" + escHtml(expr) + "$";
+        return '<span class="math-slot" data-tex="' + escHtml(expr) + '"' + dispAttr + '><span class="math-fallback">' + fallback + "</span></span>";
       });
 
       if (footnotes.length > 0) {
@@ -2022,8 +2025,9 @@ HTML_TEMPLATE = r"""<!doctype html>
       var slots = (root || document).querySelectorAll(".math-slot[data-tex]");
       slots.forEach(function (el) {
         var tex = el.getAttribute("data-tex") || "";
+        var isDisplay = el.getAttribute("data-display") === "1";
         try {
-          window.katex.render(tex, el, { throwOnError: false, displayMode: false });
+          window.katex.render(tex, el, { throwOnError: false, displayMode: isDisplay });
         } catch (e) {}
       });
     }

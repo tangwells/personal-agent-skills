@@ -104,7 +104,7 @@ def check_common_mechanics(text, label, field_name, issues)
     issues << "#{label}: #{field_name} contains leftover review-template label ('正面：' or '背面：')"
   end
   if PAREN_MATH_RE.match?(text)
-    issues << "#{label}: #{field_name} uses '\\(' or '\\)' math delimiters; use '$$...$$' instead"
+    issues << "#{label}: #{field_name} uses '\\(' or '\\)' math delimiters; use '$...$' (inline) or '$$...$$' (display) instead"
   end
   if CLOZE_SYNTAX_RE.match?(text)
     issues << "#{label}: #{field_name} uses unsupported '{{cN::…}}' syntax"
