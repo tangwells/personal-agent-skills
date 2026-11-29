@@ -21,8 +21,6 @@
   "title": "第 1 章：监督学习基础",
   "scope": "学习集「2026」· 第1章 > 分类与回归",
   "promptVersion": "5",
-  "learningGoal": "掌握分类与回归的核心区分及逻辑回归定位",
-  "readerLevel": "研究生入门",
   "excludedBackground": [
     "历史发展年份与人物轶事（仅作背景阅读，不制卡）"
   ],
@@ -30,14 +28,6 @@
     {
       "sourceNoteId": "NOTE-SOURCE",
       "groupLabel": "分类与回归概念对比",
-      "extraContext": [
-        {
-          "id": "ctx-1",
-          "role": "人工复核相邻卡",
-          "label": "相邻卡：监督学习定义",
-          "text": "监督学习依赖带标签样本构建输入到输出的映射。"
-        }
-      ],
       "coverage": [
         {
           "id": "cov-1",
@@ -86,28 +76,18 @@
         }
       ]
     }
-  ],
-  "decisions": {
-    "q1Summary": "默认保留 A–C，写入来源卡直接子卡，全量同步至同名复习卡组「2026」，挂载至「知识树 / inbox」，验收后将浅黄来源卡转为橙色（colorIndex=8）。",
-    "q1Recommended": "接受默认保留集（A–C）并执行完整同步与转橙",
-    "q2FocusOptions": [
-      "平衡覆盖（定义 + 比较 + 易混辨析）",
-      "偏重机制与边界（减少基础定义卡）",
-      "偏重事实与术语精确记忆"
-    ],
-    "q2Summary": "当前按定义、比较与误解辨析覆盖主要真值判断，已排除纯背景年份信息。",
-    "q2Recommended": "平衡覆盖（定义 + 比较 + 易混辨析）",
-    "q3Summary": "3 张候选均为单一独立判断（通过 3 / 条件通过 0 / 不通过 0）。",
-    "q3Recommended": "接受当前拆分粒度",
-    "blockers": []
-  }
+  ]
 }
 ```
 
 ### 字段约定与单组简写
 
-- **单组简写**：当只处理单张来源卡时，顶层可直接提供 `sourceNoteId`、`coverage`、`cards`（以及可选 `excerpts`、`extraContext`、`groupLabel`），渲染脚本会自动包装为单元素 `groups` 数组。
-- **`groups[].excerpts` 可省略**：传入 `--preflight <preflight.json>` 时，渲染脚本按 `sourceNoteId` 自动清洗（支持 `marginnote4app://note/<id>[/<topicId>]`）并从 `preflight` 注入完整原文摘录、锚点、7 项预检状态、可疑 OCR 字符与阻塞项；仅当未传 `--preflight` 时才需在 `draft` 中显式提供 `excerpts`。
+- **精简输出约定（降 Token）**：
+  - 传入 `--preflight <preflight.json>` 时**一律省略 `groups[].excerpts`**（渲染脚本按 `sourceNoteId` 自动清洗 `marginnote4app://note/<id>[/<topicId>]` 并注入完整原文摘录、锚点、7 项预检状态、可疑 OCR 字符与阻塞项；仅未传 `--preflight` 时才显式提供 `excerpts`）；
+  - 仅当候选实际引用或依赖辅助上下文时才填写 `extraContext`（数组元素 `{id, role, label, text}`），否则省略，不机械抄录兄弟卡预览；
+  - `learningGoal`、`readerLevel`、`excludedBackground`、`blockers` 无实质新增信息时均可省略；
+  - `coverage[].reason` 与 `cards[].evaluation.reason` 限一句短语（≤25 字）；
+  - **单组简写**：当只处理单张来源卡时，顶层优先直接提供 `sourceNoteId`、`coverage`、`cards`（以及可选 `excerpts`、`extraContext`、`groupLabel`），渲染脚本会自动包装为单元素 `groups` 数组。
 - **原文字句引用 `sources[].quote`**：
   - 必须为原文摘录（`excerptIndex`）或补充上下文（`contextId`）的**逐字子串**（渲染器亦支持空白与中英文标点归一化匹配，但不允许改写原字）。
   - 支持**一卡多段引用**（`sources` 数组多个对象）及**多卡重叠引用同一句**。
@@ -116,7 +96,7 @@
   - `"qa"`：正背面分离默认同时填写 `"question"` 与 `"body"`；若为单正文兼容卡可省略 `"question"`。
   - `"choice"`：正背面分离默认同时填写 `"question"`（`Q: 题干（**B**）` + 空行 + `A.–D.` 四选项，**严禁含 `解析：`**）与 `"body"`（陈述性命题，含 `**核心信息**`）。
   - `"cloze"`：仅填写 `"body"`（含 `**挖空**`），省略 `"question"`。
-- **`decisions.blockers`**：可留空由 `--preflight` 自动合成 Q4+ 阻塞项；若需补充额外选项或上下文，可按 `{id, sourceNoteId?, title, detail, options, recommended}` 显式传入。
+- **前置阻塞项 `blockers`（不再呈现 Q1–Q3 评审决策）**：HTML 评审页已通过顶部预检条与逐卡操作按钮覆盖常规确认，不再在底部渲染 `评审决策（Q1–Q3）`；`blockers`（或兼容旧版 `decisions.blockers`）可留空由 `--preflight` 自动合成 Q4+ 阻塞项，仅当存在未解决阻塞项时在底部渲染「前置阻塞处理」卡片。如需补充额外选项，可按 `{id, sourceNoteId?, title, detail, options, recommended}` 显式传入。
 
 ## 3. 渲染脚本调用与回执校验
 
@@ -162,7 +142,7 @@ python3 scripts/render-review-html.py \
 
 - **材料范围**：<scope>（<groupCount> 组来源卡）
 - **候选分布**：共 <N> 张（QA <x> / Choice <y> / Cloze <z>）
-- **前置预检**：<7 项全部通过。 / 存在 M 项阻塞：Q4 <标题>…（详见页面顶部与底部决策区）>
+- **前置预检**：<7 项全部通过。 / 存在 M 项阻塞：Q4 <标题>…（详见页面顶部与底部前置阻塞区）>
 
 本轮没有写入卡片。请在浏览器中核对原文溯源与出题预览后：
 - 直接回复 **“采用默认”** 按推荐方案校验写入；或

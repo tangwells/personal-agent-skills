@@ -52,8 +52,9 @@ def clean_note_id(raw: str) -> str:
 def safe_json_for_script(obj: Any) -> str:
     raw = json.dumps(obj, ensure_ascii=False)
     return (
-        raw.replace("</", "<\\/")
-        .replace("<!--", "<\\!--")
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
@@ -495,7 +496,7 @@ def prepare_payload(
     processed_groups: list[dict[str, Any]] = []
     synthesized_blockers: list[dict[str, Any]] = []
     existing_decisions = draft.get("decisions") or {}
-    user_blockers = list(existing_decisions.get("blockers") or [])
+    user_blockers = list(draft.get("blockers") or existing_decisions.get("blockers") or [])
     existing_blocker_details = {b.get("detail", "") for b in user_blockers}
 
     next_q_num = 4 + len(user_blockers)
@@ -504,15 +505,15 @@ def prepare_payload(
         nid = clean_note_id(g.get("sourceNoteId", ""))
         pf_note = pf_notes.get(nid)
 
-        if g.get("excerpts"):
-            excerpts = [
-                {"index": ex.get("index", idx), "text": ex.get("text", "")}
-                for idx, ex in enumerate(g["excerpts"])
-            ]
-        elif pf_note and isinstance(pf_note.get("excerpts"), list):
+        if pf_note and isinstance(pf_note.get("excerpts"), list) and len(pf_note["excerpts"]) > 0:
             excerpts = [
                 {"index": ex.get("index", idx), "text": ex.get("text", "")}
                 for idx, ex in enumerate(pf_note["excerpts"])
+            ]
+        elif g.get("excerpts"):
+            excerpts = [
+                {"index": ex.get("index", idx), "text": ex.get("text", "")}
+                for idx, ex in enumerate(g["excerpts"])
             ]
         else:
             excerpts = []
@@ -548,9 +549,16 @@ def prepare_payload(
         cards_out: list[dict[str, Any]] = []
         card_spans_by_ex: dict[int, list[dict[str, Any]]] = {}
         card_spans_by_ctx: dict[str, list[dict[str, Any]]] = {}
+        raw_cards = g.get("cards") or []
+        if len(raw_cards) > MAX_CARDS:
+            mechanic_issues.append(f"{nid or 'group'}: card count {len(raw_cards)} exceeds maximum {MAX_CARDS}")
+        seen_card_ids: set[str] = set()
 
-        for c_idx, c in enumerate(g.get("cards") or []):
+        for c_idx, c in enumerate(raw_cards):
             cid = str(c.get("id") or chr(ord("A") + c_idx))
+            if cid in seen_card_ids:
+                mechanic_issues.append(f"{nid or 'group'}[{cid}]: duplicate card id")
+            seen_card_ids.add(cid)
             ctype = _infer_card_type(c)
             type_counts[ctype] = type_counts.get(ctype, 0) + 1
             total_cards += 1
@@ -708,18 +716,6 @@ def prepare_payload(
 
     all_blockers = user_blockers + synthesized_blockers
     decisions_out = {
-        "q1Summary": existing_decisions.get("q1Summary") or "默认保留全部推荐候选，写入来源卡直接子卡，同步同名复习卡组并挂载至目标 Inbox，验收后浅黄来源卡转橙。",
-        "q1Recommended": existing_decisions.get("q1Recommended") or "接受推荐保留集并执行完整写入同步",
-        "q2FocusOptions": existing_decisions.get("q2FocusOptions")
-        or [
-            "平衡覆盖（定义 + 机制 + 辨析）",
-            "偏重机制、因果与适用边界",
-            "偏重精确概念与关键术语回忆",
-        ],
-        "q2Summary": existing_decisions.get("q2Summary") or "依据覆盖摘要盘点全部真值判断，排除低价值背景信息。",
-        "q2Recommended": existing_decisions.get("q2Recommended") or "平衡覆盖（定义 + 机制 + 辨析）",
-        "q3Summary": existing_decisions.get("q3Summary") or "每张候选聚焦单一独立检索目标。",
-        "q3Recommended": existing_decisions.get("q3Recommended") or "接受当前拆分粒度",
         "blockers": all_blockers,
     }
 
@@ -755,7 +751,7 @@ def prepare_payload(
     return payload, receipt
 
 
-HTML_TEMPLATE = """<!doctype html>
+HTML_TEMPLATE = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1250,7 +1246,7 @@ HTML_TEMPLATE = """<!doctype html>
       width: 100%;
       height: 100%;
       pointer-events: none;
-      z-index: 1;
+      z-index: 5;
       overflow: visible;
     }
     /* Bottom Section */
@@ -1290,6 +1286,7 @@ HTML_TEMPLATE = """<!doctype html>
     }
     table.cov-table tr.cov-row { cursor: pointer; }
     table.cov-table tr.cov-row:hover { background: #FAFAF8; }
+    table.cov-table tr.cov-row.active { background: #FEF3C7; }
     .disp-pill {
       display: inline-block;
       font-size: 11px;
@@ -1436,8 +1433,8 @@ HTML_TEMPLATE = """<!doctype html>
         <div id="excluded-bg-wrap" style="margin-top:10px; font-size:12.5px; color:var(--text-sub);"></div>
       </div>
 
-      <div class="section-card" id="decisions-card">
-        <h2>评审决策（Q1–Q3 及前置阻塞项）</h2>
+      <div class="section-card" id="decisions-card" style="display:none;">
+        <h2>前置阻塞处理</h2>
         <div id="decisions-container"></div>
       </div>
     </section>
@@ -1477,14 +1474,11 @@ HTML_TEMPLATE = """<!doctype html>
       showAllHighlights: true,
       maskMode: true,
       showPreflightDetail: false,
+      extraCtxOpenByGroup: {},
       hoveredCardId: null,
       pinnedCardId: null,
       pinnedCovId: null,
       cardStates: {},
-      q2Choice: PAYLOAD.decisions.q2Recommended || "",
-      q2Note: "",
-      q3Choice: "接受当前拆分粒度",
-      q3Note: "",
       blockerChoices: {}
     };
 
@@ -1506,6 +1500,14 @@ HTML_TEMPLATE = """<!doctype html>
       state.blockerChoices[b.id] = b.recommended || (b.options && b.options[0]) || "";
     });
 
+    function findByDataAttr(root, attr, val) {
+      var els = (root || document).querySelectorAll("[" + attr + "]");
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].getAttribute(attr) === val) return els[i];
+      }
+      return null;
+    }
+
     function escHtml(s) {
       return String(s || "")
         .replace(/&/g, "&amp;")
@@ -1517,15 +1519,22 @@ HTML_TEMPLATE = """<!doctype html>
 
     function renderMathAndMarkdown(raw, opts) {
       opts = opts || {};
+      var normalized = String(raw || "").replace(/\r\n?/g, "\n");
       var mathBlocks = [];
-      var protectedText = String(raw || "").replace(/\$\$([\s\S]+?)\$\$/g, function (_, expr) {
+      var protectedText = normalized.replace(/\$\$([\s\S]+?)\$\$/g, function (_, expr) {
         var idx = mathBlocks.length;
         mathBlocks.push(expr);
         return "@@MATH_BLOCK_" + idx + "@@";
       });
 
+      var codeSpans = [];
+      protectedText = protectedText.replace(/`([^`\n]+)`/g, function (_, code) {
+        var idx = codeSpans.length;
+        codeSpans.push(code);
+        return "@@CODE_SPAN_" + idx + "@@";
+      });
+
       var htmlStr = escHtml(protectedText);
-      htmlStr = htmlStr.replace(/`([^`\n]+)`/g, "<code>$1</code>");
       if (opts.clozeMask) {
         htmlStr = htmlStr.replace(/\*\*([^*\n]+)\*\*/g, function (_, inner) {
           var cls = opts.maskActive ? "cloze-mask" : "cloze-mask revealed";
@@ -1536,11 +1545,19 @@ HTML_TEMPLATE = """<!doctype html>
       }
       htmlStr = htmlStr.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
 
-      var paras = htmlStr.split(/\n\s*\n/).map(function (p) {
-        return "<p>" + p.replace(/\n/g, "<br/>") + "</p>";
-      });
-      var out = paras.join("");
+      var out;
+      if (opts.inline) {
+        out = htmlStr.replace(/\n/g, "<br/>");
+      } else {
+        var paras = htmlStr.split(/\n\s*\n/).map(function (p) {
+          return "<p>" + p.replace(/\n/g, "<br/>") + "</p>";
+        });
+        out = paras.join("");
+      }
 
+      out = out.replace(/@@CODE_SPAN_(\d+)@@/g, function (_, idxStr) {
+        return "<code>" + escHtml(codeSpans[Number(idxStr)] || "") + "</code>";
+      });
       out = out.replace(/@@MATH_BLOCK_(\d+)@@/g, function (_, idxStr) {
         var expr = mathBlocks[Number(idxStr)] || "";
         return '<span class="math-slot" data-tex="' + escHtml(expr) + '"><span class="math-fallback">$$' + escHtml(expr) + "$$</span></span>";
@@ -1561,8 +1578,8 @@ HTML_TEMPLATE = """<!doctype html>
 
     function auditCardClient(card, cstate) {
       var issues = [];
-      var body = (cstate.body || "").trim();
-      var q = (cstate.question || "").trim();
+      var body = (cstate.body || "").replace(/\r\n?/g, "\n").trim();
+      var q = (cstate.question || "").replace(/\r\n?/g, "\n").trim();
       if (!body) issues.push("背面正文不能为空");
       if (/^#\s/m.test(body) || /^#\s/m.test(q)) issues.push("不能包含 # 标题行");
       if (/(?:^|\n)\s*(?:正面|背面)\s*[：:]/.test(body) || /(?:^|\n)\s*(?:正面|背面)\s*[：:]/.test(q)) {
@@ -1571,11 +1588,46 @@ HTML_TEMPLATE = """<!doctype html>
       if (/\\\(|\\\)/.test(body) || /\\\(|\\\)/.test(q)) issues.push("请使用 $$...$$ 替代 \\(...\\)");
       if (/\{\{c\d+::/.test(body) || /\{\{c\d+::/.test(q)) issues.push("禁止使用 {{c1::}} 语法");
       if (card.type === "choice" && q) {
-        if (/^\s*解析\s*[：:]/m.test(q)) issues.push("Choice 正面严禁包含 解析：");
-        if (!/^Q:\s*.+（\*\*([A-D](?:,[A-D])*)\*\*）$/.test((q.split(/\n/)[0] || "").trim())) {
+        var qLines = q.split(/\n/).map(function (ln) { return ln.trim(); }).filter(Boolean);
+        var header = qLines[0] || "";
+        var hm = header.match(/^Q:\s*.+（\*\*([A-D](?:,[A-D])*)\*\*）$/);
+        if (!hm) {
           issues.push("Choice 首行需符合 Q: 题干（**B**）");
+        } else {
+          var answers = hm[1].split(",");
+          var foundOpts = {};
+          qLines.slice(1).forEach(function (ln) {
+            if (/^\s*解析\s*[：:]/.test(ln)) {
+              issues.push("Choice 正面严禁包含 解析：");
+              return;
+            }
+            if (/^\s*Answer\s*[：:]/i.test(ln)) {
+              issues.push("Choice 正面不能包含独立 Answer: 行");
+              return;
+            }
+            var om = ln.match(/^([A-D])\.\s+(.+)$/);
+            if (!om) return;
+            var letter = om[1], otext = om[2].trim();
+            if (!otext) issues.push("选项 " + letter + " 不能为空");
+            if (/[✓✔]|\[[xX]\]/.test(otext)) issues.push("选项 " + letter + " 不能包含勾选标记");
+            if (foundOpts[letter]) issues.push("存在重复选项 " + letter);
+            foundOpts[letter] = otext;
+          });
+          if (Object.keys(foundOpts).sort().join(",") !== "A,B,C,D") {
+            issues.push("Choice 正面必须包含 A, B, C, D 四个选项");
+          }
+          var uniqueAns = {};
+          answers.forEach(function (a) {
+            if (uniqueAns[a] || !foundOpts[a]) {
+              issues.push("题干标示答案重复或引用了不存在的选项");
+            }
+            uniqueAns[a] = true;
+          });
         }
-        if (body.indexOf("Q:") === 0) issues.push("Choice 背面须为陈述性命题，不能重复 Q:");
+        var bodyLines = body.split(/\n/).map(function (ln) { return ln.trim(); }).filter(Boolean);
+        if (body.indexOf("Q:") === 0 || bodyLines.some(function (ln) { return /^([A-D])\.\s+/.test(ln); })) {
+          issues.push("Choice 背面须为陈述性命题，不能重复 Q: 或选项");
+        }
       }
       if (card.type !== "cloze" && body && !/\*\*[^*\n]+\*\*/.test(body)) {
         issues.push("背面缺少 **核心信息** 加粗标记");
@@ -1653,7 +1705,7 @@ HTML_TEMPLATE = """<!doctype html>
         msgs.push("机械预检发现 " + PAYLOAD.mechanicIssues.length + " 项格式问题");
       }
       if ((PAYLOAD.decisions.blockers || []).length > 0) {
-        msgs.push("存在 " + PAYLOAD.decisions.blockers.length + " 项前置阻塞需在底部决策区确认");
+        msgs.push("存在 " + PAYLOAD.decisions.blockers.length + " 项前置阻塞需在底部确认");
       }
       if (msgs.length > 0) {
         alertEl.style.display = "block";
@@ -1728,7 +1780,8 @@ HTML_TEMPLATE = """<!doctype html>
       });
 
       if ((g.extraContext || []).length > 0) {
-        out += '<details class="extra-ctx"><summary>查看辅助上下文（' + g.extraContext.length + " 段）</summary>";
+        var openAttr = state.extraCtxOpenByGroup[g.index] ? " open" : "";
+        out += '<details class="extra-ctx"' + openAttr + '><summary>查看辅助上下文（' + g.extraContext.length + " 段）</summary>";
         g.extraContext.forEach(function (ctx) {
           out += '<div class="excerpt-block" style="margin-top:8px;"><div style="font-size:11px;font-weight:700;color:var(--text-faint);margin-bottom:4px;">[' +
             escHtml(ctx.role) + "] " + escHtml(ctx.label) + "</div>" +
@@ -1737,13 +1790,22 @@ HTML_TEMPLATE = """<!doctype html>
         out += "</details>";
       }
 
+      var pane = document.getElementById("source-pane");
+      var prevScrollTop = pane ? pane.scrollTop : 0;
       var container = document.getElementById("source-content");
       container.innerHTML = out || '<div class="excerpt-block">（无原文摘录）</div>';
+      var detailsEl = container.querySelector(".extra-ctx");
+      if (detailsEl) {
+        detailsEl.addEventListener("toggle", function () {
+          state.extraCtxOpenByGroup[g.index] = detailsEl.open;
+        });
+      }
+      if (pane) pane.scrollTop = prevScrollTop;
     }
 
     function renderFrontPreview(card, cstate) {
-      var qText = (cstate.question || "").trim();
-      var bText = (cstate.body || "").trim();
+      var qText = (cstate.question || "").replace(/\r\n?/g, "\n").trim();
+      var bText = (cstate.body || "").replace(/\r\n?/g, "\n").trim();
       if (card.type === "choice" && qText) {
         var lines = qText.split(/\n/).map(function (l) { return l.trim(); }).filter(Boolean);
         var header = lines[0] || "";
@@ -1760,12 +1822,12 @@ HTML_TEMPLATE = """<!doctype html>
           : "";
         var optsHtml = lines.slice(1).map(function (ln) {
           var om = ln.match(/^([A-D])\.\s+(.+)$/);
-          if (!om) return "<div>" + renderMathAndMarkdown(ln) + "</div>";
+          if (!om) return "<div>" + renderMathAndMarkdown(ln, { inline: true }) + "</div>";
           var isCorr = ansLetters.indexOf(om[1]) !== -1;
           var cls = "choice-opt" + (isCorr ? " is-correct" : "") + (!state.maskMode ? " revealed" : "");
-          return '<li class="' + cls + '"><strong>' + escHtml(om[1]) + ".</strong> " + renderMathAndMarkdown(om[2]) + "</li>";
+          return '<li class="' + cls + '"><strong>' + escHtml(om[1]) + ".</strong> " + renderMathAndMarkdown(om[2], { inline: true }) + "</li>";
         }).join("");
-        return '<div class="choice-q">' + renderMathAndMarkdown(qStem) + ansHtml + '</div><ul class="choice-opts">' + optsHtml + "</ul>";
+        return '<div class="choice-q">' + renderMathAndMarkdown(qStem, { inline: true }) + ansHtml + '</div><ul class="choice-opts">' + optsHtml + "</ul>";
       }
       if (card.type === "qa" && qText) {
         return '<div class="md-render">' + renderMathAndMarkdown(qText) + "</div>";
@@ -1819,15 +1881,18 @@ HTML_TEMPLATE = """<!doctype html>
             '<div class="panel-box" data-prop-box="' + escHtml(card.id) + '">' +
               '<span class="anchor-dot" data-anchor-dot="' + escHtml(card.id) + '" style="background:' + card.color.accent + ';"></span>' +
               '<div class="panel-label"><span>陈述性命题（脑图正文 / 闪卡背面）</span></div>' +
-              '<div class="md-render">' + renderMathAndMarkdown(cs.body) + "</div>" +
+              '<div class="md-render" data-body-preview="1">' + renderMathAndMarkdown(cs.body) + "</div>" +
             "</div>" +
             '<div class="panel-box">' +
               '<div class="panel-label"><span>' + (card.type === "cloze" ? "复习挖空预览（点按显隐）" : "复习出题面（闪卡正面）") + "</span></div>" +
-              renderFrontPreview(card, cs) +
+              '<div data-front-preview="1">' + renderFrontPreview(card, cs) + "</div>" +
             "</div>" +
           "</div>" +
           '<div class="card-foot">' +
             "<span>评估：" + escHtml(card.evaluation.reason || "—") + "</span>" +
+          "</div>" +
+          '<div class="live-audit" data-live-audit="1" style="' + (liveIssues.length > 0 ? "" : "display:none;") + '">' +
+            (liveIssues.length > 0 ? "格式提醒：" + escHtml(liveIssues.join("；")) : "") +
           "</div>";
 
         if (cs.editing) {
@@ -1838,9 +1903,6 @@ HTML_TEMPLATE = """<!doctype html>
           }
           htmlStr += '<div style="font-size:11px;font-weight:700;margin:6px 0 4px;">脑图正文 / 闪卡背面（body）：</div>' +
             '<textarea class="code-input" data-edit="body">' + escHtml(cs.body) + "</textarea>";
-          if (liveIssues.length > 0) {
-            htmlStr += '<div class="live-audit">格式提醒：' + escHtml(liveIssues.join("；")) + "</div>";
-          }
           htmlStr += "</div>";
         }
 
@@ -1892,10 +1954,24 @@ HTML_TEMPLATE = """<!doctype html>
         row.querySelectorAll("[data-edit]").forEach(function (ta) {
           ta.addEventListener("input", function () {
             var field = ta.getAttribute("data-edit");
-            if (field === "question") { cs.question = ta.value; cs.edited = true; }
-            if (field === "body") { cs.body = ta.value; cs.edited = true; }
+            if (field === "question") { cs.question = ta.value; }
+            if (field === "body") { cs.body = ta.value; }
             if (field === "remark") { cs.aiRemark = ta.value; }
+            cs.edited = (cs.question !== (card.question || "") || cs.body !== (card.body || ""));
+
+            var bodyPrev = row.querySelector("[data-body-preview]");
+            if (bodyPrev) bodyPrev.innerHTML = renderMathAndMarkdown(cs.body);
+            var frontPrev = row.querySelector("[data-front-preview]");
+            if (frontPrev) frontPrev.innerHTML = renderFrontPreview(card, cs);
+            var auditEl = row.querySelector("[data-live-audit]");
+            if (auditEl) {
+              var newIssues = auditCardClient(card, cs);
+              auditEl.style.display = newIssues.length > 0 ? "block" : "none";
+              auditEl.textContent = newIssues.length > 0 ? ("格式提醒：" + newIssues.join("；")) : "";
+            }
+            hydrateKatex(row);
             renderBottomStatus();
+            scheduleConnectors();
           });
         });
 
@@ -1913,7 +1989,8 @@ HTML_TEMPLATE = """<!doctype html>
 
       (g.coverage || []).forEach(function (cov) {
         var tr = document.createElement("tr");
-        tr.className = "cov-row";
+        tr.className = "cov-row" + (state.pinnedCovId === cov.id ? " active" : "");
+        tr.setAttribute("data-cov-id", cov.id);
         var dispCls = cov.disposition === "keep" ? "disp-keep" : (cov.disposition === "supplement" ? "disp-supplement" : "disp-exclude");
         var dispLabel = cov.disposition === "keep" ? ("保留 → " + (cov.targetCardIds || []).join(", ")) : (cov.disposition === "supplement" ? "补充" : "排除");
         tr.innerHTML =
@@ -1927,18 +2004,22 @@ HTML_TEMPLATE = """<!doctype html>
             var cid = cov.targetCardIds[0];
             state.pinnedCardId = cid;
             state.pinnedCovId = null;
-            renderSourcePane();
+            tbody.querySelectorAll("tr.cov-row").forEach(function (r) { r.classList.remove("active"); });
             applyFocusVisuals();
-            var targetRow = document.querySelector('.card-row[data-card-id="' + cid + '"]');
+            var targetRow = findByDataAttr(document, "data-card-id", cid);
             if (targetRow) targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
             scrollSourceToCard(cid);
           } else {
             state.pinnedCardId = null;
-            state.pinnedCovId = cov.id;
-            renderSourcePane();
+            state.pinnedCovId = (state.pinnedCovId === cov.id) ? null : cov.id;
+            tbody.querySelectorAll("tr.cov-row").forEach(function (r) {
+              r.classList.toggle("active", r.getAttribute("data-cov-id") === state.pinnedCovId);
+            });
             applyFocusVisuals();
-            var covEl = document.querySelector(".src-seg.cov-active");
-            if (covEl) covEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            if (state.pinnedCovId) {
+              var covEl = document.querySelector(".src-seg.cov-active");
+              if (covEl) covEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
           }
         });
         tbody.appendChild(tr);
@@ -1950,58 +2031,32 @@ HTML_TEMPLATE = """<!doctype html>
         ? "<strong>明确排除的背景项：</strong>" + bgs.map(escHtml).join("；")
         : "";
 
+      var decCard = document.getElementById("decisions-card");
       var decEl = document.getElementById("decisions-container");
-      var d = PAYLOAD.decisions;
-      var htmlDec =
-        '<div class="q-block">' +
-          '<div class="q-title">Q1 · 保留集与同步范围确认</div>' +
-          '<div style="font-size:13px;color:var(--text-sub);">' + escHtml(d.q1Summary) + "</div>" +
-          '<div style="font-size:12.5px;margin-top:4px;color:#065F46;"><strong>推荐：</strong>' + escHtml(d.q1Recommended) + "</div>" +
-        "</div>";
-
-      htmlDec += '<div class="q-block"><div class="q-title">Q2 · 命题倾向与覆盖深度</div>' +
-        '<div style="font-size:13px;color:var(--text-sub);margin-bottom:6px;">' + escHtml(d.q2Summary) + "</div><div class=\"q-opts\">";
-      (d.q2FocusOptions || []).forEach(function (opt) {
-        var chk = state.q2Choice === opt ? " checked" : "";
-        htmlDec += '<label class="q-opt"><input type="radio" name="q2-opt" value="' + escHtml(opt) + '"' + chk + " /><span>" + escHtml(opt) + "</span></label>";
-      });
-      htmlDec += '</div><input class="q-input" id="q2-note" type="text" placeholder="可选：补充覆盖增删要求（填写后将触发修订二审）" value="' + escHtml(state.q2Note) + '" /></div>';
-
-      var q3Opts = ["接受当前拆分粒度", "需进一步拆分过宽卡片", "需合并过碎卡片"];
-      htmlDec += '<div class="q-block"><div class="q-title">Q3 · 原子化拆分粒度</div>' +
-        '<div style="font-size:13px;color:var(--text-sub);margin-bottom:6px;">' + escHtml(d.q3Summary) + '</div><div class="q-opts">';
-      q3Opts.forEach(function (opt) {
-        var chk = state.q3Choice === opt ? " checked" : "";
-        htmlDec += '<label class="q-opt"><input type="radio" name="q3-opt" value="' + escHtml(opt) + '"' + chk + " /><span>" + escHtml(opt) + "</span></label>";
-      });
-      htmlDec += '</div><input class="q-input" id="q3-note" type="text" placeholder="可选：指定需要拆并的候选编号（填写后将触发修订二审）" value="' + escHtml(state.q3Note) + '" /></div>';
-
-      if ((d.blockers || []).length === 0) {
-        htmlDec += '<div class="q-block" style="background:var(--brand-soft);border-color:#A7F3D0;color:#065F46;"><strong>前置检查全部通过。</strong></div>';
-      } else {
-        d.blockers.forEach(function (b) {
-          htmlDec += '<div class="q-block blocker"><div class="q-title">' + escHtml(b.id) + " · " + escHtml(b.title) +
-            (b.sourceNoteId ? ' <span style="font-weight:400;font-size:12px;">(' + escHtml(b.sourceNoteId) + ")</span>" : "") + "</div>" +
-            '<div style="font-size:12.5px;margin-bottom:6px;">' + escHtml(b.detail) + '</div><div class="q-opts">';
-          (b.options || []).forEach(function (opt) {
-            var chk = state.blockerChoices[b.id] === opt ? " checked" : "";
-            htmlDec += '<label class="q-opt"><input type="radio" name="blk-' + escHtml(b.id) + '" value="' + escHtml(opt) + '"' + chk + " /><span>" + escHtml(opt) + "</span></label>";
-          });
-          htmlDec += "</div></div>";
-        });
+      var blockers = (PAYLOAD.decisions && PAYLOAD.decisions.blockers) || [];
+      if (blockers.length === 0) {
+        if (decCard) decCard.style.display = "none";
+        decEl.innerHTML = "";
+        return;
       }
 
+      if (decCard) decCard.style.display = "";
+      var htmlDec = "";
+      blockers.forEach(function (b) {
+        htmlDec += '<div class="q-block blocker"><div class="q-title">' + escHtml(b.id) + " · " + escHtml(b.title) +
+          (b.sourceNoteId ? ' <span style="font-weight:400;font-size:12px;">(' + escHtml(b.sourceNoteId) + ")</span>" : "") + "</div>" +
+          '<div style="font-size:12.5px;margin-bottom:6px;">' + escHtml(b.detail) + '</div><div class="q-opts">';
+        (b.options || []).forEach(function (opt) {
+          var chk = state.blockerChoices[b.id] === opt ? " checked" : "";
+          htmlDec += '<label class="q-opt"><input type="radio" name="blk-' + escHtml(b.id) + '" value="' + escHtml(opt) + '"' + chk + " /><span>" + escHtml(opt) + "</span></label>";
+        });
+        htmlDec += "</div></div>";
+      });
+
       decEl.innerHTML = htmlDec;
-      decEl.querySelectorAll('input[name="q2-opt"]').forEach(function (r) {
-        r.addEventListener("change", function () { state.q2Choice = r.value; renderBottomStatus(); });
-      });
-      decEl.querySelector("#q2-note").addEventListener("input", function (e) { state.q2Note = e.target.value; renderBottomStatus(); });
-      decEl.querySelectorAll('input[name="q3-opt"]').forEach(function (r) {
-        r.addEventListener("change", function () { state.q3Choice = r.value; renderBottomStatus(); });
-      });
-      decEl.querySelector("#q3-note").addEventListener("input", function (e) { state.q3Note = e.target.value; renderBottomStatus(); });
-      (d.blockers || []).forEach(function (b) {
-        decEl.querySelectorAll('input[name="blk-' + b.id + '"]').forEach(function (r) {
+      blockers.forEach(function (b) {
+        decEl.querySelectorAll('input[type="radio"]').forEach(function (r) {
+          if (r.name !== "blk-" + b.id) return;
           r.addEventListener("change", function () { state.blockerChoices[b.id] = r.value; renderBottomStatus(); });
         });
       });
@@ -2020,8 +2075,7 @@ HTML_TEMPLATE = """<!doctype html>
 
     function scrollSourceToCard(cardId) {
       var pane = document.getElementById("source-pane");
-      var target = pane.querySelector('[data-card-pill="' + cardId + '"]') ||
-        pane.querySelector('.src-seg[data-cards~="' + cardId + '"]') ||
+      var target = findByDataAttr(pane, "data-card-pill", cardId) ||
         Array.from(pane.querySelectorAll(".src-seg[data-cards]")).find(function (el) {
           return (el.getAttribute("data-cards") || "").split(",").indexOf(cardId) !== -1;
         });
@@ -2052,7 +2106,7 @@ HTML_TEMPLATE = """<!doctype html>
       }
       var g = activeGroup();
       var card = g.cards.find(function (c) { return c.id === activeId; });
-      var dot = document.querySelector('[data-anchor-dot="' + activeId + '"]');
+      var dot = findByDataAttr(document, "data-anchor-dot", activeId);
       if (!card || !dot) {
         svg.innerHTML = "";
         return;
@@ -2079,12 +2133,13 @@ HTML_TEMPLATE = """<!doctype html>
         var y1 = Math.max(paneRect.top + 8, Math.min(paneRect.bottom - 8, r.top + r.height / 2)) - wsRect.top;
         if (drawnAnchors.some(function (py) { return Math.abs(py - y1) < 12; })) return;
         drawnAnchors.push(y1);
-        var x1 = Math.min(r.right, paneRect.right - 6) - wsRect.left;
-        var dx = Math.max(40, (x2 - x1) * 0.45);
+        var x1 = paneRect.right - 2 - wsRect.left;
+        var dx = Math.max(28, (x2 - x1) * 0.45);
         var d = "M " + x1.toFixed(1) + " " + y1.toFixed(1) +
           " C " + (x1 + dx).toFixed(1) + " " + y1.toFixed(1) + ", " +
           (x2 - dx).toFixed(1) + " " + y2.toFixed(1) + ", " +
           x2.toFixed(1) + " " + y2.toFixed(1);
+        paths += '<circle cx="' + x1.toFixed(1) + '" cy="' + y1.toFixed(1) + '" r="3.5" fill="' + card.color.accent + '" />';
         paths += '<path d="' + d + '" fill="none" stroke="' + card.color.accent + '" stroke-width="2" stroke-opacity="0.82" />';
       });
       svg.innerHTML = paths;
@@ -2095,14 +2150,11 @@ HTML_TEMPLATE = """<!doctype html>
       var hasInlineEdits = false;
       var hasSelectionChange = false;
 
-      if (state.q2Choice !== (PAYLOAD.decisions.q2Recommended || "") || state.q2Note.trim() !== "") needsAi = true;
-      if (state.q3Choice !== "接受当前拆分粒度" || state.q3Note.trim() !== "") needsAi = true;
-
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
           if (cs.status === "revise") needsAi = true;
-          if (cs.edited) hasInlineEdits = true;
+          if (cs.edited && cs.status !== "drop") hasInlineEdits = true;
           var defStatus = c.recommended ? "keep" : "drop";
           if (cs.status !== defStatus) hasSelectionChange = true;
         });
@@ -2155,12 +2207,6 @@ HTML_TEMPLATE = """<!doctype html>
         }
       });
 
-      if (needsAi) {
-        lines.push("");
-        lines.push("- **Q2 覆盖倾向**：" + state.q2Choice + (state.q2Note.trim() ? "（补充：" + state.q2Note.trim() + "）" : ""));
-        lines.push("- **Q3 原子化粒度**：" + state.q3Choice + (state.q3Note.trim() ? "（补充：" + state.q3Note.trim() + "）" : ""));
-      }
-
       if ((PAYLOAD.decisions.blockers || []).length > 0) {
         lines.push("");
         lines.push("### 阻塞项决议");
@@ -2173,18 +2219,31 @@ HTML_TEMPLATE = """<!doctype html>
     }
 
     function renderBottomStatus() {
-      var keepCnt = 0, revCnt = 0, dropCnt = 0;
+      var keepCnt = 0, revCnt = 0, dropCnt = 0, invalidKeepCnt = 0;
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
-          var st = state.cardStates[g.index + "::" + c.id].status;
-          if (st === "keep") keepCnt++;
-          else if (st === "revise") revCnt++;
-          else dropCnt++;
+          var cs = state.cardStates[g.index + "::" + c.id];
+          var st = cs.status;
+          if (st === "keep") {
+            keepCnt++;
+            if (auditCardClient(c, cs).length > 0) invalidKeepCnt++;
+          } else if (st === "revise") {
+            revCnt++;
+          } else {
+            dropCnt++;
+          }
         });
       });
-      var modeText = revCnt > 0 || state.q2Note.trim() || state.q3Note.trim() || state.q3Choice !== "接受当前拆分粒度" || state.q2Choice !== (PAYLOAD.decisions.q2Recommended || "")
-        ? "将生成修订版 HTML 二审"
-        : "可直接校验并写入";
+      var modeText;
+      if (revCnt > 0) {
+        modeText = "将生成修订版 HTML 二审";
+      } else if (keepCnt === 0) {
+        modeText = "全部舍弃，不写入卡片";
+      } else if (invalidKeepCnt > 0) {
+        modeText = "存在 " + invalidKeepCnt + " 张保留卡有格式提醒，请修正后写入";
+      } else {
+        modeText = "可直接校验并写入";
+      }
       document.getElementById("bottom-status").textContent =
         "本轮没有写入卡片 · 当前选择：保留 " + keepCnt + " / 需AI改写 " + revCnt + " / 舍弃 " + dropCnt + "（" + modeText + "）";
     }
@@ -2284,7 +2343,7 @@ HTML_TEMPLATE = """<!doctype html>
         state.pinnedCovId = null;
         applyFocusVisuals();
         if (state.pinnedCardId) {
-          var cardEl = document.querySelector('.card-row[data-card-id="' + cid + '"]');
+          var cardEl = findByDataAttr(document, "data-card-id", cid);
           if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
@@ -2324,7 +2383,15 @@ HTML_TEMPLATE = """<!doctype html>
     document.getElementById("source-pane").addEventListener("scroll", scheduleConnectors, { passive: true });
     window.addEventListener("load", function () { hydrateKatex(document.body); scheduleConnectors(); });
 
-    renderAll();
+    try {
+      renderAll();
+    } catch (err) {
+      var errBanner = document.getElementById("global-alert");
+      if (errBanner) {
+        errBanner.style.display = "block";
+        errBanner.textContent = "页面渲染异常：" + (err && err.message ? err.message : String(err));
+      }
+    }
   })();
   </script>
 </body>
@@ -2334,10 +2401,15 @@ HTML_TEMPLATE = """<!doctype html>
 
 def render_html(payload: dict[str, Any]) -> str:
     esc = html.escape
-    return (
-        HTML_TEMPLATE.replace("__TITLE__", esc(payload["title"], quote=True))
-        .replace("__REVISION__", str(payload["revision"]))
-        .replace("__PAYLOAD_JSON__", safe_json_for_script(payload))
+    replacements = {
+        "__TITLE__": esc(payload["title"], quote=True),
+        "__REVISION__": str(payload["revision"]),
+        "__PAYLOAD_JSON__": safe_json_for_script(payload),
+    }
+    return re.sub(
+        r"__(?:TITLE|REVISION|PAYLOAD_JSON)__",
+        lambda m: replacements[m.group(0)],
+        HTML_TEMPLATE,
     )
 
 

@@ -4,6 +4,7 @@
 import http.server
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -683,8 +684,7 @@ class TestRenderReviewHtml(unittest.TestCase):
         marker = '<script id="review-payload" type="application/json">'
         start = html_text.index(marker) + len(marker)
         end = html_text.index("</script>", start)
-        raw = html_text[start:end].replace("<\\/", "</").replace("<\\!--", "<!--")
-        return json.loads(raw)
+        return json.loads(html_text[start:end])
 
     def test_single_note_preflight_merge_overlapping_and_ocr(self):
         preflight = {
@@ -852,14 +852,14 @@ class TestRenderReviewHtml(unittest.TestCase):
 
     def test_xss_and_script_closing_safety(self):
         draft = {
-            "title": '<script>alert("xss")</script>',
+            "title": '<script>alert("xss")</script> __PAYLOAD_JSON__ __REVISION__',
             "sourceNoteId": "N1",
-            "excerpts": [{"index": 0, "text": "原文含 </script><script>alert(1)</script> 字符。"}],
+            "excerpts": [{"index": 0, "text": "原文含 </script><!-- comment --> & \u2028 <script>alert(1)</script> 字符。"}],
             "cards": [
                 {
                     "id": "A",
                     "type": "cloze",
-                    "body": "注意 **</script><img onerror=alert(1)>** 的转义。",
+                    "body": "注意 **</script><!-- x --><img onerror=alert(1)>** 的转义。",
                     "sources": [{"excerptIndex": 0, "quote": "原文含 </script>"}],
                 }
             ],
@@ -867,8 +867,340 @@ class TestRenderReviewHtml(unittest.TestCase):
         receipt, html_text = self._run_render(draft)
         self.assertTrue(receipt["ok"])
         self.assertNotIn('<script>alert("xss")</script>', html_text)
+        marker = '<script id="review-payload" type="application/json">'
+        start = html_text.index(marker) + len(marker)
+        end = html_text.index("</script>", start)
+        raw_json = html_text[start:end]
+        self.assertNotIn("<!--", raw_json)
+        self.assertNotIn("</script>", raw_json)
+        title_match = re.search(r"<title>(.*?)</title>", html_text, re.S)
+        self.assertIsNotNone(title_match)
+        self.assertIn("__PAYLOAD_JSON__", title_match.group(1))
+        self.assertNotIn('"groups"', title_match.group(1))
         payload = self._extract_payload(html_text)
-        self.assertIn("</script>", payload["groups"][0]["excerpts"][0]["text"])
+        self.assertIn("</script><!-- comment -->", payload["groups"][0]["excerpts"][0]["text"])
+
+    def test_max_cards_duplicate_ids_and_preflight_precedence(self):
+        preflight = {
+            "ok": True,
+            "notes": [
+                {
+                    "noteid": "N1",
+                    "found": True,
+                    "excerpts": [{"index": 0, "text": "权威预检原文。"}],
+                    "blockers": [],
+                }
+            ],
+        }
+        cards = [
+            {
+                "id": "DUP" if i in (0, 1) else f"C{i}",
+                "type": "cloze",
+                "body": f"权威 **预检** 原文 {i}。",
+                "sources": [{"excerptIndex": 0, "quote": "权威预检原文"}],
+            }
+            for i in range(21)
+        ]
+        draft = {
+            "sourceNoteId": "N1",
+            "excerpts": [{"index": 0, "text": "过时草稿原文。"}],
+            "cards": cards,
+        }
+        receipt, html_text = self._run_render(draft, preflight)
+        self.assertTrue(any("exceeds maximum 20" in issue for issue in receipt["mechanicIssues"]))
+        self.assertTrue(any("duplicate card id" in issue for issue in receipt["mechanicIssues"]))
+        payload = self._extract_payload(html_text)
+        self.assertEqual(payload["groups"][0]["excerpts"][0]["text"], "权威预检原文。")
+
+    def test_generated_js_syntax_and_dom_runtime(self):
+        jsc = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
+        if not os.path.exists(jsc):
+            self.skipTest("JavaScriptCore jsc not available")
+
+        preflight = {
+            "ok": True,
+            "notes": [
+                {
+                    "noteid": "N1",
+                    "found": True,
+                    "section": "第1章 > 测试",
+                    "anchorOk": True,
+                    "sourceAnchor": {"bookmd5": BOOK_MD5, "page": 10, "hasExcerpt": True},
+                    "excerpts": [{"index": 0, "text": "分类使用带标签样例预测类别；回归预测数值目标。纯背景句。"}],
+                    "metadata": {"complete": True},
+                    "suspiciousChars": [],
+                    "palette": {"lightGreenOk": True, "orangeOk": True, "colorIndex1Hex": "#BEFFBE", "colorIndex8Hex": "#FF8000"},
+                    "sourceColor": {"colorIndex": 0, "isLightYellow": True, "isOrange": False},
+                    "reviewDeck": {"status": "unique", "deckId": DECK_ID, "title": "2026"},
+                    "inboxTarget": {"status": "unique", "noteid": INBOX_NOTE_ID, "studySetTitle": "知识树", "title": "inbox"},
+                    "blockers": ["无法定位目标 Inbox 节点"],
+                }
+            ],
+        }
+        draft = {
+            "title": "JSC 运行时测试",
+            "scope": "第1章 > 测试",
+            "groups": [
+                {
+                    "sourceNoteId": "N1",
+                    "extraContext": [{"id": "ctx-1", "role": "相邻卡", "label": "父节点", "text": "监督学习"}],
+                    "coverage": [
+                        {
+                            "id": "cov-1",
+                            "judgement": "分类预测类别",
+                            "evidenceRole": "当前摘录",
+                            "cognitiveRole": "定义",
+                            "disposition": "keep",
+                            "targetCardIds": ["A"],
+                            "reason": "核心定义",
+                            "sources": [{"excerptIndex": 0, "quote": "分类使用带标签样例预测类别"}],
+                        },
+                        {
+                            "id": "cov-2",
+                            "judgement": "纯背景句",
+                            "evidenceRole": "当前摘录",
+                            "cognitiveRole": "背景",
+                            "disposition": "exclude",
+                            "targetCardIds": [],
+                            "reason": "排除背景",
+                            "sources": [{"excerptIndex": 0, "quote": "纯背景句"}],
+                        },
+                    ],
+                    "cards": [
+                        {
+                            "id": "A",
+                            "title": "分类定义",
+                            "type": "qa",
+                            "question": "分类预测什么？",
+                            "body": "分类使用**带标签样例**预测**类别**（参考 `a*b*c`）。",
+                            "evaluation": {"status": "通过", "reason": "清晰"},
+                            "sources": [{"excerptIndex": 0, "quote": "分类使用带标签样例预测类别"}],
+                        },
+                        {
+                            "id": "B",
+                            "title": "回归选择",
+                            "type": "choice",
+                            "question": "Q: 回归预测什么？（**B**）\n\nA. 类别\nB. 数值目标\nC. 聚类\nD. 动作",
+                            "body": "回归预测**数值目标**。",
+                            "evaluation": {"status": "通过", "reason": "清晰"},
+                            "sources": [{"excerptIndex": 0, "quote": "回归预测数值目标"}],
+                        },
+                        {
+                            "id": "C",
+                            "title": "回归挖空",
+                            "type": "cloze",
+                            "body": "回归任务预测 **数值目标**。",
+                            "evaluation": {"status": "通过", "reason": "清晰"},
+                            "sources": [{"excerptIndex": 0, "quote": "回归预测数值目标"}],
+                        },
+                    ],
+                }
+            ],
+        }
+        receipt, html_text = self._run_render(draft, preflight)
+        self.assertTrue(receipt["ok"])
+
+        payload_marker = '<script id="review-payload" type="application/json">'
+        p_start = html_text.index(payload_marker) + len(payload_marker)
+        p_end = html_text.index("</script>", p_start)
+        raw_payload_json = html_text[p_start:p_end]
+
+        scripts = re.findall(r"<script>(.*?)</script>", html_text, re.S)
+        self.assertEqual(len(scripts), 1)
+        inline_js = scripts[0]
+
+        js_path = os.path.join(self.tmp_dir, "inline.js")
+        payload_path = os.path.join(self.tmp_dir, "payload.json")
+        harness_path = os.path.join(self.tmp_dir, "harness.js")
+        with open(js_path, "w", encoding="utf-8") as fh:
+            fh.write(inline_js)
+        with open(payload_path, "w", encoding="utf-8") as fh:
+            fh.write(raw_payload_json)
+
+        harness = f"""
+var jsCode = readFile({json.dumps(js_path)});
+var payloadText = readFile({json.dumps(payload_path)});
+checkSyntax({json.dumps(js_path)});
+
+function makeClassList() {{
+  var set = {{}};
+  return {{
+    add: function (c) {{ set[c] = true; }},
+    remove: function (c) {{ delete set[c]; }},
+    toggle: function (c, force) {{
+      if (force === undefined) {{
+        if (set[c]) {{ delete set[c]; return false; }}
+        set[c] = true; return true;
+      }}
+      if (force) {{ set[c] = true; return true; }}
+      delete set[c]; return false;
+    }},
+    contains: function (c) {{ return !!set[c]; }}
+  }};
+}}
+
+var allElements = [];
+function MockEl(tag, id) {{
+  this.tagName = (tag || "DIV").toUpperCase();
+  this.id = id || "";
+  this.textContent = "";
+  this._innerHTML = "";
+  this.value = "";
+  this.style = {{ display: "" }};
+  this.className = "";
+  this.classList = makeClassList();
+  this.attrs = {{}};
+  this.children = [];
+  this.listeners = {{}};
+  this.scrollTop = 0;
+  this.open = false;
+  allElements.push(this);
+}}
+Object.defineProperty(MockEl.prototype, "innerHTML", {{
+  get: function () {{ return this._innerHTML; }},
+  set: function (v) {{
+    this._innerHTML = String(v || "");
+    if (this._innerHTML === "") this.children = [];
+  }}
+}});
+MockEl.prototype.setAttribute = function (k, v) {{
+  this.attrs[k] = String(v);
+  if (k === "class") this.className = String(v);
+}};
+MockEl.prototype.getAttribute = function (k) {{
+  return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+}};
+MockEl.prototype.appendChild = function (ch) {{ this.children.push(ch); return ch; }};
+MockEl.prototype.addEventListener = function (ev, fn) {{
+  if (!this.listeners[ev]) this.listeners[ev] = [];
+  this.listeners[ev].push(fn);
+}};
+MockEl.prototype.dispatch = function (ev, evObj) {{
+  (this.listeners[ev] || []).forEach(function (fn) {{ fn(evObj || {{ target: this }}); }}, this);
+}};
+MockEl.prototype.querySelectorAll = function (sel) {{
+  if (sel === "[data-edit]" || sel === "[data-act]") return [];
+  if (sel === "tr.cov-row") return this.children;
+  if (sel.indexOf("[") === 0 && sel.indexOf("]") === sel.length - 1) {{
+    var attr = sel.slice(1, -1);
+    return allElements.filter(function (el) {{ return el.getAttribute(attr) !== null; }});
+  }}
+  return [];
+}};
+MockEl.prototype.querySelector = function (sel) {{
+  var res = this.querySelectorAll(sel);
+  return res.length ? res[0] : null;
+}};
+MockEl.prototype.closest = function () {{ return null; }};
+MockEl.prototype.getBoundingClientRect = function () {{ return {{ left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100 }}; }};
+MockEl.prototype.scrollIntoView = function () {{}};
+MockEl.prototype.select = function () {{}};
+
+var ids = [
+  "hdr-title", "hdr-rev", "hdr-meta", "btn-toggle-highlights", "btn-toggle-mask",
+  "btn-toggle-pf-detail", "btn-copy-top", "preflight-strip", "preflight-detail",
+  "group-tabs", "global-alert", "workspace", "connector-svg", "source-pane",
+  "source-meta-tag", "source-content", "cards-pane", "cards-list", "coverage-card",
+  "coverage-tbody", "excluded-bg-wrap", "decisions-card", "decisions-container",
+  "bottom-status", "btn-preview-reply", "btn-copy-bottom", "reply-modal",
+  "btn-close-modal", "reply-textarea", "btn-modal-copy", "review-payload"
+];
+var byId = {{}};
+ids.forEach(function (id) {{ byId[id] = new MockEl("div", id); }});
+byId["global-alert"].style.display = "none";
+byId["review-payload"].textContent = payloadText;
+
+var document = {{
+  body: new MockEl("body", ""),
+  getElementById: function (id) {{ return byId[id] || null; }},
+  createElement: function (tag) {{ return new MockEl(tag, ""); }},
+  querySelectorAll: function (sel) {{ return document.body.querySelectorAll(sel); }},
+  querySelector: function (sel) {{ return document.body.querySelector(sel); }},
+  addEventListener: function () {{}}
+}};
+var window = {{
+  innerWidth: 1280,
+  addEventListener: function () {{}}
+}};
+var navigator = {{}};
+function requestAnimationFrame() {{ return 1; }}
+function cancelAnimationFrame() {{}}
+
+eval(jsCode);
+
+if (byId["global-alert"].textContent.indexOf("页面渲染异常") !== -1) {{
+  throw new Error("global-alert unexpected: " + byId["global-alert"].textContent);
+}}
+if (byId["global-alert"].textContent.indexOf("存在 1 项前置阻塞") === -1) {{
+  throw new Error("global-alert missing expected blocker notice: " + byId["global-alert"].textContent);
+}}
+if (byId["hdr-title"].textContent !== "JSC 运行时测试") {{
+  throw new Error("hdr-title mismatch: " + byId["hdr-title"].textContent);
+}}
+if (byId["source-content"].innerHTML.indexOf("分类使用带标签样例预测类别") === -1) {{
+  throw new Error("source-content missing excerpt");
+}}
+if (byId["cards-list"].children.length !== 3) {{
+  throw new Error("cards-list count mismatch: " + byId["cards-list"].children.length);
+}}
+var choiceHtml = byId["cards-list"].children[1].innerHTML;
+if (choiceHtml.indexOf("<strong>A.</strong> <p>") !== -1) {{
+  throw new Error("Choice option should render inline without <p> wrapper");
+}}
+if (byId["coverage-tbody"].children.length !== 2) {{
+  throw new Error("coverage-tbody count mismatch: " + byId["coverage-tbody"].children.length);
+}}
+if (byId["decisions-card"].style.display !== "") {{
+  throw new Error("decisions-card should be visible when blockers exist");
+}}
+if (byId["decisions-container"].innerHTML.indexOf("Q4") === -1) {{
+  throw new Error("decisions-container missing blocker Q4");
+}}
+if (/Q[123]|评审决策/.test(byId["decisions-container"].innerHTML)) {{
+  throw new Error("decisions-container must not render Q1-Q3 or 评审决策");
+}}
+if (byId["bottom-status"].textContent.indexOf("保留 3") === -1) {{
+  throw new Error("bottom-status mismatch: " + byId["bottom-status"].textContent);
+}}
+byId["btn-preview-reply"].dispatch("click");
+if (byId["reply-textarea"].value !== "采用默认") {{
+  throw new Error("preview reply mismatch: " + byId["reply-textarea"].value);
+}}
+print("JSC_RUNTIME_OK");
+"""
+        with open(harness_path, "w", encoding="utf-8") as fh:
+            fh.write(harness)
+
+        proc = subprocess.run([jsc, harness_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("JSC_RUNTIME_OK", proc.stdout)
+
+        # Verify decisions-card stays hidden when blockers == []
+        preflight_no_blocker = json.loads(json.dumps(preflight))
+        preflight_no_blocker["notes"][0]["blockers"] = []
+        receipt_nb, html_nb = self._run_render(draft, preflight_no_blocker)
+        self.assertEqual(receipt_nb["blockerCount"], 0)
+        p_start_nb = html_nb.index(payload_marker) + len(payload_marker)
+        p_end_nb = html_nb.index("</script>", p_start_nb)
+        payload_nb_path = os.path.join(self.tmp_dir, "payload_nb.json")
+        with open(payload_nb_path, "w", encoding="utf-8") as fh:
+            fh.write(html_nb[p_start_nb:p_end_nb])
+        harness_nb_path = os.path.join(self.tmp_dir, "harness_nb.js")
+        harness_nb = harness.replace(json.dumps(payload_path), json.dumps(payload_nb_path)).replace(
+            'if (byId["global-alert"].textContent.indexOf("存在 1 项前置阻塞") === -1)',
+            'if (byId["global-alert"].style.display !== "none")',
+        ).replace(
+            'if (byId["decisions-card"].style.display !== "")',
+            'if (byId["decisions-card"].style.display !== "none")',
+        ).replace(
+            'if (byId["decisions-container"].innerHTML.indexOf("Q4") === -1)',
+            'if (byId["decisions-container"].innerHTML !== "")',
+        )
+        with open(harness_nb_path, "w", encoding="utf-8") as fh:
+            fh.write(harness_nb)
+        proc_nb = subprocess.run([jsc, harness_nb_path], capture_output=True, text=True)
+        self.assertEqual(proc_nb.returncode, 0, msg=f"STDOUT:\n{proc_nb.stdout}\nSTDERR:\n{proc_nb.stderr}")
+        self.assertIn("JSC_RUNTIME_OK", proc_nb.stdout)
 
     def test_standalone_shorthand_without_preflight(self):
         draft = {
