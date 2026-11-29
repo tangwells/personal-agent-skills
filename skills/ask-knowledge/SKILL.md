@@ -28,14 +28,14 @@ MarginNote 原书 / 文献
 
 连接产出 ──▶ 只读影响面检查（ob-topic-output/scripts/ob_mn_sync_check.py）
                 ├── P0 命中活跃课题/项目、冲突关系或未绑定候选 → ob-topic-output（增量更新）
-                ├── P1 单条启发/反例 → ob-capture-spark（记入 06_日志 周志）
+                ├── P1 单条启发/反例 → ob-capture-spark（记入 06_日志 每日日志）
                 └── P2 未挂载课题/项目 → 静默留在 MN 与 Anki，不打扰 OB
 
 复用（Obsidian）
     ├── 主题复习（发现结构缺口 → 回到 mn-zettelkasten / mn-audit）
     ├── 课题综合与增量合入：05_Study（ob-topic-output）
     ├── 领域 / 项目联动：03_Area、04_Project（沿 [[课题]] 与 Project/* 标签汇总）
-    └── 新问题：06_日志/YYYYWww 周志 → 回到阅读与蒸馏
+    └── 新问题 / 项目闪念：06_日志/YYYY-MM-DD 每日日志（按领域/项目两级术语库润色） → 回到阅读、蒸馏或项目推进
 ```
 
 连接与原子复习并列，不存在“必须先做完其中一条”的默认顺序。主题复习需要已经有一部分连接后的知识，但不要求整个知识树完成。
@@ -52,7 +52,7 @@ MarginNote 原书 / 文献
 | 记得单卡，但讲不清一个课题 | `ob-theme-review` | 完成一次整体检索并用来源核对理解缺口 |
 | 刚完成知识树生长或准备推进项目，想排查 MN 新增内容对 OB 课题/项目的影响 | `ob-topic-output`（先只读运行 `scripts/ob_mn_sync_check.py`） | 得出 P0/P1/未绑定候选与受影响 `04_Project` 清单，按需进入增量更新或记入周志 |
 | 要把已连接知识写成课题或项目材料（新建或增量更新） | `ob-topic-output` | 课题文件与来源、领域和项目建立明确连接（首次合入自动补齐 MN 入口） |
-| 出现值得保留的新问题、猜想或待研究方向 | `ob-capture-spark` | 闪念进入当前 ISO 周志，并明确下一站 |
+| 出现值得保留的新问题、项目判断、方案假设或待研究方向 | `ob-capture-spark` | 闪念进入当日日志（领域/项目闪念完成两级术语质询与润色），并明确下一站 |
 | MarginNote 连接、授权或能力读取失败 | `mn-bridge` | 只在连接层诊断，不绕过运行时规程 |
 
 ## 分支规则
@@ -63,7 +63,7 @@ MarginNote 原书 / 文献
 - 复习卡组归集完成并导入 Anki 后，若怀疑双端存在删改漂移或孤立卡，进入 `mn-anki-reconcile` 做 GUID 级对账。
 - 用户在主题层反复复述零散卡片时，转到 `ob-theme-review`。单卡遗忘或到期复习仍归原子复习。
 - 主题理解已有明确结论和证据后，才进入 `ob-topic-output`；输出中可以保留已标注的理解缺口。
-- 闪念先进入 `06_日志/YYYYWww.md` 的当前周志，不因为一句话新鲜就自动创建课题。只有当用户要发展它时，才进入阅读、蒸馏或主题复习。
+- 闪念先进入 `06_日志/YYYY-MM-DD.md` 的当日日志（涉及领域或项目时按 `07_Resource/术语/` 两级 `GLOSSARY.md` 质询术语并结合目标现状润色），不因为一句话新鲜就自动创建课题。只有当用户要发展它时，才进入阅读、蒸馏、主题复习或项目规划。
 - 先在 Obsidian 建好大纲但尚未挂 MN 链接的课题，在 `ob_mn_sync_check.py` 中会通过 `aliases` 与标题软匹配为“未绑定候选”；首次经 `ob-topic-output` 增量合入时补写顶部 MN 入口，即转正为硬绑定追踪。
 - **离线快照环境（如不允许访问 MarginNote 的工作 Windows 电脑）**：OB 侧全部流程（`ob_mn_sync_check.py`、`ob-topic-output`、`ob-theme-review`、`ob-capture-spark`）及只读 `mn-audit` 扫描均可直接消费随库同步的 `<vault>/.mn-snapshot/`（`moc-index.json` + `relations.json`）。所有 MN 写入需求、关系修补与 PDF 原页核对一律记为 `[MN待办]`（写入课题开放问题或周志），周末回到个人 Mac 执行后，`mn-zettelkasten` 与 `mn-audit` 会在写入验收通过后自动刷新 `<vault>/.mn-snapshot/`（仅当你在 MarginNote 客户端内手工改动了 `知识树` 时，才需手动补跑 `python3 .../mn-zettelkasten/scripts/mn_export_snapshot.py`）。
 
@@ -98,13 +98,13 @@ MarginNote 原书 / 文献
 | `mn-bridge` | Gemini 4 Hydrogen | 低 | 无 |
 | `mn-review-collect` | Gemini 4 Hydrogen | 低–中 | 无，脚本化执行 |
 | `mn-anki-reconcile` | Gemini 4 Hydrogen | 低–中 | 无，脚本化对账与快照执行 |
-| `ob-capture-spark` | Gemini 4 Hydrogen | 低 | 无 |
+| `ob-capture-spark` | 泛闪念：Gemini 4 Hydrogen；领域/项目闪念（含术语质询）：Gemini 4 Neon | 低 / 中 | 无 |
 | `mn-distill` | Gemini 4 Neon；Hydrogen 亦可 | 中–高 | 主对话为轻量档时，第 3 步候选生成与评审委派 `pro` |
 | `mn-zettelkasten` | Hydrogen 或 Neon 即可 | 中 | 审查方案与新卡判断委派 `pro`（对标 Carbon） |
 | `mn-audit` | Hydrogen 或 Neon 即可 | 中 | 阶段 1–2 脚本化扫描；阶段 3 语义改写与跨根建边委派 `pro`（对标 Carbon） |
 | `ob-theme-review` | Gemini 4 Neon；深度批判与迁移场景用 Carbon | 中–高 | 无，多轮问答必须在主对话 |
 | `ob-topic-output` | Hydrogen 或 Neon 即可 | 中 | 结构方案与正文起草委派 `pro`（对标 Carbon） |
 
-- **默认组合**：主对话常驻 Hydrogen，四个分流 skill（`mn-distill`、`mn-zettelkasten`、`mn-audit`、`ob-topic-output`）自动借用 `pro` 子代理；只有 `ob-theme-review` 建议手动切到 Neon。
+- **默认组合**：主对话常驻 Hydrogen，四个分流 skill（`mn-distill`、`mn-zettelkasten`、`mn-audit`、`ob-topic-output`）自动借用 `pro` 子代理；`ob-theme-review` 与涉及领域/项目术语质询的 `ob-capture-spark` 建议手动切到 Neon。
 - **档位含义**：`pro` 是运行环境提供的最强子代理档，不保证固定对应某个具体型号。子代理调用不能单独设置思考等级；思考等级只对主对话生效。
 - **非 Antigravity 环境**：其他运行环境没有指定档位的子代理时，三个分流 skill 由主对话直接执行，此时按 Carbon 级推荐主对话模型。
