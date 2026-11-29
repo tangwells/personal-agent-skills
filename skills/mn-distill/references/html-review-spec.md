@@ -104,14 +104,15 @@
 
 ## 3. 渲染脚本调用与回执校验
 
-生成 `review-draft.json` 后，运行：
+生成 `review-draft.json` 后，推荐以一次性回传模式运行（也可省略 `--serve --reply-out` 仅生成静态 HTML）：
 
 ```sh
 python3 scripts/render-review-html.py \
   --preflight <work_dir>/preflight.json \
   --draft <work_dir>/review-draft.json \
   --out "${TMPDIR:-/tmp}/mn-distill-review-$(date +%Y%m%d-%H%M%S).html" \
-  [--revision 1]
+  --reply-out <work_dir>/review-reply.md \
+  --serve --open [--revision 1]
 ```
 
 脚本只写 HTML 至 `$TMPDIR`（或 `--out` 指定路径，不落入知识库或技能目录），并在 stdout 打印紧凑 JSON 回执：
@@ -135,7 +136,7 @@ python3 scripts/render-review-html.py \
 - 若 `unmatchedQuotes` 非空，必须核对并修正 `review-draft.json` 中的 `quote` 使其与原文逐字匹配，重新渲染后再打开。
 - 若 `mechanicIssues` 非空，必须先修正对应卡片的格式问题（如 Choice 正面泄漏 `解析：`、缺少 `**核心信息**` 等），重新渲染直至 `mechanicIssues == []`。
 
-随后在 macOS 上执行 `open <html_path>` 打开交互式评审页面。
+随后在 macOS 上自动或手动打开交互式评审页面。全部卡片完成「① 核验命题 → ② 盲测问题」后进入完成确认屏，再按 `Space`（或点击 **「✓ 复制并回传会话」**）将自动复制回执、向 `--serve` 回调提交并激活 Antigravity 窗口唤醒当前会话执行写入（静态模式下则复制回执并尝试通过 `antigravity://` 跳回）。
 
 ## 4. 对话窗口极简输出格式
 

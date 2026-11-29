@@ -61,18 +61,20 @@ bash scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...] > <work_di
 - 目标 Inbox 节点是否可唯一解析（`inboxTarget.status == "unique"`，默认 `知识树 / inbox`；不可唯一解析时需用户指定 `--inbox-note`/`inboxNoteId` 或显式跳过）；
 - 色板 `colorIndex=8` 是否仍为默认橙色 `#FF8000`，以及来源卡当前颜色（`sourceColor`：浅黄色 `0` 将在全部写入与验收通过后切换为橙色 `8`，非浅黄且非橙则按 `sourceColorWarning` 提示并在写入时跳过改色）。
 
-预检只读。若 `suspiciousChars` 命中疑似编码误识字符，在输入包中注明修正建议并按需核对页面图片。生成 `review-draft.json` 后运行：
+预检只读。若 `suspiciousChars` 命中疑似编码误识字符，在输入包中注明修正建议并按需核对页面图片。生成 `review-draft.json` 后优先以本地一次性回传服务模式启动评审页（`WaitMsBeforeAsync: 2000`、`IsDaemon: false`，让脚本在后台等待用户完成全部卡片评审后按 `Space` 自动回传并唤醒本会话）：
 
 ```sh
 python3 scripts/render-review-html.py \
   --preflight <work_dir>/preflight.json \
   --draft <work_dir>/review-draft.json \
-  --out "${TMPDIR:-/tmp}/mn-distill-review-$(date +%Y%m%d-%H%M%S).html"
+  --out "${TMPDIR:-/tmp}/mn-distill-review-$(date +%Y%m%d-%H%M%S).html" \
+  --reply-out <work_dir>/review-reply.md \
+  --serve --open
 ```
 
-核对回执确保 `unmatchedQuotes == []` 且 `mechanicIssues == []`（若有未匹配引用或格式问题，先修正 `review-draft.json` 并重新渲染），随后在 macOS 执行 `open <html_path>` 打开页面。对话中**只输出极简摘要**（材料范围、候选数量与题型分布、7 项预检/阻塞提示、HTML 可点击路径、`本轮没有写入卡片。` 及操作引导），不重复输出长正文。此阶段不修复元数据、不生成 IR、不调用写入脚本，也不修改 MarginNote。
+核对回执确保 `unmatchedQuotes == []` 且 `mechanicIssues == []`（若有未匹配引用或格式问题，先修正 `review-draft.json` 并重新渲染）。`--open` 会自动打开浏览器；若环境不支持本地回环服务，可省略 `--serve` 与 `--reply-out` 回退为静态打开 `open <html_path>`。对话中**只输出极简摘要**（材料范围、候选数量与题型分布、7 项预检/阻塞提示、HTML 可点击路径、`本轮没有写入卡片。` 及操作引导），不重复输出长正文。此阶段不修复元数据、不生成 IR、不调用写入脚本，也不修改 MarginNote。
 
-**回执智能分流**：
+**回执智能分流**（支持用户在页面全部审完后按 `Space` 自动回传唤醒，或手工回复/粘贴；若用户已在对话直接回复而 `--serve` 任务仍在运行，先 `manage_task` `kill` 该后台任务）：
 - 用户回复 **“采用默认”**：接受推荐保留集与默认预检/阻塞处理，直接进入第 4 步；
 - 用户粘贴 HTML **「定稿，可直接校验写入」** 回执（仅含保留/舍弃、阻塞选择或用户在页内亲自改好的最终文案，无 AI 改写意见）：直接以回执中最新文案组装最小 IR，运行 `audit-candidates.rb` 通过后进入第 4 步写入，不再出第二版 HTML；
 - 用户粘贴 **「需 AI 修订并重新生成 HTML」** 回执或在对话提出改写/扩写/重新拆并意见：重新评估整组候选，更新 `review-draft.json` 并使用 `--revision <N+1>` 重新渲染 HTML 打开二审。

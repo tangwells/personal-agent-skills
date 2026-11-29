@@ -9,8 +9,12 @@ import html
 import json
 import os
 import re
+import secrets
+import subprocess
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -780,7 +784,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       --danger: #B91C1C;
       --danger-soft: #FEF2F2;
       --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
-      --shadow-md: 0 8px 24px rgba(17, 24, 39, 0.08);
+      --shadow-md: 0 8px 24px rgba(17, 24, 39, 0.07);
       --radius: 10px;
       --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
       --font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, serif;
@@ -790,7 +794,6 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
 
     * { box-sizing: border-box; }
-
     html { scroll-behavior: smooth; }
     html, body {
       margin: 0;
@@ -823,7 +826,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       border-bottom: 1px solid var(--border);
     }
     .top-inner {
-      max-width: 1560px;
+      max-width: 1520px;
       margin: 0 auto;
       padding: 0 24px;
     }
@@ -864,6 +867,13 @@ HTML_TEMPLATE = r"""<!doctype html>
       gap: 10px;
       flex-shrink: 0;
     }
+    .hdr-progress {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      padding: 0 4px;
+      white-space: nowrap;
+    }
 
     /* Controls & Connected Segmented Groups */
     .btn {
@@ -898,6 +908,26 @@ HTML_TEMPLATE = r"""<!doctype html>
     .btn-primary:hover {
       background: var(--accent-hover);
       border-color: var(--accent-hover);
+    }
+    .btn-ok {
+      background: var(--ok);
+      color: #fff;
+      border-color: var(--ok);
+      font-weight: 600;
+    }
+    .btn-ok:hover {
+      background: #166534;
+      border-color: #166534;
+    }
+    .btn-warn {
+      background: var(--warn);
+      color: #fff;
+      border-color: var(--warn);
+      font-weight: 600;
+    }
+    .btn-warn:hover {
+      background: #92400E;
+      border-color: #92400E;
     }
     .btn-ghost {
       border-color: transparent;
@@ -939,11 +969,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       font-weight: 600;
       box-shadow: 0 1px 2px rgba(17, 24, 39, 0.08);
     }
-    .seg-opt.keep.active { color: var(--ok); }
-    .seg-opt.revise.active { color: var(--warn); }
-    .seg-opt.drop.active { color: var(--danger); }
 
-    /* Preflight Status Trigger & Collapsible Tray */
     .status-dot {
       width: 7px;
       height: 7px;
@@ -1010,34 +1036,42 @@ HTML_TEMPLATE = r"""<!doctype html>
       color: var(--danger);
     }
 
-    /* Main Workspace */
+    /* Main Page Container */
     .page-wrap {
-      max-width: 1560px;
-      margin: 20px auto 88px;
+      max-width: 1520px;
+      margin: 22px auto 88px;
       padding: 0 24px;
     }
-    .workspace {
+
+    /* Stage 1 (Source + Proposition) & Stage 2 (Centered Blind Question) */
+    .stage-workspace {
       position: relative;
       display: grid;
-      grid-template-columns: minmax(330px, 35%) 1fr;
+      grid-template-columns: minmax(340px, 42%) 1fr;
       gap: 28px;
       align-items: start;
     }
+    .stage-workspace.is-blind-stage {
+      display: block;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .stage-workspace.is-blind-stage .source-pane,
+    .stage-workspace.is-blind-stage #connector-svg {
+      display: none;
+    }
 
-    /* Left Column: Original Source Sheet (Serif Typography) */
     .source-pane {
-      position: sticky;
-      top: 72px;
-      max-height: calc(100vh - 144px);
-      overflow-y: auto;
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       box-shadow: var(--shadow-sm);
+      max-height: 520px;
+      overflow-y: auto;
       z-index: 2;
     }
     .pane-head {
-      padding: 12px 18px;
+      padding: 11px 18px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -1081,12 +1115,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       padding: 1px 0;
       transition: background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .src-seg.dimmed { opacity: 0.36; }
-    .src-seg.cov-active {
-      background: var(--warn-soft) !important;
-      box-shadow: inset 0 -2px 0 var(--warn) !important;
-      opacity: 1 !important;
-    }
+    .src-seg.dimmed { opacity: 0.34; }
     .src-seg.ocr-warn {
       background: var(--danger-soft);
       border-bottom: 2px wavy var(--danger);
@@ -1110,11 +1139,6 @@ HTML_TEMPLATE = r"""<!doctype html>
       transition: opacity 0.15s ease, transform 0.15s ease;
     }
     .src-pill:hover { transform: translateY(-1px); }
-    .src-pill.cov-pill {
-      background: var(--warn);
-      display: none;
-    }
-    .src-pill.cov-pill.visible { display: inline-flex; }
 
     .extra-ctx {
       margin-top: 16px;
@@ -1145,53 +1169,22 @@ HTML_TEMPLATE = r"""<!doctype html>
       margin-bottom: 4px;
     }
 
-    /* Right Workspace: Cards & Unified Column Headers */
-    .cards-pane {
+    /* Single-Card Stage */
+    .stage-pane {
       position: relative;
       z-index: 2;
       min-width: 0;
     }
-    .col-headers-right {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      margin-bottom: 12px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      box-shadow: var(--shadow-sm);
-    }
-    .col-header-cell {
-      padding: 9px 18px;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink-secondary);
-    }
-    .col-header-cell + .col-header-cell {
-      border-left: 1px solid var(--border);
-    }
-
-    /* Card Surface (No Nested Boxes) */
-    .card-row {
+    .stage-card {
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-left-width: 3px;
       border-radius: var(--radius);
-      margin-bottom: 16px;
-      box-shadow: var(--shadow-sm);
-      transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .card-row.focused {
       box-shadow: var(--shadow-md);
-      border-color: var(--border-strong);
+      overflow: hidden;
     }
-    .card-row.dimmed { opacity: 0.48; }
-    .card-row.dropped {
-      opacity: 0.45;
-      background: #FAFAFB;
-    }
-
-    .card-head {
-      padding: 12px 18px;
+    .stage-head {
+      padding: 13px 20px;
       border-bottom: 1px solid var(--border);
       display: flex;
       flex-wrap: wrap;
@@ -1210,9 +1203,9 @@ HTML_TEMPLATE = r"""<!doctype html>
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-width: 22px;
-      height: 22px;
-      padding: 0 6px;
+      min-width: 24px;
+      height: 24px;
+      padding: 0 7px;
       border-radius: 5px;
       font-size: var(--text-sm);
       font-weight: 700;
@@ -1239,39 +1232,59 @@ HTML_TEMPLATE = r"""<!doctype html>
       flex-shrink: 0;
     }
 
-    /* Two-column Split inside Card (Hairline Separator Only) */
-    .card-cols {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      align-items: stretch;
-    }
-    .card-col {
+    .stage-body {
       position: relative;
-      padding: 16px 18px;
-      min-width: 0;
-      font-size: var(--text-base);
-      line-height: 1.75;
-    }
-    .card-col-front {
-      border-left: 1px solid var(--border);
-      background: #FCFCFD;
-    }
-    .mobile-col-label {
-      display: none;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink-muted);
-      margin-bottom: 8px;
+      padding: 22px 24px;
+      min-height: 150px;
+      font-size: var(--text-lg);
+      line-height: 1.85;
     }
     .anchor-dot {
       position: absolute;
       left: -6px;
-      top: 22px;
+      top: 28px;
       width: 10px;
       height: 10px;
       border-radius: 50%;
       border: 2px solid #fff;
       box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.16);
+    }
+
+    /* Stage 2 On-Demand Flip Reveal */
+    .flip-reveal {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px dashed var(--border-strong);
+      font-size: var(--text-base);
+      line-height: 1.75;
+    }
+    .flip-title {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 8px;
+    }
+    .flip-excerpt {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .flip-excerpt summary {
+      cursor: pointer;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      user-select: none;
+    }
+    .flip-quote {
+      margin-top: 8px;
+      padding: 10px 14px;
+      border-radius: 7px;
+      background: var(--bg-canvas);
+      font-family: var(--font-serif);
+      font-size: var(--text-base);
+      line-height: 1.8;
+      color: var(--ink);
     }
 
     /* Markdown, Footnotes & Formula Styling */
@@ -1302,7 +1315,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       line-height: 0;
     }
     .fn-block {
-      margin-top: 12px;
+      margin-top: 14px;
       padding-top: 10px;
       border-top: 1px solid var(--border);
       font-size: var(--text-sm);
@@ -1345,10 +1358,10 @@ HTML_TEMPLATE = r"""<!doctype html>
     .choice-q {
       font-weight: 600;
       color: var(--ink);
-      margin-bottom: 10px;
+      margin-bottom: 12px;
     }
     .choice-ans-bar {
-      margin-bottom: 10px;
+      margin-bottom: 12px;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -1360,7 +1373,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       background: #EEF2FF;
       color: #3730A3;
       font-family: inherit;
-      padding: 2px 10px;
+      padding: 3px 11px;
       border-radius: 6px;
       font-size: var(--text-sm);
       font-weight: 600;
@@ -1382,10 +1395,10 @@ HTML_TEMPLATE = r"""<!doctype html>
       padding: 0;
       margin: 0;
       display: grid;
-      gap: 6px;
+      gap: 7px;
     }
     .choice-opt {
-      padding: 7px 11px;
+      padding: 8px 12px;
       border-radius: 7px;
       border: 1px solid var(--border);
       background: var(--bg-surface);
@@ -1417,10 +1430,10 @@ HTML_TEMPLATE = r"""<!doctype html>
       flex-shrink: 0;
     }
 
-    /* Inline Split Editor & Remark Box */
+    /* Inline Editor */
     .inline-edit {
-      margin-top: 14px;
-      padding-top: 12px;
+      margin-top: 16px;
+      padding-top: 14px;
       border-top: 1px dashed var(--border-strong);
     }
     .inline-edit-label {
@@ -1446,25 +1459,160 @@ HTML_TEMPLATE = r"""<!doctype html>
       outline: 2px solid rgba(15, 118, 110, 0.25);
       border-color: var(--accent);
     }
-    .remark-box {
-      padding: 12px 18px 14px;
-      border-top: 1px solid var(--border);
-      background: var(--warn-soft);
+
+    /* Centered Review Console Below Workspace */
+    .review-console {
+      max-width: 780px;
+      margin: 22px auto 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
     }
-    .card-foot {
-      padding: 9px 18px;
-      border-top: 1px solid var(--border);
+    .stage-stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       font-size: var(--text-sm);
       color: var(--ink-muted);
+    }
+    .step-pill {
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-weight: 500;
+      background: var(--bg-subtle);
+      color: var(--ink-secondary);
+    }
+    .step-pill.active {
+      background: var(--ink);
+      color: #fff;
+      font-weight: 600;
+    }
+    .step-pill.passed {
+      background: var(--ok-soft);
+      color: var(--ok);
+      font-weight: 600;
+    }
+    .stage-done-banner {
+      width: 100%;
+      padding: 10px 16px;
+      border-radius: 9px;
+      border: 1px solid #A7F3D0;
+      background: var(--ok-soft);
+      color: var(--ok);
+      font-size: var(--text-sm);
+      font-weight: 600;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 10px;
+    }
+    .console-eval {
+      text-align: center;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      line-height: 1.55;
     }
     .live-audit {
+      display: block;
+      margin-top: 4px;
       color: var(--danger);
       font-weight: 500;
+    }
+    .console-bar {
+      width: 100%;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 16px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .anki-center {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .kbd-hint {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      opacity: 0.78;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.08);
+    }
+    .btn-ok .kbd-hint {
+      background: rgba(255, 255, 255, 0.22);
+      opacity: 1;
+    }
+
+    /* Centered Reason Composer */
+    .console-reason {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow-sm);
+      text-align: left;
+    }
+    .console-reason.revise {
+      background: var(--warn-soft);
+      border-color: #FDE68A;
+    }
+    .console-reason.drop {
+      background: #FFF8F8;
+      border-color: #FECACA;
+    }
+    .reason-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+    }
+    .console-reason.revise .reason-head { color: var(--warn); }
+    .console-reason.drop .reason-head { color: var(--danger); }
+    .reason-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .reason-chip {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: var(--text-sm);
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .reason-chip:hover {
+      border-color: var(--ink);
+      color: var(--ink);
+    }
+    .reason-actions {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .reason-error {
+      font-size: var(--text-sm);
+      color: var(--danger);
+      font-weight: 600;
     }
 
     /* SVG Connector Layer */
@@ -1480,7 +1628,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 
     /* Blockers Section */
     .bottom-section {
-      margin-top: 24px;
+      margin-top: 20px;
     }
     .section-card {
       background: var(--bg-surface);
@@ -1506,136 +1654,6 @@ HTML_TEMPLATE = r"""<!doctype html>
     .q-opts { display: grid; gap: 6px; margin-top: 8px; }
     .q-opt { display: flex; align-items: flex-start; gap: 8px; font-size: var(--text-base); cursor: pointer; }
 
-    /* Non-Blocking Coverage Right Drawer */
-    .cov-drawer {
-      position: fixed;
-      top: 56px;
-      right: 0;
-      bottom: 56px;
-      width: min(410px, 92vw);
-      z-index: 44;
-      background: var(--bg-surface);
-      border-left: 1px solid var(--border);
-      box-shadow: -8px 0 28px rgba(17, 24, 39, 0.08);
-      display: flex;
-      flex-direction: column;
-      transform: translateX(100%);
-      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-      pointer-events: none;
-    }
-    .cov-drawer.open {
-      transform: translateX(0);
-      pointer-events: auto;
-    }
-    .cov-drawer-header {
-      padding: 14px 18px 10px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-    .cov-drawer-header h2 {
-      margin: 0;
-      font-size: var(--text-lg);
-      font-weight: 700;
-    }
-    .cov-drawer-sub {
-      font-size: var(--text-sm);
-      color: var(--ink-muted);
-      margin-top: 2px;
-    }
-    .cov-filters {
-      padding: 10px 18px;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg-canvas);
-    }
-    .cov-drawer-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 14px 16px 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .cov-item {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px 14px;
-      background: var(--bg-surface);
-      cursor: pointer;
-      transition: border-color 0.15s ease, background-color 0.15s ease;
-    }
-    .cov-item:hover {
-      background: var(--bg-hover);
-      border-color: var(--border-strong);
-    }
-    .cov-item.active {
-      background: var(--warn-soft);
-      border-color: var(--warn);
-    }
-    .cov-item.promoted {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-    .cov-meta-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 6px;
-      font-size: var(--text-sm);
-    }
-    .cov-disp {
-      font-weight: 600;
-    }
-    .cov-disp.keep { color: var(--ok); }
-    .cov-disp.supplement { color: #0369A1; }
-    .cov-disp.exclude { color: var(--warn); }
-    .cov-roles {
-      color: var(--ink-muted);
-    }
-    .cov-judge {
-      font-size: var(--text-base);
-      line-height: 1.55;
-      color: var(--ink);
-      font-weight: 500;
-    }
-    .cov-reason {
-      margin-top: 4px;
-      font-size: var(--text-sm);
-      line-height: 1.5;
-      color: var(--ink-secondary);
-    }
-    .cov-promote-row {
-      margin-top: 8px;
-      display: flex;
-      justify-content: flex-end;
-    }
-    .cov-promote-btn {
-      appearance: none;
-      border: 1px solid var(--border-strong);
-      background: var(--bg-surface);
-      color: var(--ink-secondary);
-      font-family: inherit;
-      font-size: var(--text-sm);
-      font-weight: 500;
-      padding: 3px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-    }
-    .cov-promote-btn:hover {
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-    .cov-promote-btn.active {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-      font-weight: 600;
-    }
-
     /* Slim Bottom Dock */
     .bottom-bar {
       position: fixed;
@@ -1650,7 +1668,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       border-top: 1px solid var(--border);
     }
     .bottom-bar-inner {
-      max-width: 1560px;
+      max-width: 1520px;
       height: 100%;
       margin: 0 auto;
       padding: 0 24px;
@@ -1679,7 +1697,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       flex-shrink: 0;
     }
 
-    /* Modals (Reply Preview & Keyboard Help) */
+    /* Modals */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -1701,7 +1719,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
     .kbd-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 10px 18px;
       margin-top: 12px;
       font-size: var(--text-sm);
@@ -1736,14 +1754,10 @@ HTML_TEMPLATE = r"""<!doctype html>
       .top-inner, .page-wrap, .bottom-bar-inner { padding-left: 14px; padding-right: 14px; }
       .top-row { flex-wrap: wrap; padding: 8px 0; }
       .toolbar { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
-      .workspace { grid-template-columns: 1fr; gap: 16px; }
-      .source-pane { position: static; max-height: 340px; }
-      .col-headers-right { display: none; }
-      .card-cols { grid-template-columns: 1fr; }
-      .card-col-front { border-left: none; border-top: 1px solid var(--border); }
-      .mobile-col-label { display: block; }
+      .stage-workspace { grid-template-columns: 1fr; gap: 16px; }
+      .source-pane { max-height: 300px; }
       #connector-svg { display: none; }
-      .cov-drawer { top: 0; bottom: 56px; width: min(390px, 100vw); z-index: 55; }
+      .console-bar { justify-content: center; }
       #btn-kbd-help { display: none; }
     }
   </style>
@@ -1757,16 +1771,16 @@ HTML_TEMPLATE = r"""<!doctype html>
           <span class="meta-sub" id="hdr-meta"></span>
         </div>
         <div class="toolbar">
+          <span class="hdr-progress" id="hdr-progress"></span>
           <button class="btn" id="btn-toggle-pf-detail" type="button"></button>
-          <div class="seg-group" role="group" aria-label="预览模式">
+          <div class="seg-group" id="seg-mask-wrap" role="group" aria-label="预览模式" style="display:none;">
             <button class="seg-opt active" id="btn-mode-mask" type="button">遮罩</button>
             <button class="seg-opt" id="btn-mode-plain" type="button">明文</button>
           </div>
-          <div class="seg-group" role="group" aria-label="高亮模式">
-            <button class="seg-opt active" id="btn-hl-all" type="button">全标</button>
-            <button class="seg-opt" id="btn-hl-focus" type="button">聚焦</button>
+          <div class="seg-group" id="seg-hl-wrap" role="group" aria-label="高亮模式">
+            <button class="seg-opt active" id="btn-hl-focus" type="button">聚焦</button>
+            <button class="seg-opt" id="btn-hl-all" type="button">全标</button>
           </div>
-          <button class="btn" id="btn-toggle-coverage" type="button">覆盖摘要 (0)</button>
         </div>
       </div>
       <div class="pf-tray" id="preflight-detail" style="display:none;"></div>
@@ -1776,7 +1790,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   </header>
 
   <main class="page-wrap">
-    <section class="workspace" id="workspace">
+    <section class="stage-workspace" id="workspace">
       <svg id="connector-svg"></svg>
       <aside class="source-pane" id="source-pane">
         <div class="pane-head">
@@ -1785,14 +1799,10 @@ HTML_TEMPLATE = r"""<!doctype html>
         </div>
         <div class="source-body" id="source-content"></div>
       </aside>
-      <div class="cards-pane" id="cards-pane">
-        <div class="col-headers-right">
-          <div class="col-header-cell">陈述性命题 · 脑图正文 / 闪卡背面</div>
-          <div class="col-header-cell">复习出题面 · 闪卡正面 / Cloze 预览</div>
-        </div>
-        <div id="cards-list"></div>
-      </div>
+      <div class="stage-pane" id="stage-pane"></div>
     </section>
+
+    <section class="review-console" id="review-console"></section>
 
     <section class="bottom-section">
       <div class="section-card" id="decisions-card" style="display:none;">
@@ -1801,21 +1811,6 @@ HTML_TEMPLATE = r"""<!doctype html>
       </div>
     </section>
   </main>
-
-  <aside class="cov-drawer" id="cov-drawer" aria-hidden="true">
-    <div class="cov-drawer-header">
-      <div>
-        <h2>覆盖摘要与排除项</h2>
-        <div class="cov-drawer-sub">点击条目定位原文或卡片，非保留项可标记补卡</div>
-      </div>
-      <button class="btn btn-ghost" id="btn-close-cov-drawer" type="button">收起 ✕</button>
-    </div>
-    <div class="cov-filters" id="cov-filters"></div>
-    <div class="cov-drawer-body" id="cov-drawer-body">
-      <div id="coverage-list" style="display:flex; flex-direction:column; gap:10px;"></div>
-      <div id="excluded-bg-wrap" style="margin-top:6px; font-size:13px; color:var(--ink-secondary); line-height:1.55;"></div>
-    </div>
-  </aside>
 
   <div class="bottom-bar">
     <div class="bottom-bar-inner">
@@ -1844,20 +1839,23 @@ HTML_TEMPLATE = r"""<!doctype html>
   </div>
 
   <div class="modal-backdrop" id="kbd-modal">
-    <div class="modal-box" style="width:min(540px, 100%);">
+    <div class="modal-box" style="width:min(560px, 100%);">
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <strong>键盘快审快捷键</strong>
+        <strong>双阶段快审快捷键</strong>
         <button class="btn btn-ghost" id="btn-close-kbd" type="button">关闭</button>
       </div>
       <div class="kbd-grid">
-        <div class="kbd-row"><span>上/下一张卡片</span><span><kbd>K</kbd> / <kbd>J</kbd></span></div>
-        <div class="kbd-row"><span>保留 / 改写 / 舍弃</span><span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></span></div>
-        <div class="kbd-row"><span>原位编辑当前卡</span><span><kbd>E</kbd></span></div>
-        <div class="kbd-row"><span>揭晓 Choice/Cloze 答案</span><span><kbd>Space</kbd></span></div>
-        <div class="kbd-row"><span>切换遮罩 / 明文</span><span><kbd>M</kbd></span></div>
-        <div class="kbd-row"><span>切换全标 / 聚焦</span><span><kbd>H</kbd></span></div>
-        <div class="kbd-row"><span>开关覆盖摘要侧栏</span><span><kbd>C</kbd></span></div>
-        <div class="kbd-row"><span>取消锁定 / 关闭浮层</span><span><kbd>Esc</kbd></span></div>
+        <div class="kbd-row"><span>阶段1进问题 / 阶段2进下卡</span><span><kbd>Space</kbd></span></div>
+        <div class="kbd-row"><span>全部审完后再按 Space</span><span>复制并回传会话</span></div>
+        <div class="kbd-row"><span>阶段2 翻转核对命题</span><span><kbd>V</kbd></span></div>
+        <div class="kbd-row"><span>改命题 / 改问题（填原因）</span><span><kbd>2</kbd> / <kbd>N</kbd></span></div>
+        <div class="kbd-row"><span>标记舍弃并下一张</span><span><kbd>3</kbd> / <kbd>X</kbd></span></div>
+        <div class="kbd-row"><span>返回命题 / 上一张卡</span><span><kbd>K</kbd> / <kbd>←</kbd></span></div>
+        <div class="kbd-row"><span>下一张卡</span><span><kbd>J</kbd> / <kbd>→</kbd></span></div>
+        <div class="kbd-row"><span>原位编辑当前阶段文本</span><span><kbd>E</kbd></span></div>
+        <div class="kbd-row"><span>阶段2 切换遮罩 / 明文</span><span><kbd>M</kbd></span></div>
+        <div class="kbd-row"><span>阶段1 切换聚焦 / 全标</span><span><kbd>H</kbd></span></div>
+        <div class="kbd-row"><span>原因框内保存并下一张</span><span><kbd>⌘</kbd>+<kbd>↵</kbd></span></div>
       </div>
     </div>
   </div>
@@ -1868,20 +1866,24 @@ HTML_TEMPLATE = r"""<!doctype html>
     "use strict";
     var PAYLOAD = JSON.parse(document.getElementById("review-payload").textContent);
 
+    var PROP_REVISE_CHIPS = ["拆分过粗", "颗粒度过碎", "事实/边界不准", "逻辑表述不清", "应补充上下文"];
+    var Q_REVISE_CHIPS = ["题干有歧义", "题干泄密答案", "干扰项区分度弱", "挖空位置不合理", "建议更换题型"];
+    var DROP_CHIPS = ["与前卡重复", "无独立检索价值", "超出材料边界", "纯背景信息"];
+
     var state = {
       activeGroupIdx: 0,
-      showAllHighlights: true,
+      activeCardIdx: 0,
+      stage: 1,
+      stage2Flipped: false,
+      showAllHighlights: false,
       maskMode: true,
       showPreflightDetail: false,
-      coverageOpen: false,
-      coverageFilter: "all",
       extraCtxOpenByGroup: {},
-      hoveredCardId: null,
-      pinnedCardId: null,
-      pinnedCovId: null,
+      reviseReasonMissing: false,
+      reviewCompleted: false,
+      submitted: false,
       cardStates: {},
       choiceTries: {},
-      covPromote: {},
       blockerChoices: {}
     };
 
@@ -1890,11 +1892,15 @@ HTML_TEMPLATE = r"""<!doctype html>
         var key = g.index + "::" + c.id;
         state.cardStates[key] = {
           status: c.recommended ? "keep" : "drop",
+          propPassed: false,
+          reviseTarget: "body",
+          reviewed: false,
           editing: false,
           edited: false,
           question: c.question || "",
           body: c.body || "",
-          aiRemark: ""
+          aiRemark: "",
+          dropReason: ""
         };
         state.choiceTries[key] = { picked: {}, revealed: false };
       });
@@ -1928,7 +1934,6 @@ HTML_TEMPLATE = r"""<!doctype html>
       var bodyText = normalized;
 
       if (!opts.inline) {
-        var fnLines = [];
         var keptLines = [];
         normalized.split("\n").forEach(function (ln) {
           var fm = ln.match(/^\[\^([^\]]+)\]:[ \t]*(.+)$/);
@@ -2089,26 +2094,55 @@ HTML_TEMPLATE = r"""<!doctype html>
       return PAYLOAD.groups[state.activeGroupIdx] || PAYLOAD.groups[0];
     }
 
+    function activeCard() {
+      var g = activeGroup();
+      if (!g.cards || g.cards.length === 0) return null;
+      if (state.activeCardIdx < 0 || state.activeCardIdx >= g.cards.length) {
+        state.activeCardIdx = 0;
+      }
+      return g.cards[state.activeCardIdx];
+    }
+
+    function groupReviewStats(g) {
+      var total = g.cards.length;
+      var done = 0;
+      g.cards.forEach(function (c) {
+        var cs = state.cardStates[g.index + "::" + c.id];
+        if (cs && cs.reviewed) done++;
+      });
+      return { done: done, total: total };
+    }
+
+    function isAllGroupsReviewed() {
+      var allDone = true;
+      var total = 0;
+      PAYLOAD.groups.forEach(function (g) {
+        g.cards.forEach(function (c) {
+          total++;
+          var cs = state.cardStates[g.index + "::" + c.id];
+          if (!cs || !cs.reviewed) allDone = false;
+        });
+      });
+      return total > 0 && allDone;
+    }
+
     function renderHeader() {
       document.getElementById("hdr-title").textContent = PAYLOAD.title;
       var tc = PAYLOAD.typeCounts || {};
       document.getElementById("hdr-meta").textContent =
         "v" + PAYLOAD.revision + " · " + PAYLOAD.scope + " · " + PAYLOAD.totalCards + " 张 (QA " + (tc.qa || 0) + " / Choice " + (tc.choice || 0) + " / Cloze " + (tc.cloze || 0) + ")";
 
+      var g = activeGroup();
+      var stats = groupReviewStats(g);
+      document.getElementById("hdr-progress").textContent = "已审 " + stats.done + " / " + stats.total;
+
+      document.getElementById("seg-hl-wrap").style.display = (!state.reviewCompleted && state.stage === 1) ? "inline-flex" : "none";
+      document.getElementById("seg-mask-wrap").style.display = (!state.reviewCompleted && state.stage === 2) ? "inline-flex" : "none";
+
       document.getElementById("btn-mode-mask").classList.toggle("active", state.maskMode);
       document.getElementById("btn-mode-plain").classList.toggle("active", !state.maskMode);
-      document.getElementById("btn-hl-all").classList.toggle("active", state.showAllHighlights);
       document.getElementById("btn-hl-focus").classList.toggle("active", !state.showAllHighlights);
-
-      var g = activeGroup();
-      var covTotal = (g.coverage || []).length;
-      var btnCov = document.getElementById("btn-toggle-coverage");
-      btnCov.textContent = "覆盖摘要 (" + covTotal + ")";
-      btnCov.classList.toggle("active", state.coverageOpen);
-
-      var covDrawer = document.getElementById("cov-drawer");
-      covDrawer.classList.toggle("open", state.coverageOpen);
-      covDrawer.setAttribute("aria-hidden", state.coverageOpen ? "false" : "true");
+      document.getElementById("btn-hl-all").classList.toggle("active", state.showAllHighlights);
 
       var pfItems = g.preflightSummary.items || [];
       var okCnt = pfItems.filter(function (i) { return i.status === "ok"; }).length;
@@ -2142,9 +2176,9 @@ HTML_TEMPLATE = r"""<!doctype html>
           b.textContent = (idx + 1) + ". " + grp.groupLabel + " (" + grp.cards.length + "卡)";
           b.addEventListener("click", function () {
             state.activeGroupIdx = idx;
-            state.hoveredCardId = null;
-            state.pinnedCardId = null;
-            state.pinnedCovId = null;
+            state.activeCardIdx = 0;
+            state.stage = 1;
+            state.stage2Flipped = false;
             renderAll();
           });
           tabs.appendChild(b);
@@ -2180,15 +2214,11 @@ HTML_TEMPLATE = r"""<!doctype html>
           if (!card) return;
           htmlPart += '<span class="src-pill" data-card-pill="' + escHtml(cid) + '" style="background:' + card.color.accent + ';">' + escHtml(cid) + "</span>";
         });
-        (seg.startCovIds || []).forEach(function (covId) {
-          htmlPart += '<span class="src-pill cov-pill" data-cov-pill="' + escHtml(covId) + '">覆盖项</span>';
-        });
 
         var cls = ["src-seg"];
         if (seg.isOcr) cls.push("ocr-warn");
         var attrs = 'class="' + cls.join(" ") + '"';
         if ((seg.cardIds || []).length > 0) attrs += ' data-cards="' + escHtml(seg.cardIds.join(",")) + '"';
-        if ((seg.covIds || []).length > 0) attrs += ' data-cov-ids="' + escHtml(seg.covIds.join(",")) + '"';
         if (seg.isOcr) attrs += ' data-ocr="1" title="疑似 OCR / PDF 编码误识字符，请核对页面图片"';
         return htmlPart + "<span " + attrs + ">" + renderMathAndMarkdown(seg.text, { inline: true, singleDollar: true }) + "</span>";
       }).join("");
@@ -2198,27 +2228,17 @@ HTML_TEMPLATE = r"""<!doctype html>
       var g = activeGroup();
       var cardMap = {};
       g.cards.forEach(function (c) { cardMap[c.id] = c; });
-      var activeId = state.pinnedCardId || state.hoveredCardId;
+      var curCard = activeCard();
+      var activeId = curCard ? curCard.id : null;
       var container = document.getElementById("source-content");
       if (!container) return;
 
-      container.querySelectorAll(".src-pill[data-cov-pill]").forEach(function (pill) {
-        var isMatch = Boolean(state.pinnedCovId && pill.getAttribute("data-cov-pill") === state.pinnedCovId);
-        pill.classList.toggle("visible", isMatch);
-      });
-
       container.querySelectorAll(".src-seg").forEach(function (segEl) {
         if (segEl.getAttribute("data-ocr") === "1") return;
-        var covIds = (segEl.getAttribute("data-cov-ids") || "").split(",").filter(Boolean);
-        var hasCov = Boolean(state.pinnedCovId && covIds.indexOf(state.pinnedCovId) !== -1);
         var segCards = (segEl.getAttribute("data-cards") || "").split(",").filter(Boolean);
-
-        segEl.classList.toggle("cov-active", hasCov);
         segEl.classList.remove("dimmed");
         segEl.style.backgroundColor = "";
         segEl.style.boxShadow = "";
-
-        if (hasCov) return;
 
         if (segCards.length > 0) {
           var hasActive = Boolean(activeId && segCards.indexOf(activeId) !== -1);
@@ -2338,290 +2358,402 @@ HTML_TEMPLATE = r"""<!doctype html>
       return '<div class="md-render">' + renderMathAndMarkdown(bText) + "</div>";
     }
 
-    function renderCardsPane() {
+    function renderStagePane() {
       var g = activeGroup();
-      var activeId = state.pinnedCardId || state.hoveredCardId;
-      var listEl = document.getElementById("cards-list");
-      listEl.innerHTML = "";
+      var card = activeCard();
+      var ws = document.getElementById("workspace");
+      var pane = document.getElementById("stage-pane");
 
-      g.cards.forEach(function (card) {
-        var key = g.index + "::" + card.id;
-        var cs = state.cardStates[key];
-        var evalDotCls = card.evaluation.status === "通过" ? "ok" : (card.evaluation.status === "条件通过" ? "warn" : "block");
-        var typeLabel = card.type === "qa" ? "QA · 正背面分离" : (card.type === "choice" ? "Choice · 正背面分离" : "Cloze · 语境挖空");
-        var liveIssues = auditCardClient(card, cs);
-        var unmatchedCnt = (card.sources || []).filter(function (s) { return s.matched === false; }).length;
+      ws.classList.toggle("is-blind-stage", state.stage === 2 || state.reviewCompleted);
 
-        var row = document.createElement("article");
-        row.className = "card-row" +
-          (activeId === card.id ? " focused" : "") +
-          (activeId && activeId !== card.id ? " dimmed" : "") +
-          (cs.status === "drop" ? " dropped" : "");
-        row.style.borderLeftColor = card.color.accent;
-        row.setAttribute("data-card-id", card.id);
+      if (state.reviewCompleted) {
+        var keepCnt = 0, revCnt = 0, dropCnt = 0;
+        PAYLOAD.groups.forEach(function (grp) {
+          grp.cards.forEach(function (c) {
+            var st = state.cardStates[grp.index + "::" + c.id].status;
+            if (st === "keep") keepCnt++;
+            else if (st === "revise") revCnt++;
+            else dropCnt++;
+          });
+        });
+        var replyText = buildReplyText();
+        var doneNote = PAYLOAD.submitEndpoint
+          ? "再按 Space 或点击下方按钮，将自动复制评审回复、回传当前会话触发写入，并跳回 Antigravity。"
+          : "再按 Space 或点击下方按钮，将复制评审回复并尝试跳回 Antigravity（静态模式请在会话中按 ⌘V 粘贴）。";
+        pane.innerHTML =
+          '<article class="stage-card" data-stage="done" style="border-left-color:var(--ok);">' +
+            '<div class="stage-head">' +
+              '<div class="card-id-title">' +
+                '<span class="card-letter" style="background:var(--ok);">✓</span>' +
+                '<span class="card-title-text">全部 ' + PAYLOAD.totalCards + ' 张卡已审完</span>' +
+                '<span class="card-meta-inline">保留 ' + keepCnt + ' · 改写 ' + revCnt + ' · 舍弃 ' + dropCnt + "</span>" +
+              "</div>" +
+            "</div>" +
+            '<div class="stage-body">' +
+              '<div style="font-size:var(--text-base);color:var(--ink-secondary);margin-bottom:12px;">' + escHtml(doneNote) + "</div>" +
+              '<textarea class="code-input" style="min-height:110px;background:var(--bg-canvas);" readonly>' + escHtml(replyText) + "</textarea>" +
+              '<div id="submit-status" style="margin-top:10px;font-size:var(--text-sm);font-weight:600;color:var(--accent);"></div>' +
+            "</div>" +
+          "</article>";
+        return;
+      }
 
-        var metaParts = [
-          escHtml(typeLabel),
-          '<span style="display:inline-flex;align-items:center;gap:4px;"><span class="status-dot ' + evalDotCls + '"></span>' + escHtml(card.evaluation.status) + "</span>"
+      if (!card) {
+        pane.innerHTML = '<div class="stage-card" style="padding:24px;">当前组暂无候选卡片</div>';
+        return;
+      }
+
+      var key = g.index + "::" + card.id;
+      var cs = state.cardStates[key];
+      var evalDotCls = card.evaluation.status === "通过" ? "ok" : (card.evaluation.status === "条件通过" ? "warn" : "block");
+      var typeLabel = card.type === "qa" ? "QA · 正背面分离" : (card.type === "choice" ? "Choice · 正背面分离" : "Cloze · 语境挖空");
+      var unmatchedCnt = (card.sources || []).filter(function (s) { return s.matched === false; }).length;
+      var missingRevise = (cs.status === "revise" && !cs.aiRemark.trim());
+
+      var reviewStatusText = "";
+      if (!cs.reviewed) {
+        reviewStatusText = '<span style="color:var(--ink-secondary);">卡 ' + (state.activeCardIdx + 1) + "/" + g.cards.length + "</span>";
+      } else if (cs.status === "keep") {
+        reviewStatusText = '<span style="color:var(--ok);font-weight:600;">✓ 已通过</span>';
+      } else if (cs.status === "revise") {
+        reviewStatusText = missingRevise
+          ? '<span style="color:var(--danger);font-weight:600;">✎ 待补原因</span>'
+          : '<span style="color:var(--warn);font-weight:600;">✎ ' + (cs.reviseTarget === "question" ? "改问题" : "改命题") + "</span>";
+      } else {
+        reviewStatusText = '<span style="color:var(--ink-muted);font-weight:600;">✕ 已舍弃</span>';
+      }
+
+      if (state.stage === 1) {
+        /* STAGE 1: Source -> Proposition ONLY (Zero Question Shown) */
+        var meta1 = [
+          "阶段 1/2 · 核验命题",
+          '<span style="display:inline-flex;align-items:center;gap:4px;"><span class="status-dot ' + evalDotCls + '"></span>' + escHtml(card.evaluation.status) + "</span>",
+          reviewStatusText
         ];
-        if (cs.edited) metaParts.push('<span style="color:var(--accent);font-weight:600;">已编辑</span>');
-        if (unmatchedCnt > 0) metaParts.push('<span style="color:var(--danger);font-weight:600;">引用待核对(' + unmatchedCnt + ")</span>");
+        if (cs.edited) meta1.push('<span style="color:var(--accent);font-weight:600;">已编辑</span>');
+        if (unmatchedCnt > 0) meta1.push('<span style="color:var(--danger);font-weight:600;">引用待核对(' + unmatchedCnt + ")</span>");
 
         var editBodyHtml = cs.editing
-          ? '<div class="inline-edit"><div class="inline-edit-label">编辑脑图正文 / 闪卡背面（body）</div>' +
+          ? '<div class="inline-edit"><div class="inline-edit-label">编辑陈述性命题（body）</div>' +
             '<textarea class="code-input" data-edit="body">' + escHtml(cs.body) + "</textarea></div>"
           : "";
 
-        var editFrontHtml = (cs.editing && card.type !== "cloze")
-          ? '<div class="inline-edit"><div class="inline-edit-label">编辑闪卡正面（question）</div>' +
-            '<textarea class="code-input" data-edit="question">' + escHtml(cs.question) + "</textarea></div>"
-          : "";
-
-        var remarkHtml = cs.status === "revise"
-          ? '<div class="remark-box"><div class="inline-edit-label" style="color:var(--warn);">AI 改写意见（将触发修订版二审）</div>' +
-            '<textarea class="code-input" style="min-height:52px;" data-edit="remark" placeholder="例如：请拆分边界条件，或调整干扰项 B/C 的区分度…">' + escHtml(cs.aiRemark) + "</textarea></div>"
-          : "";
-
-        var reasonHtml = card.evaluation.reason
-          ? "<span>评估：" + escHtml(card.evaluation.reason) + "</span>"
-          : "<span></span>";
-
-        var footVisible = Boolean(card.evaluation.reason || liveIssues.length > 0);
-
-        row.innerHTML =
-          '<div class="card-head">' +
-            '<div class="card-id-title">' +
-              '<span class="card-letter" style="background:' + card.color.accent + ';">' + escHtml(card.id) + "</span>" +
-              '<span class="card-title-text">' + escHtml(card.title) + "</span>" +
-              '<span class="card-meta-inline">' + metaParts.join(" · ") + "</span>" +
-            "</div>" +
-            '<div class="card-actions">' +
-              '<div class="seg-group" role="group" aria-label="分流决策">' +
-                '<button type="button" class="seg-opt keep' + (cs.status === "keep" ? " active" : "") + '" data-act="keep">保留</button>' +
-                '<button type="button" class="seg-opt revise' + (cs.status === "revise" ? " active" : "") + '" data-act="revise">改写</button>' +
-                '<button type="button" class="seg-opt drop' + (cs.status === "drop" ? " active" : "") + '" data-act="drop">舍弃</button>' +
+        pane.innerHTML =
+          '<article class="stage-card" data-card-id="' + escHtml(card.id) + '" data-stage="1" style="border-left-color:' + card.color.accent + ';">' +
+            '<div class="stage-head">' +
+              '<div class="card-id-title">' +
+                '<span class="card-letter" style="background:' + card.color.accent + ';">' + escHtml(card.id) + "</span>" +
+                '<span class="card-title-text">' + escHtml(card.title) + "</span>" +
+                '<span class="card-meta-inline">' + meta1.join(" · ") + "</span>" +
               "</div>" +
-              '<button type="button" class="btn' + (cs.editing ? " active" : "") + '" data-act="toggle-edit" style="padding:4px 10px;">' + (cs.editing ? "完成" : "编辑") + "</button>" +
-              (cs.edited ? '<button type="button" class="btn btn-ghost" data-act="reset-edit" style="padding:4px 8px;">恢复原稿</button>' : "") +
+              '<div class="card-actions">' +
+                '<button type="button" class="btn' + (cs.editing ? " active" : "") + '" data-act="toggle-edit" style="padding:4px 10px;">' + (cs.editing ? "完成编辑" : "编辑命题") + "</button>" +
+                (cs.edited ? '<button type="button" class="btn btn-ghost" data-act="reset-edit" style="padding:4px 8px;">恢复原稿</button>' : "") +
+              "</div>" +
             "</div>" +
-          "</div>" +
-          '<div class="card-cols">' +
-            '<div class="card-col" data-prop-box="' + escHtml(card.id) + '">' +
+            '<div class="stage-body">' +
               '<span class="anchor-dot" data-anchor-dot="' + escHtml(card.id) + '" style="background:' + card.color.accent + ';"></span>' +
-              '<div class="mobile-col-label">陈述性命题（脑图正文 / 闪卡背面）</div>' +
               '<div class="md-render" data-body-preview="1">' + renderMathAndMarkdown(cs.body) + "</div>" +
               editBodyHtml +
             "</div>" +
-            '<div class="card-col card-col-front">' +
-              '<div class="mobile-col-label">' + (card.type === "cloze" ? "复习挖空预览" : "复习出题面（闪卡正面）") + "</div>" +
+          "</article>";
+      } else {
+        /* STAGE 2: Blind Question Testing (Excerpt & Proposition Hidden Until Flipped) */
+        var meta2 = [
+          "阶段 2/2 · 盲测问题",
+          escHtml(typeLabel),
+          reviewStatusText
+        ];
+        if (cs.edited) meta2.push('<span style="color:var(--accent);font-weight:600;">已编辑</span>');
+
+        var editField = card.type === "cloze" ? "body" : "question";
+        var editLabel = card.type === "cloze" ? "编辑 Cloze 挖空正文（body）" : "编辑复习出题面（question）";
+        var editVal = card.type === "cloze" ? cs.body : cs.question;
+        var editFrontHtml = cs.editing
+          ? '<div class="inline-edit"><div class="inline-edit-label">' + escHtml(editLabel) + "</div>" +
+            '<textarea class="code-input" data-edit="' + editField + '">' + escHtml(editVal) + "</textarea></div>"
+          : "";
+
+        var flipHtml = "";
+        if (state.stage2Flipped) {
+          var quotes = (card.sources || []).map(function (s) { return s.quote; }).filter(Boolean);
+          var excerptPeek = quotes.length > 0
+            ? '<details class="flip-excerpt"><summary>对照原文摘录</summary>' +
+                quotes.map(function (qt) {
+                  return '<div class="flip-quote">' + renderMathAndMarkdown(qt, { inline: true, singleDollar: true }) + "</div>";
+                }).join("") +
+              "</details>"
+            : "";
+          flipHtml =
+            '<div class="flip-reveal">' +
+              '<div class="flip-title">背面命题核对 · ' + escHtml(card.title) + "</div>" +
+              '<div class="md-render">' + renderMathAndMarkdown(cs.body) + "</div>" +
+              excerptPeek +
+            "</div>";
+        }
+
+        pane.innerHTML =
+          '<article class="stage-card" data-card-id="' + escHtml(card.id) + '" data-stage="2" style="border-left-color:' + card.color.accent + ';">' +
+            '<div class="stage-head">' +
+              '<div class="card-id-title">' +
+                '<span class="card-letter" style="background:' + card.color.accent + ';">' + escHtml(card.id) + "</span>" +
+                '<span class="card-title-text">盲测出题面</span>' +
+                '<span class="card-meta-inline">' + meta2.join(" · ") + "</span>" +
+              "</div>" +
+              '<div class="card-actions">' +
+                '<button type="button" class="btn' + (state.stage2Flipped ? " active" : "") + '" data-act="toggle-flip" style="padding:4px 10px;">' + (state.stage2Flipped ? "收起命题" : "翻转核对命题") + ' <span class="kbd-hint">V</span></button>' +
+                '<button type="button" class="btn' + (cs.editing ? " active" : "") + '" data-act="toggle-edit" style="padding:4px 10px;">' + (cs.editing ? "完成编辑" : "编辑问题") + "</button>" +
+                (cs.edited ? '<button type="button" class="btn btn-ghost" data-act="reset-edit" style="padding:4px 8px;">恢复原稿</button>' : "") +
+              "</div>" +
+            "</div>" +
+            '<div class="stage-body">' +
               '<div data-front-preview="1">' + renderFrontPreview(card, cs, key) + "</div>" +
               editFrontHtml +
+              flipHtml +
             "</div>" +
-          "</div>" +
-          remarkHtml +
-          '<div class="card-foot" style="' + (footVisible ? "" : "display:none;") + '">' +
-            reasonHtml +
-            '<span class="live-audit" data-live-audit="1" style="' + (liveIssues.length > 0 ? "" : "display:none;") + '">' +
-              (liveIssues.length > 0 ? "格式提醒：" + escHtml(liveIssues.join("；")) : "") +
-            "</span>" +
-          "</div>";
+          "</article>";
+      }
 
-        row.addEventListener("mouseenter", function () {
-          state.hoveredCardId = card.id;
-          applyFocusVisuals();
-        });
-        row.addEventListener("mouseleave", function () {
-          if (state.hoveredCardId === card.id) {
-            state.hoveredCardId = null;
-            applyFocusVisuals();
-          }
-        });
-        row.addEventListener("click", function (ev) {
-          if (ev.target.closest("button, textarea, input, label, [data-action]")) return;
-          var sel = window.getSelection ? window.getSelection().toString().trim() : "";
-          if (sel) return;
-          state.pinnedCardId = (state.pinnedCardId === card.id) ? null : card.id;
-          state.pinnedCovId = null;
-          applyFocusVisuals();
-          if (state.pinnedCardId) scrollSourceToCard(card.id);
-        });
-
-        row.querySelectorAll("[data-act]").forEach(function (btn) {
-          btn.addEventListener("click", function (ev) {
-            ev.stopPropagation();
-            var act = btn.getAttribute("data-act");
-            if (act === "keep" || act === "revise" || act === "drop") {
-              cs.status = act;
-              renderCardsPane();
-              renderBottomStatus();
-              scheduleConnectors();
-              if (act === "revise") {
-                var newRow = findByDataAttr(document, "data-card-id", card.id);
-                var rta = newRow ? newRow.querySelector('[data-edit="remark"]') : null;
-                if (rta) rta.focus();
-              }
-            } else if (act === "toggle-edit") {
-              cs.editing = !cs.editing;
-              renderCardsPane();
-              scheduleConnectors();
-            } else if (act === "reset-edit") {
-              cs.question = card.question || "";
-              cs.body = card.body || "";
-              cs.edited = false;
-              renderCardsPane();
-              renderBottomStatus();
-              scheduleConnectors();
-            }
-          });
-        });
-
-        row.querySelectorAll("[data-edit]").forEach(function (ta) {
-          ta.addEventListener("input", function () {
-            var field = ta.getAttribute("data-edit");
-            if (field === "question") { cs.question = ta.value; }
-            if (field === "body") { cs.body = ta.value; }
-            if (field === "remark") { cs.aiRemark = ta.value; }
-            cs.edited = (cs.question !== (card.question || "") || cs.body !== (card.body || ""));
-
-            var bodyPrev = row.querySelector("[data-body-preview]");
-            if (bodyPrev) bodyPrev.innerHTML = renderMathAndMarkdown(cs.body);
-            var frontPrev = row.querySelector("[data-front-preview]");
-            if (frontPrev) frontPrev.innerHTML = renderFrontPreview(card, cs, key);
-            var auditEl = row.querySelector("[data-live-audit]");
-            if (auditEl) {
-              var newIssues = auditCardClient(card, cs);
-              auditEl.style.display = newIssues.length > 0 ? "inline" : "none";
-              auditEl.textContent = newIssues.length > 0 ? ("格式提醒：" + newIssues.join("；")) : "";
-              var footEl = row.querySelector(".card-foot");
-              if (footEl) footEl.style.display = (card.evaluation.reason || newIssues.length > 0) ? "flex" : "none";
-            }
-            hydrateKatex(row);
+      pane.querySelectorAll("[data-act]").forEach(function (btn) {
+        btn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (btn.blur) btn.blur();
+          var act = btn.getAttribute("data-act");
+          if (act === "toggle-flip") {
+            state.stage2Flipped = !state.stage2Flipped;
+            renderStagePane();
+            renderReviewConsole();
+          } else if (act === "toggle-edit") {
+            cs.editing = !cs.editing;
+            renderStagePane();
+            scheduleConnectors();
+          } else if (act === "reset-edit") {
+            cs.question = card.question || "";
+            cs.body = card.body || "";
+            cs.edited = false;
+            renderStagePane();
+            renderReviewConsole();
             renderBottomStatus();
             scheduleConnectors();
-          });
+          }
         });
-
-        listEl.appendChild(row);
       });
 
-      hydrateKatex(listEl);
+      pane.querySelectorAll("[data-edit]").forEach(function (ta) {
+        ta.addEventListener("input", function () {
+          var field = ta.getAttribute("data-edit");
+          if (field === "question") { cs.question = ta.value; }
+          if (field === "body") { cs.body = ta.value; }
+          cs.edited = (cs.question !== (card.question || "") || cs.body !== (card.body || ""));
+
+          var bodyPrev = pane.querySelector("[data-body-preview]");
+          if (bodyPrev) bodyPrev.innerHTML = renderMathAndMarkdown(cs.body);
+          var frontPrev = pane.querySelector("[data-front-preview]");
+          if (frontPrev) frontPrev.innerHTML = renderFrontPreview(card, cs, key);
+
+          var auditEl = document.querySelector("#review-console [data-live-audit]");
+          if (auditEl) {
+            var newIssues = auditCardClient(card, cs);
+            auditEl.style.display = newIssues.length > 0 ? "block" : "none";
+            auditEl.textContent = newIssues.length > 0 ? ("格式提醒：" + newIssues.join("；")) : "";
+          }
+          hydrateKatex(pane);
+          renderBottomStatus();
+          scheduleConnectors();
+        });
+      });
+
+      hydrateKatex(pane);
       scheduleConnectors();
     }
 
-    function renderCoverageAndDecisions() {
+    function renderReviewConsole() {
       var g = activeGroup();
-      var covItems = g.coverage || [];
-      var counts = { all: covItems.length, keep: 0, supplement: 0, exclude: 0 };
-      covItems.forEach(function (cov) {
-        if (cov.disposition === "keep") counts.keep++;
-        else if (cov.disposition === "supplement") counts.supplement++;
-        else counts.exclude++;
-      });
-
-      var filtersEl = document.getElementById("cov-filters");
-      filtersEl.innerHTML = "";
-      var segGroup = document.createElement("div");
-      segGroup.className = "seg-group";
-      [
-        { key: "all", label: "全部 " + counts.all },
-        { key: "keep", label: "保留 " + counts.keep },
-        { key: "supplement", label: "补充 " + counts.supplement },
-        { key: "exclude", label: "排除 " + counts.exclude }
-      ].forEach(function (f) {
-        if (f.key !== "all" && counts[f.key] === 0) return;
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "seg-opt" + (state.coverageFilter === f.key ? " active" : "");
-        btn.textContent = f.label;
-        btn.addEventListener("click", function () {
-          state.coverageFilter = f.key;
-          renderCoverageAndDecisions();
+      var card = activeCard();
+      var consoleEl = document.getElementById("review-console");
+      if (state.reviewCompleted) {
+        var btnTitle = PAYLOAD.submitEndpoint ? "✓ 复制并回传会话" : "✓ 复制回复并跳回会话";
+        consoleEl.innerHTML =
+          '<div class="stage-stepper">' +
+            '<span class="step-pill passed">✓ ① 核验命题</span>' +
+            "<span>→</span>" +
+            '<span class="step-pill passed">✓ ② 盲测问题</span>' +
+            "<span>→</span>" +
+            '<span class="step-pill active">③ 完成回传</span>' +
+          "</div>" +
+          '<div class="console-bar">' +
+            '<button type="button" class="btn" data-act="back-from-done">← 返回检查 <span class="kbd-hint">K</span></button>' +
+            '<div class="anki-center">' +
+              '<button type="button" class="btn btn-ok" data-act="finish-submit">' + btnTitle + ' <span class="kbd-hint">Space</span></button>' +
+            "</div>" +
+            '<span></span>' +
+          "</div>";
+        consoleEl.querySelector('[data-act="back-from-done"]').addEventListener("click", function () {
+          this.blur();
+          state.reviewCompleted = false;
+          state.stage = 1;
+          state.stage2Flipped = false;
+          renderAll();
         });
-        segGroup.appendChild(btn);
-      });
-      filtersEl.appendChild(segGroup);
-
-      var listEl = document.getElementById("coverage-list");
-      listEl.innerHTML = "";
-      var filtered = covItems.filter(function (cov) {
-        if (state.coverageFilter === "all") return true;
-        return cov.disposition === state.coverageFilter;
-      });
-
-      if (filtered.length === 0) {
-        listEl.innerHTML = '<div style="font-size:13px; color:var(--ink-muted); padding:12px 4px;">当前筛选下暂无条目</div>';
+        consoleEl.querySelector('[data-act="finish-submit"]').addEventListener("click", function () {
+          this.blur();
+          finishAndSubmitReview();
+        });
+        return;
       }
 
-      filtered.forEach(function (cov) {
-        var promoteKey = g.index + "::" + cov.id;
-        var isPromoted = Boolean(state.covPromote[promoteKey]);
-        var item = document.createElement("div");
-        item.className = "cov-item" + (state.pinnedCovId === cov.id ? " active" : "") + (isPromoted ? " promoted" : "");
-        item.setAttribute("data-cov-id", cov.id);
+      if (!card) {
+        consoleEl.innerHTML = "";
+        return;
+      }
 
-        var dispCls = cov.disposition === "keep" ? "keep" : (cov.disposition === "supplement" ? "supplement" : "exclude");
-        var dispLabel = cov.disposition === "keep" ? ("保留 → " + (cov.targetCardIds || []).join(", ")) : (cov.disposition === "supplement" ? "补充" : "排除");
-        var promoteHtml = cov.disposition !== "keep"
-          ? '<div class="cov-promote-row"><button type="button" class="cov-promote-btn' + (isPromoted ? " active" : "") + '" data-promote-cov="' + escHtml(cov.id) + '">' +
-            (isPromoted ? "✓ 已标记补卡" : "＋ 要求补卡") + "</button></div>"
-          : "";
+      var key = g.index + "::" + card.id;
+      var cs = state.cardStates[key];
+      var stats = groupReviewStats(g);
+      var liveIssues = auditCardClient(card, cs);
 
-        item.innerHTML =
-          '<div class="cov-meta-row">' +
-            '<span class="cov-disp ' + dispCls + '">' + escHtml(dispLabel) + "</span>" +
-            '<span class="cov-roles">' + escHtml(cov.cognitiveRole) + " · " + escHtml(cov.evidenceRole) + "</span>" +
-          "</div>" +
-          '<div class="cov-judge">' + renderMathAndMarkdown(cov.judgement, { inline: true, singleDollar: true }) + "</div>" +
-          '<div class="cov-reason">' + renderMathAndMarkdown(cov.reason, { inline: true, singleDollar: true }) + "</div>" +
-          promoteHtml;
+      var step1Cls = state.stage === 1 ? "step-pill active" : "step-pill passed";
+      var step2Cls = state.stage === 2 ? "step-pill active" : "step-pill";
+      var stepperHtml =
+        '<div class="stage-stepper">' +
+          '<span class="' + step1Cls + '">' + (state.stage === 2 ? "✓ " : "") + "① 核验命题</span>" +
+          "<span>→</span>" +
+          '<span class="' + step2Cls + '">② 盲测问题</span>' +
+        "</div>";
 
-        var promoteBtn = item.querySelector("[data-promote-cov]");
-        if (promoteBtn) {
-          promoteBtn.addEventListener("click", function (ev) {
-            ev.stopPropagation();
-            if (state.covPromote[promoteKey]) {
-              delete state.covPromote[promoteKey];
-            } else {
-              state.covPromote[promoteKey] = true;
-            }
-            renderCoverageAndDecisions();
-            renderBottomStatus();
-          });
-        }
-
-        item.addEventListener("click", function () {
-          if (cov.disposition === "keep" && (cov.targetCardIds || []).length > 0) {
-            var cid = cov.targetCardIds[0];
-            state.pinnedCardId = cid;
-            state.pinnedCovId = null;
-            listEl.querySelectorAll(".cov-item").forEach(function (r) { r.classList.remove("active"); });
-            applyFocusVisuals();
-            var targetRow = findByDataAttr(document, "data-card-id", cid);
-            if (targetRow) targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
-            scrollSourceToCard(cid);
-          } else {
-            state.pinnedCardId = null;
-            state.pinnedCovId = (state.pinnedCovId === cov.id) ? null : cov.id;
-            listEl.querySelectorAll(".cov-item").forEach(function (r) {
-              r.classList.toggle("active", r.getAttribute("data-cov-id") === state.pinnedCovId);
-            });
-            applyFocusVisuals();
-            if (state.pinnedCovId) {
-              var covEl = document.querySelector(".src-seg.cov-active");
-              if (covEl) covEl.scrollIntoView({ behavior: "smooth", block: "center" });
-            }
-          }
-        });
-        listEl.appendChild(item);
-      });
-      hydrateKatex(document.getElementById("cov-drawer"));
-
-      var bgWrap = document.getElementById("excluded-bg-wrap");
-      var bgs = PAYLOAD.excludedBackground || [];
-      bgWrap.innerHTML = bgs.length
-        ? "<strong>明确排除的背景项：</strong>" + bgs.map(escHtml).join("；")
+      var doneBannerHtml = (stats.done === stats.total && stats.total > 0)
+        ? '<div class="stage-done-banner"><span>本组 ' + stats.total + ' 张卡已全部审完，可在下方复制评审回执。</span><button type="button" class="btn btn-primary" data-act="copy-from-banner" style="padding:4px 10px;">复制评审回复</button></div>'
         : "";
 
+      var showEval = (state.stage === 1) || state.stage2Flipped;
+      var evalHtml =
+        '<div class="console-eval">' +
+          (showEval && card.evaluation.reason ? ("<span>评估：" + escHtml(card.evaluation.reason) + "</span>") : "") +
+          '<span class="live-audit" data-live-audit="1" style="' + (liveIssues.length > 0 ? "" : "display:none;") + '">' +
+            (liveIssues.length > 0 ? "格式提醒：" + escHtml(liveIssues.join("；")) : "") +
+          "</span>" +
+        "</div>";
+
+      var prevLabel = state.stage === 2 ? '← 返回命题 <span class="kbd-hint">K</span>' : '← 上一张 <span class="kbd-hint">K</span>';
+      var passLabel = state.stage === 1 ? '✓ 命题通过，测问题 <span class="kbd-hint">Space</span>' : '✓ 问题通过，下一张 <span class="kbd-hint">Space</span>';
+      var reviseLabel = state.stage === 1 ? '改命题 <span class="kbd-hint">2</span>' : '改问题 <span class="kbd-hint">2</span>';
+
+      var barHtml =
+        '<div class="console-bar">' +
+          '<button type="button" class="btn" data-act="step-back">' + prevLabel + "</button>" +
+          '<div class="anki-center">' +
+            '<button type="button" class="btn btn-ok" data-act="anki-pass">' + passLabel + "</button>" +
+            '<button type="button" class="btn' + (cs.status === "revise" ? " btn-warn" : "") + '" data-act="anki-revise">' + reviseLabel + "</button>" +
+            '<button type="button" class="btn' + (cs.status === "drop" ? " active" : "") + '" data-act="anki-drop">舍弃 <span class="kbd-hint">3</span></button>' +
+          "</div>" +
+          '<button type="button" class="btn" data-act="next-card">下一张 <span class="kbd-hint">J</span> →</button>' +
+        "</div>";
+
+      var reasonHtml = "";
+      if (cs.status === "revise") {
+        var isQTarget = cs.reviseTarget === "question";
+        var chips = isQTarget ? Q_REVISE_CHIPS : PROP_REVISE_CHIPS;
+        var targetTitle = isQTarget
+          ? "请写明「问题」未通过的原因（必填，命题将保留，⌘↵ 确认并下一张）"
+          : "请写明「命题」未通过的原因（必填，⌘↵ 确认并下一张）";
+        var placeholder = isQTarget
+          ? "例如：题干泄露了答案，或干扰项 B/C 区分度不够…"
+          : "例如：命题边界条件缺失，或需要按两个独立判断拆卡…";
+
+        reasonHtml =
+          '<div class="console-reason revise">' +
+            '<div class="reason-head"><span>' + escHtml(targetTitle) + "</span></div>" +
+            '<div class="reason-chips">' +
+              chips.map(function (ch) {
+                return '<button type="button" class="reason-chip" data-chip="revise" data-chip-val="' + escHtml(ch) + '">' + escHtml(ch) + "</button>";
+              }).join("") +
+            "</div>" +
+            '<textarea class="code-input" style="min-height:64px;" data-edit="remark" placeholder="' + escHtml(placeholder) + '">' + escHtml(cs.aiRemark) + "</textarea>" +
+            '<div class="reason-actions">' +
+              '<span class="reason-error" id="revise-err">' + (state.reviseReasonMissing ? "请填写或点选改写原因后再继续" : "") + "</span>" +
+              '<button type="button" class="btn btn-warn" data-act="commit-revise">确认原因并下一张 <span class="kbd-hint">⌘↵</span></button>' +
+            "</div>" +
+          "</div>";
+      } else if (cs.status === "drop") {
+        reasonHtml =
+          '<div class="console-reason drop">' +
+            '<div class="reason-head"><span>舍弃原因（选填，填写后将附注于回执）</span></div>' +
+            '<div class="reason-chips">' +
+              DROP_CHIPS.map(function (ch) {
+                return '<button type="button" class="reason-chip" data-chip="drop" data-chip-val="' + escHtml(ch) + '">' + escHtml(ch) + "</button>";
+              }).join("") +
+            "</div>" +
+            '<textarea class="code-input" style="min-height:54px;" data-edit="dropReason" placeholder="可选：记录舍弃原因便于复盘…">' + escHtml(cs.dropReason) + "</textarea>" +
+          "</div>";
+      }
+
+      consoleEl.innerHTML = stepperHtml + doneBannerHtml + evalHtml + barHtml + reasonHtml;
+
+      consoleEl.querySelectorAll("[data-act]").forEach(function (btn) {
+        btn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (btn.blur) btn.blur();
+          var act = btn.getAttribute("data-act");
+          if (act === "anki-pass") {
+            confirmCurrentAndAdvance();
+          } else if (act === "anki-revise") {
+            markReviseCurrent();
+          } else if (act === "anki-drop") {
+            markDropCurrent();
+          } else if (act === "step-back") {
+            stepBackward();
+          } else if (act === "next-card") {
+            stepForward();
+          } else if (act === "commit-revise") {
+            commitReviseReasonAndAdvance();
+          } else if (act === "copy-from-banner") {
+            attemptCopyReply();
+          }
+        });
+      });
+
+      consoleEl.querySelectorAll("[data-chip]").forEach(function (chipBtn) {
+        chipBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (chipBtn.blur) chipBtn.blur();
+          var kind = chipBtn.getAttribute("data-chip");
+          var val = chipBtn.getAttribute("data-chip-val") || "";
+          var fieldName = kind === "revise" ? "remark" : "dropReason";
+          var ta = consoleEl.querySelector('[data-edit="' + fieldName + '"]');
+          if (!ta) return;
+          var cur = ta.value.trim();
+          ta.value = cur ? (cur + "；" + val) : val;
+          if (kind === "revise") {
+            cs.aiRemark = ta.value;
+            state.reviseReasonMissing = false;
+            var errEl = document.getElementById("revise-err");
+            if (errEl) errEl.textContent = "";
+          } else {
+            cs.dropReason = ta.value;
+          }
+          renderBottomStatus();
+          ta.focus();
+        });
+      });
+
+      consoleEl.querySelectorAll("[data-edit]").forEach(function (ta) {
+        ta.addEventListener("input", function () {
+          var field = ta.getAttribute("data-edit");
+          if (field === "remark") {
+            cs.aiRemark = ta.value;
+            if (ta.value.trim()) {
+              state.reviseReasonMissing = false;
+              var errEl = document.getElementById("revise-err");
+              if (errEl) errEl.textContent = "";
+            }
+          }
+          if (field === "dropReason") { cs.dropReason = ta.value; }
+          renderBottomStatus();
+        });
+      });
+    }
+
+    function renderDecisions() {
       var decCard = document.getElementById("decisions-card");
       var decEl = document.getElementById("decisions-container");
       var blockers = (PAYLOAD.decisions && PAYLOAD.decisions.blockers) || [];
@@ -2653,25 +2785,169 @@ HTML_TEMPLATE = r"""<!doctype html>
       });
     }
 
-    function applyFocusVisuals() {
-      var activeId = state.pinnedCardId || state.hoveredCardId;
-      document.querySelectorAll(".card-row").forEach(function (row) {
-        var cid = row.getAttribute("data-card-id");
-        row.classList.toggle("focused", activeId === cid);
-        row.classList.toggle("dimmed", Boolean(activeId && activeId !== cid));
-      });
+    function nextUnreviewedOrNextIndex(g, fromIdx) {
+      var n = g.cards.length;
+      if (n <= 1) return 0;
+      for (var step = 1; step <= n; step++) {
+        var idx = (fromIdx + step) % n;
+        var c = g.cards[idx];
+        var cs = state.cardStates[g.index + "::" + c.id];
+        if (cs && !cs.reviewed) return idx;
+      }
+      return Math.min(fromIdx + 1, n - 1);
+    }
+
+    function stepBackward() {
+      var g = activeGroup();
+      if (!g.cards || g.cards.length === 0) return;
+      state.reviseReasonMissing = false;
+      if (state.reviewCompleted) {
+        state.reviewCompleted = false;
+        state.stage = 1;
+        state.stage2Flipped = false;
+      } else if (state.stage === 2) {
+        state.stage = 1;
+        state.stage2Flipped = false;
+      } else {
+        state.activeCardIdx = (state.activeCardIdx - 1 + g.cards.length) % g.cards.length;
+        state.stage = 1;
+        state.stage2Flipped = false;
+      }
+      renderHeader();
+      renderStagePane();
+      renderReviewConsole();
       updateSourceHighlights();
-      scheduleConnectors();
+      var cur = activeCard();
+      if (cur && state.stage === 1) scrollSourceToCard(cur.id);
+    }
+
+    function stepForward() {
+      var g = activeGroup();
+      if (!g.cards || g.cards.length === 0) return;
+      state.reviewCompleted = false;
+      state.reviseReasonMissing = false;
+      state.activeCardIdx = (state.activeCardIdx + 1) % g.cards.length;
+      state.stage = 1;
+      state.stage2Flipped = false;
+      renderHeader();
+      renderStagePane();
+      renderReviewConsole();
+      updateSourceHighlights();
+      var cur = activeCard();
+      if (cur) scrollSourceToCard(cur.id);
+    }
+
+    function advanceAfterCardDone(g) {
+      if (isAllGroupsReviewed()) {
+        state.reviewCompleted = true;
+        state.stage = 2;
+        state.stage2Flipped = false;
+        renderHeader();
+        renderStagePane();
+        renderReviewConsole();
+        renderBottomStatus();
+        return;
+      }
+      state.reviewCompleted = false;
+      state.stage = 1;
+      state.stage2Flipped = false;
+      state.activeCardIdx = nextUnreviewedOrNextIndex(g, state.activeCardIdx);
+      renderHeader();
+      renderStagePane();
+      renderReviewConsole();
+      updateSourceHighlights();
+      renderBottomStatus();
+      var nextC = activeCard();
+      if (nextC) scrollSourceToCard(nextC.id);
+    }
+
+    function confirmCurrentAndAdvance() {
+      if (state.reviewCompleted) {
+        finishAndSubmitReview();
+        return;
+      }
+      var g = activeGroup();
+      var cur = activeCard();
+      if (!cur) return;
+      var cs = state.cardStates[g.index + "::" + cur.id];
+      state.reviseReasonMissing = false;
+
+      if (state.stage === 1) {
+        cs.propPassed = true;
+        cs.editing = false;
+        state.stage = 2;
+        state.stage2Flipped = false;
+        renderHeader();
+        renderStagePane();
+        renderReviewConsole();
+        return;
+      }
+
+      cs.status = "keep";
+      cs.reviewed = true;
+      cs.editing = false;
+      advanceAfterCardDone(g);
+    }
+
+    function markReviseCurrent() {
+      var g = activeGroup();
+      var cur = activeCard();
+      if (!cur) return;
+      var cs = state.cardStates[g.index + "::" + cur.id];
+      cs.status = "revise";
+      cs.reviseTarget = state.stage === 2 ? "question" : "body";
+      cs.reviewed = Boolean(cs.aiRemark.trim());
+      state.reviseReasonMissing = false;
+      renderHeader();
+      renderStagePane();
+      renderReviewConsole();
+      updateSourceHighlights();
+      renderBottomStatus();
+      var rta = document.querySelector('#review-console [data-edit="remark"]');
+      if (rta) rta.focus();
+    }
+
+    function commitReviseReasonAndAdvance() {
+      var g = activeGroup();
+      var cur = activeCard();
+      if (!cur) return;
+      var cs = state.cardStates[g.index + "::" + cur.id];
+      if (!cs.aiRemark.trim()) {
+        state.reviseReasonMissing = true;
+        var errEl = document.getElementById("revise-err");
+        if (errEl) errEl.textContent = "请填写或点选改写原因后再继续";
+        var rta = document.querySelector('#review-console [data-edit="remark"]');
+        if (rta) rta.focus();
+        return;
+      }
+      cs.status = "revise";
+      cs.reviewed = true;
+      cs.editing = false;
+      state.reviseReasonMissing = false;
+      advanceAfterCardDone(g);
+    }
+
+    function markDropCurrent() {
+      var g = activeGroup();
+      var cur = activeCard();
+      if (!cur) return;
+      var cs = state.cardStates[g.index + "::" + cur.id];
+      cs.status = "drop";
+      cs.reviewed = true;
+      cs.editing = false;
+      state.reviseReasonMissing = false;
+      advanceAfterCardDone(g);
     }
 
     function scrollSourceToCard(cardId) {
       var pane = document.getElementById("source-pane");
+      if (!pane || state.stage === 2) return;
       var target = findByDataAttr(pane, "data-card-pill", cardId) ||
         Array.from(pane.querySelectorAll(".src-seg[data-cards]")).find(function (el) {
           return (el.getAttribute("data-cards") || "").split(",").indexOf(cardId) !== -1;
         });
       if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     }
 
@@ -2685,20 +2961,18 @@ HTML_TEMPLATE = r"""<!doctype html>
       rafId = 0;
       var svg = document.getElementById("connector-svg");
       var ws = document.getElementById("workspace");
-      if (!svg || !ws || window.innerWidth <= 980) {
+      if (!svg || !ws || window.innerWidth <= 980 || state.stage === 2) {
         if (svg) svg.innerHTML = "";
         return;
       }
       var wsRect = ws.getBoundingClientRect();
-      var activeId = state.pinnedCardId || state.hoveredCardId;
-      if (!activeId) {
+      var card = activeCard();
+      if (!card) {
         svg.innerHTML = "";
         return;
       }
-      var g = activeGroup();
-      var card = g.cards.find(function (c) { return c.id === activeId; });
-      var dot = findByDataAttr(document, "data-anchor-dot", activeId);
-      if (!card || !dot) {
+      var dot = findByDataAttr(document, "data-anchor-dot", card.id);
+      if (!dot) {
         svg.innerHTML = "";
         return;
       }
@@ -2709,7 +2983,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       var sourcePane = document.getElementById("source-pane");
       var paneRect = sourcePane.getBoundingClientRect();
       var segs = Array.from(sourcePane.querySelectorAll(".src-seg[data-cards]")).filter(function (el) {
-        return (el.getAttribute("data-cards") || "").split(",").indexOf(activeId) !== -1;
+        return (el.getAttribute("data-cards") || "").split(",").indexOf(card.id) !== -1;
       });
       if (segs.length === 0) {
         svg.innerHTML = "";
@@ -2736,16 +3010,32 @@ HTML_TEMPLATE = r"""<!doctype html>
       svg.innerHTML = paths;
     }
 
+    function findMissingReviseReason() {
+      for (var gi = 0; gi < PAYLOAD.groups.length; gi++) {
+        var g = PAYLOAD.groups[gi];
+        for (var ci = 0; ci < g.cards.length; ci++) {
+          var c = g.cards[ci];
+          var cs = state.cardStates[g.index + "::" + c.id];
+          if (cs && cs.status === "revise" && !cs.aiRemark.trim()) {
+            return { groupIdx: gi, cardIdx: ci, cardId: c.id, stage: cs.reviseTarget === "question" ? 2 : 1 };
+          }
+        }
+      }
+      return null;
+    }
+
     function buildReplyText() {
-      var needsAi = Object.keys(state.covPromote).length > 0;
+      var needsAi = false;
       var hasInlineEdits = false;
       var hasSelectionChange = false;
+      var hasDropReason = false;
 
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
           if (cs.status === "revise") needsAi = true;
           if (cs.edited && cs.status !== "drop") hasInlineEdits = true;
+          if (cs.status === "drop" && cs.dropReason.trim()) hasDropReason = true;
           var defStatus = c.recommended ? "keep" : "drop";
           if (cs.status !== defStatus) hasSelectionChange = true;
         });
@@ -2755,7 +3045,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         return state.blockerChoices[b.id] !== b.recommended;
       });
 
-      if (!needsAi && !hasInlineEdits && !hasSelectionChange && !blockerChanged) {
+      if (!needsAi && !hasInlineEdits && !hasSelectionChange && !hasDropReason && !blockerChanged) {
         return "采用默认";
       }
 
@@ -2772,12 +3062,16 @@ HTML_TEMPLATE = r"""<!doctype html>
         var drops = [];
         var revises = [];
         var editedBlocks = [];
-        var promotes = [];
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
           if (cs.status === "keep") keeps.push(c.id);
-          if (cs.status === "drop") drops.push(c.id);
-          if (cs.status === "revise") revises.push(c.id + "：" + (cs.aiRemark.trim() || "请按评估建议改写"));
+          if (cs.status === "drop") {
+            drops.push(cs.dropReason.trim() ? (c.id + "（原因：" + cs.dropReason.trim() + "）") : c.id);
+          }
+          if (cs.status === "revise") {
+            var targetTag = cs.reviseTarget === "question" ? "改问题，命题已通过" : "改命题";
+            revises.push(c.id + "（" + targetTag + "）：" + cs.aiRemark.trim());
+          }
           if (cs.edited && cs.status !== "drop") {
             var block = ["### 候选 " + c.id + "（人工定稿）"];
             if (c.type !== "cloze" && cs.question.trim()) {
@@ -2789,16 +3083,10 @@ HTML_TEMPLATE = r"""<!doctype html>
             editedBlocks.push(block.join("\n"));
           }
         });
-        (g.coverage || []).forEach(function (cov) {
-          if (state.covPromote[g.index + "::" + cov.id]) {
-            promotes.push(cov.id + "：" + cov.judgement);
-          }
-        });
         lines.push("- **来源卡**：`" + (g.sourceNoteId || g.groupLabel) + "`");
         lines.push("  - 保留：" + (keeps.length ? keeps.join(", ") : "无"));
-        if (drops.length) lines.push("  - 舍弃：" + drops.join(", "));
+        if (drops.length) lines.push("  - 舍弃：" + drops.join("；"));
         if (revises.length) lines.push("  - 需 AI 改写：\n    - " + revises.join("\n    - "));
-        if (promotes.length) lines.push("  - 要求从覆盖项补卡：\n    - " + promotes.join("\n    - "));
         if (editedBlocks.length) {
           lines.push("");
           lines.push(editedBlocks.join("\n\n"));
@@ -2817,8 +3105,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
 
     function renderBottomStatus() {
-      var keepCnt = 0, revCnt = 0, dropCnt = 0, invalidKeepCnt = 0;
-      var promoteCnt = Object.keys(state.covPromote).length;
+      var keepCnt = 0, revCnt = 0, dropCnt = 0, invalidKeepCnt = 0, missingReasonCnt = 0;
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
@@ -2828,13 +3115,16 @@ HTML_TEMPLATE = r"""<!doctype html>
             if (auditCardClient(c, cs).length > 0) invalidKeepCnt++;
           } else if (st === "revise") {
             revCnt++;
+            if (!cs.aiRemark.trim()) missingReasonCnt++;
           } else {
             dropCnt++;
           }
         });
       });
       var modeText;
-      if (revCnt > 0 || promoteCnt > 0) {
+      if (missingReasonCnt > 0) {
+        modeText = "尚有 " + missingReasonCnt + " 张需改写卡未填原因";
+      } else if (revCnt > 0) {
         modeText = "将生成修订版 HTML 二审";
       } else if (keepCnt === 0) {
         modeText = "全部舍弃，不写入卡片";
@@ -2843,12 +3133,72 @@ HTML_TEMPLATE = r"""<!doctype html>
       } else {
         modeText = "可直接校验并写入";
       }
-      var promoteStr = promoteCnt > 0 ? (" · 补卡 " + promoteCnt) : "";
       document.getElementById("bottom-status").textContent =
-        "本轮未写入 · 保留 " + keepCnt + " · 改写 " + revCnt + " · 舍弃 " + dropCnt + promoteStr + " · " + modeText;
+        "本轮未写入 · 保留 " + keepCnt + " · 改写 " + revCnt + " · 舍弃 " + dropCnt + " · " + modeText;
     }
 
-    function copyTextWithFallback(text) {
+    function validateBeforeReply() {
+      var missing = findMissingReviseReason();
+      if (!missing) return true;
+      state.activeGroupIdx = missing.groupIdx;
+      state.activeCardIdx = missing.cardIdx;
+      state.stage = missing.stage;
+      state.stage2Flipped = false;
+      state.reviseReasonMissing = true;
+      renderAll();
+      var alertEl = document.getElementById("global-alert");
+      if (alertEl) {
+        alertEl.style.display = "block";
+        alertEl.textContent = "候选 " + missing.cardId + " 标记为「需改写」，请先填写改写原因后再复制或预览回执。";
+      }
+      var rta = document.querySelector('#review-console [data-edit="remark"]');
+      if (rta) rta.focus();
+      return false;
+    }
+
+    function setSubmitStatus(msg) {
+      var el = document.getElementById("submit-status");
+      if (el) el.textContent = msg;
+    }
+
+    function attemptCopyReply() {
+      if (!validateBeforeReply()) return;
+      copyTextWithFallback(buildReplyText());
+    }
+
+    function finishAndSubmitReview() {
+      if (!validateBeforeReply()) return;
+      var reply = buildReplyText();
+      copyTextWithFallback(reply, true);
+
+      if (PAYLOAD.submitEndpoint && PAYLOAD.submitToken && !state.submitted) {
+        state.submitted = true;
+        setSubmitStatus("正在回传当前会话并跳回 Antigravity…");
+        fetch(PAYLOAD.submitEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: PAYLOAD.submitToken, reply: reply })
+        }).then(function (resp) {
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          setSubmitStatus("✓ 已复制并回传当前会话，正在跳回 Antigravity 自动写入…");
+        }).catch(function () {
+          state.submitted = false;
+          setSubmitStatus("✓ 已复制评审回复，正在尝试跳回 Antigravity（若未自动提交请按 ⌘V 粘贴）。");
+          try { window.location.href = "antigravity://"; } catch (e) {}
+        });
+        return;
+      }
+
+      if (state.submitted) {
+        setSubmitStatus("✓ 已回传当前会话，请切换回 Antigravity 查看写入进度。");
+        return;
+      }
+
+      setSubmitStatus("✓ 已复制评审回复，正在跳回 Antigravity，切回后按 ⌘V 粘贴发送。");
+      try { window.location.href = "antigravity://"; } catch (e) {}
+    }
+
+    function copyTextWithFallback(text, silentModal) {
       function showSuccess(btn) {
         if (!btn) return;
         var orig = btn.textContent;
@@ -2877,7 +3227,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         document.body.removeChild(ta);
         if (ok) {
           showSuccess(document.getElementById("btn-copy-bottom"));
-        } else {
+        } else if (!silentModal) {
           openReplyModal(t);
         }
       }
@@ -2891,65 +3241,55 @@ HTML_TEMPLATE = r"""<!doctype html>
     function renderAll() {
       renderHeader();
       renderSourcePane();
-      renderCardsPane();
-      renderCoverageAndDecisions();
+      renderStagePane();
+      renderReviewConsole();
+      renderDecisions();
       renderBottomStatus();
       hydrateKatex(document.body);
       scheduleConnectors();
     }
 
-    function moveActiveCard(delta) {
-      var g = activeGroup();
-      if (!g.cards || g.cards.length === 0) return;
-      var curId = state.pinnedCardId;
-      var idx = curId ? g.cards.findIndex(function (c) { return c.id === curId; }) : -1;
-      var nextIdx = idx === -1 ? (delta > 0 ? 0 : g.cards.length - 1) : (idx + delta + g.cards.length) % g.cards.length;
-      var nextCard = g.cards[nextIdx];
-      state.pinnedCardId = nextCard.id;
-      state.pinnedCovId = null;
-      applyFocusVisuals();
-      var targetRow = findByDataAttr(document, "data-card-id", nextCard.id);
-      if (targetRow) targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
-      scrollSourceToCard(nextCard.id);
-    }
-
     /* Event Bindings */
     document.getElementById("btn-mode-mask").addEventListener("click", function () {
+      this.blur();
       state.maskMode = true;
       renderHeader();
-      renderCardsPane();
+      renderStagePane();
     });
     document.getElementById("btn-mode-plain").addEventListener("click", function () {
+      this.blur();
       state.maskMode = false;
       renderHeader();
-      renderCardsPane();
-    });
-    document.getElementById("btn-hl-all").addEventListener("click", function () {
-      state.showAllHighlights = true;
-      renderHeader();
-      updateSourceHighlights();
+      renderStagePane();
     });
     document.getElementById("btn-hl-focus").addEventListener("click", function () {
+      this.blur();
       state.showAllHighlights = false;
       renderHeader();
       updateSourceHighlights();
     });
+    document.getElementById("btn-hl-all").addEventListener("click", function () {
+      this.blur();
+      state.showAllHighlights = true;
+      renderHeader();
+      updateSourceHighlights();
+    });
     document.getElementById("btn-toggle-pf-detail").addEventListener("click", function () {
+      this.blur();
       state.showPreflightDetail = !state.showPreflightDetail;
       renderHeader();
     });
-    document.getElementById("btn-toggle-coverage").addEventListener("click", function () {
-      state.coverageOpen = !state.coverageOpen;
-      renderHeader();
-    });
-    document.getElementById("btn-close-cov-drawer").addEventListener("click", function () {
-      state.coverageOpen = false;
-      renderHeader();
-    });
     document.getElementById("btn-copy-bottom").addEventListener("click", function () {
-      copyTextWithFallback(buildReplyText());
+      this.blur();
+      if (PAYLOAD.submitEndpoint) {
+        finishAndSubmitReview();
+      } else {
+        attemptCopyReply();
+      }
     });
     document.getElementById("btn-preview-reply").addEventListener("click", function () {
+      this.blur();
+      if (!validateBeforeReply()) return;
       openReplyModal(buildReplyText());
     });
     document.getElementById("btn-close-modal").addEventListener("click", function () {
@@ -2958,9 +3298,15 @@ HTML_TEMPLATE = r"""<!doctype html>
     document.getElementById("btn-modal-copy").addEventListener("click", function () {
       var ta = document.getElementById("reply-textarea");
       ta.select();
-      copyTextWithFallback(ta.value);
+      if (PAYLOAD.submitEndpoint) {
+        document.getElementById("reply-modal").classList.remove("open");
+        finishAndSubmitReview();
+      } else {
+        copyTextWithFallback(ta.value);
+      }
     });
     document.getElementById("btn-kbd-help").addEventListener("click", function () {
+      this.blur();
       document.getElementById("kbd-modal").classList.add("open");
     });
     document.getElementById("btn-close-kbd").addEventListener("click", function () {
@@ -2971,17 +3317,22 @@ HTML_TEMPLATE = r"""<!doctype html>
       var pill = ev.target.closest("[data-card-pill]");
       if (pill) {
         var cid = pill.getAttribute("data-card-pill");
-        state.pinnedCardId = (state.pinnedCardId === cid) ? null : cid;
-        state.pinnedCovId = null;
-        applyFocusVisuals();
-        if (state.pinnedCardId) {
-          var cardEl = findByDataAttr(document, "data-card-id", cid);
-          if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        var g = activeGroup();
+        var idx = g.cards.findIndex(function (c) { return c.id === cid; });
+        if (idx !== -1) {
+          state.activeCardIdx = idx;
+          state.stage = 1;
+          state.stage2Flipped = false;
+          state.reviseReasonMissing = false;
+          renderHeader();
+          renderStagePane();
+          renderReviewConsole();
+          updateSourceHighlights();
         }
       }
     });
 
-    document.getElementById("cards-pane").addEventListener("click", function (ev) {
+    document.getElementById("stage-pane").addEventListener("click", function (ev) {
       var clozeEl = ev.target.closest('[data-action="toggle-cloze"]');
       if (clozeEl) {
         clozeEl.classList.toggle("revealed");
@@ -3011,6 +3362,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 
       var choiceAns = ev.target.closest('[data-action="toggle-choice-ans"]');
       if (choiceAns) {
+        if (choiceAns.blur) choiceAns.blur();
         var cKey2 = choiceAns.getAttribute("data-card-key");
         if (cKey2 && state.choiceTries[cKey2]) {
           state.choiceTries[cKey2].revealed = !state.choiceTries[cKey2].revealed;
@@ -3033,79 +3385,71 @@ HTML_TEMPLATE = r"""<!doctype html>
           document.activeElement.blur();
           return;
         }
-        state.pinnedCardId = null;
-        state.pinnedCovId = null;
-        if (state.coverageOpen) {
-          state.coverageOpen = false;
-          renderHeader();
-        }
         document.getElementById("reply-modal").classList.remove("open");
         document.getElementById("kbd-modal").classList.remove("open");
-        applyFocusVisuals();
+        scheduleConnectors();
         return;
+      }
+
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+        var activeEl = document.activeElement;
+        if (activeEl && activeEl.getAttribute && activeEl.getAttribute("data-edit") === "remark") {
+          ev.preventDefault();
+          commitReviseReasonAndAdvance();
+          return;
+        }
+        if (activeEl && activeEl.getAttribute && activeEl.getAttribute("data-edit") === "dropReason") {
+          ev.preventDefault();
+          activeEl.blur();
+          stepForward();
+          return;
+        }
       }
 
       if (ev.target && ev.target.closest && ev.target.closest("input, textarea, [contenteditable]")) return;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
       var keyLower = ev.key.toLowerCase();
-      if (keyLower === "j" || ev.key === "ArrowDown") {
+      if (ev.key === " ") {
         ev.preventDefault();
-        moveActiveCard(1);
-      } else if (keyLower === "k" || ev.key === "ArrowUp") {
+        confirmCurrentAndAdvance();
+      } else if (keyLower === "2" || keyLower === "n") {
         ev.preventDefault();
-        moveActiveCard(-1);
-      } else if (keyLower === "m") {
+        markReviseCurrent();
+      } else if (keyLower === "3" || keyLower === "x") {
+        ev.preventDefault();
+        markDropCurrent();
+      } else if (keyLower === "j" || ev.key === "ArrowRight" || ev.key === "ArrowDown") {
+        ev.preventDefault();
+        stepForward();
+      } else if (keyLower === "k" || ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        stepBackward();
+      } else if (keyLower === "m" && state.stage === 2) {
         state.maskMode = !state.maskMode;
         renderHeader();
-        renderCardsPane();
-      } else if (keyLower === "h") {
+        renderStagePane();
+      } else if (keyLower === "h" && state.stage === 1) {
         state.showAllHighlights = !state.showAllHighlights;
         renderHeader();
         updateSourceHighlights();
-      } else if (keyLower === "c") {
-        state.coverageOpen = !state.coverageOpen;
-        renderHeader();
       } else if (ev.key === "?") {
         document.getElementById("kbd-modal").classList.toggle("open");
-      } else if (["1", "2", "3", "e", " "].indexOf(keyLower) !== -1) {
+      } else if (keyLower === "e") {
+        ev.preventDefault();
+        var cur = activeCard();
+        if (!cur) return;
         var g = activeGroup();
-        var targetId = state.pinnedCardId || state.hoveredCardId || (g.cards[0] && g.cards[0].id);
-        if (!targetId) return;
-        var cardObj = g.cards.find(function (c) { return c.id === targetId; });
-        var cKey = g.index + "::" + targetId;
-        var cs = state.cardStates[cKey];
-        if (!cardObj || !cs) return;
-        if (keyLower === "1" || keyLower === "2" || keyLower === "3") {
-          cs.status = keyLower === "1" ? "keep" : (keyLower === "2" ? "revise" : "drop");
-          renderCardsPane();
-          renderBottomStatus();
-          scheduleConnectors();
-          if (cs.status === "revise") {
-            var rEl = findByDataAttr(document, "data-card-id", targetId);
-            var taEl = rEl ? rEl.querySelector('[data-edit="remark"]') : null;
-            if (taEl) taEl.focus();
-          }
-        } else if (keyLower === "e") {
-          ev.preventDefault();
-          cs.editing = !cs.editing;
-          renderCardsPane();
-          scheduleConnectors();
-        } else if (ev.key === " ") {
-          ev.preventDefault();
-          var cardRow = findByDataAttr(document, "data-card-id", targetId);
-          if (!cardRow) return;
-          if (cardObj.type === "choice") {
-            state.choiceTries[cKey].revealed = !state.choiceTries[cKey].revealed;
-            var fBox = cardRow.querySelector("[data-front-preview]");
-            if (fBox) {
-              fBox.innerHTML = renderFrontPreview(cardObj, cs, cKey);
-              hydrateKatex(fBox);
-            }
-          } else if (cardObj.type === "cloze") {
-            cardRow.querySelectorAll(".cloze-mask").forEach(function (el) { el.classList.toggle("revealed"); });
-          }
-        }
+        var cs = state.cardStates[g.index + "::" + cur.id];
+        if (!cs) return;
+        cs.editing = !cs.editing;
+        renderStagePane();
+        scheduleConnectors();
+      } else if (keyLower === "v" && state.stage === 2) {
+        ev.preventDefault();
+        state.stage2Flipped = !state.stage2Flipped;
+        renderStagePane();
+        renderReviewConsole();
       }
     });
 
@@ -3143,12 +3487,136 @@ def render_html(payload: dict[str, Any]) -> str:
     )
 
 
+def _serve_review_page(
+    payload: dict[str, Any],
+    receipt: dict[str, Any],
+    out_file: Path,
+    port: int,
+    reply_out: str,
+    timeout_sec: int,
+    should_open: bool,
+    return_app: str,
+) -> int:
+    nonce = secrets.token_hex(16)
+    done_event = threading.Event()
+    result_box: dict[str, Any] = {"submitted": False, "reply": ""}
+    rendered_html_box: dict[str, str] = {"html": ""}
+
+    class ReviewHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path.split("?", 1)[0] not in ("/", "/index.html"):
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = rendered_html_box["html"].encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            if self.path.split("?", 1)[0] != "/submit":
+                self.send_response(404)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self.send_response(400)
+                self.end_headers()
+                return
+            if data.get("token") != nonce or not isinstance(data.get("reply"), str):
+                self.send_response(403)
+                self.end_headers()
+                return
+
+            reply_text = data["reply"]
+            if reply_out:
+                rp = Path(reply_out)
+                rp.parent.mkdir(parents=True, exist_ok=True)
+                rp.write_text(reply_text, encoding="utf-8")
+
+            resp_bytes = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp_bytes)))
+            self.end_headers()
+            self.wfile.write(resp_bytes)
+
+            result_box["submitted"] = True
+            result_box["reply"] = reply_text
+            if sys.platform == "darwin" and return_app:
+                try:
+                    subprocess.Popen(["open", "-a", return_app])
+                except Exception:
+                    pass
+            done_event.set()
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), ReviewHandler)
+    bound_port = server.server_address[1]
+    serve_url = f"http://127.0.0.1:{bound_port}/"
+
+    payload["submitEndpoint"] = f"http://127.0.0.1:{bound_port}/submit"
+    payload["submitToken"] = nonce
+    html_str = render_html(payload)
+    rendered_html_box["html"] = html_str
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text(html_str, encoding="utf-8")
+
+    receipt["htmlOut"] = str(out_file.resolve())
+    receipt["serveUrl"] = serve_url
+    receipt["waitingForReview"] = True
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    sys.stdout.flush()
+
+    if should_open and sys.platform == "darwin":
+        try:
+            subprocess.Popen(["open", serve_url])
+        except Exception:
+            pass
+
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    finished = done_event.wait(timeout=max(10, timeout_sec))
+    if not finished:
+        server.shutdown()
+        server.server_close()
+        print(json.dumps({"submitted": False, "reason": "timeout"}, ensure_ascii=False))
+        return 0
+
+    server.server_close()
+    out_payload: dict[str, Any] = {
+        "submitted": True,
+        "reply": result_box["reply"],
+    }
+    if reply_out:
+        out_payload["replyOut"] = str(Path(reply_out).resolve())
+    print(json.dumps(out_payload, ensure_ascii=False, indent=2))
+    sys.stdout.flush()
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Render interactive 3-column HTML review gate for mn-distill.")
     parser.add_argument("--draft", required=True, help="Path to review-draft.json")
     parser.add_argument("--preflight", default="", help="Optional path to preflight-note.sh JSON output")
     parser.add_argument("--out", default="", help="Output HTML file path (defaults to $TMPDIR)")
     parser.add_argument("--revision", type=int, default=1, help="Review revision number (default: 1)")
+    parser.add_argument("--serve", action="store_true", help="Serve HTML over 127.0.0.1 and wait for one-shot reply submission")
+    parser.add_argument("--port", type=int, default=0, help="Port for --serve (default: 0 for ephemeral port)")
+    parser.add_argument("--reply-out", default="", help="Optional file path to save submitted review reply")
+    parser.add_argument("--timeout", type=int, default=1800, help="Timeout in seconds for --serve (default: 1800)")
+    parser.add_argument("--open", action="store_true", help="Open rendered HTML or serve URL on macOS")
+    parser.add_argument("--return-app", default="Antigravity", help="macOS app name to focus on submission (default: Antigravity)")
     args = parser.parse_args()
 
     draft_path = Path(args.draft)
@@ -3166,11 +3634,28 @@ def main() -> int:
         out_path = os.path.join(tempfile.gettempdir(), f"mn-distill-review-{ts}.html")
 
     out_file = Path(out_path)
+    if args.serve:
+        return _serve_review_page(
+            payload=payload,
+            receipt=receipt,
+            out_file=out_file,
+            port=args.port,
+            reply_out=args.reply_out,
+            timeout_sec=args.timeout,
+            should_open=args.open,
+            return_app=args.return_app,
+        )
+
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(render_html(payload), encoding="utf-8")
 
     receipt["htmlOut"] = str(out_file.resolve())
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    if args.open and sys.platform == "darwin":
+        try:
+            subprocess.Popen(["open", str(out_file.resolve())])
+        except Exception:
+            pass
     return 0
 
 
