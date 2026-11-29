@@ -62,7 +62,11 @@ description: "在 MarginNote 知识树中审核 inbox 闪卡的命题性与知�
    ```sh
    python3 ../ob-topic-output/scripts/ob_mn_sync_check.py --moc-json <moc-index.json> --rel-json <relations.json> --roots <本次变动顶层根UUID...>
    ```
-7. 报告版本点 ID、迁出/留置/删除与 `outcome` 回执、新建顶层根与六类关系写入回执、离线快照刷新回执（`snapshotExport` / `exportedAt`）及未验证项；若执行了影响面检查，在末尾附精简「Obsidian 影响面（只读）」摘要（P0/P1 课题、未绑定候选、受影响 `04_Project` 项目及 P2 静默储备）。
+   随后运行交互式 HTML 评审图谱生成脚本（基于 `resources/review-graph-template.html` 的 Obsidian 风格模板：实线树边、虚线六类关系标注、深度+`⌘E` 聚焦、图例与搜索过滤、Markdown/KaTeX/脚注渲染）：
+   ```sh
+   python3 scripts/mn_render_review_graph.py --moc-json work/mn/moc-index.json --rel-json work/mn/relations.json --inbox-json work/mn/inbox-review.json --plan <plan.json> --receipt <receipt.json> --out work/mn/review-graph.html
+   ```
+7. 报告版本点 ID、迁出/留置/删除与 `outcome` 回执、新建顶层根与六类关系写入回执、离线快照刷新回执（`snapshotExport` / `exportedAt`）、HTML 评审图谱链接（`work/mn/review-graph.html`）及未验证项；若执行了影响面检查，在末尾附精简「Obsidian 影响面（只读）」摘要（P0/P1 课题、未绑定候选、受影响 `04_Project` 项目及 P2 静默储备）。
 
 ### 算力分流
 

@@ -1,0 +1,1753 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>知识树 · MarginNote Zettelkasten 评审图谱（Obsidian 风格）</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+<style>
+  :root {
+    --bg: #1e1e1e;
+    --panel: #262626;
+    --panel-2: #2f2f2f;
+    --panel-border: #3a3a3a;
+    --text: #dcddde;
+    --muted: #999999;
+    --accent: #7f6df2;
+    --accent-hover: #8f7ef7;
+    --cyan: #22d3ee;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+  }
+  header {
+    height: 48px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--panel-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    gap: 12px;
+    z-index: 20;
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 13.5px; }
+  .brand .badge {
+    background: rgba(127, 109, 242, 0.18);
+    color: #c4b5fd;
+    border: 1px solid rgba(127, 109, 242, 0.4);
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .stats-bar { display: flex; gap: 8px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
+  .stat-pill {
+    background: #1e1e1e;
+    border: 1px solid #383838;
+    padding: 2px 8px;
+    border-radius: 5px;
+  }
+  .stat-pill b { color: var(--text); }
+
+  .main {
+    flex: 1;
+    position: relative;
+    display: flex;
+    overflow: hidden;
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+  }
+  canvas:active { cursor: grabbing; }
+
+  /* Local Focus Mode Banner */
+  .focus-banner {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 17;
+    background: rgba(127, 109, 242, 0.92);
+    color: #fff;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    backdrop-filter: blur(8px);
+  }
+  .focus-banner.hidden { display: none; }
+  .focus-exit-btn {
+    background: rgba(0,0,0,0.28);
+    border: 1px solid rgba(255,255,255,0.35);
+    color: #fff;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .focus-exit-btn:hover { background: rgba(0,0,0,0.45); }
+
+  /* Settings Toggle & Drawer */
+  .settings-toggle {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 15;
+    background: rgba(38, 38, 38, 0.92);
+    border: 1px solid var(--panel-border);
+    color: var(--text);
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+  }
+  .settings-toggle:hover { background: var(--panel-2); border-color: var(--accent); }
+
+  .controls {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    width: 282px;
+    background: rgba(34, 34, 34, 0.95);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 74px);
+    overflow-y: auto;
+    z-index: 14;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  }
+  .controls.collapsed { display: none; }
+  .controls-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--panel-border);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+  .header-actions { display: flex; align-items: center; gap: 4px; }
+  .icon-btn {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 14px;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .icon-btn:hover { background: var(--panel-2); color: var(--text); }
+
+  .acc-section { border-bottom: 1px solid var(--panel-border); }
+  .acc-section:last-child { border-bottom: none; }
+  .acc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .acc-head-left { display: flex; align-items: center; gap: 6px; }
+  .acc-head:hover { background: rgba(255,255,255,0.03); }
+  .acc-arrow { font-size: 10px; color: var(--muted); transition: transform 0.15s; display: inline-block; width: 12px; }
+  .acc-section.closed .acc-arrow { transform: rotate(-90deg); }
+  .acc-body { padding: 4px 12px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .acc-section.closed .acc-body { display: none; }
+
+  .btn-group { display: flex; gap: 6px; }
+  .btn {
+    flex: 1;
+    background: #2e2e2e;
+    border: 1px solid #444;
+    color: var(--text);
+    padding: 6px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    text-align: center;
+  }
+  .btn:hover { background: #383838; }
+  .btn.active {
+    background: var(--accent);
+    border-color: var(--accent-hover);
+    color: #fff;
+  }
+  .btn-animate {
+    align-self: flex-end;
+    background: #333333;
+    border: 1px solid #4a4a4a;
+    color: var(--text);
+    padding: 6px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .btn-animate:hover { background: #404040; border-color: var(--accent); }
+
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .search-wrap span {
+    position: absolute;
+    left: 9px;
+    color: var(--muted);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  input[type="text"] {
+    width: 100%;
+    background: #1a1a1a;
+    border: 1px solid #3f3f3f;
+    color: var(--text);
+    padding: 6px 9px 6px 27px;
+    border-radius: 16px;
+    font-size: 12px;
+    outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--accent); }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 38px;
+    height: 20px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider-toggle {
+    position: absolute;
+    cursor: pointer;
+    inset: 0;
+    background-color: #4a4a4a;
+    transition: .2s;
+    border-radius: 20px;
+  }
+  .slider-toggle:before {
+    position: absolute;
+    content: "";
+    height: 16px;
+    width: 16px;
+    left: 2px;
+    bottom: 2px;
+    background-color: white;
+    transition: .2s;
+    border-radius: 50%;
+  }
+  .switch input:checked + .slider-toggle { background-color: var(--accent); }
+  .switch input:checked + .slider-toggle:before { transform: translateX(18px); }
+
+  .slider-group { display: flex; flex-direction: column; gap: 5px; }
+  .slider-label { font-size: 12px; color: var(--text); }
+  .slider-ctrl { display: flex; align-items: center; gap: 10px; }
+  .slider-val {
+    min-width: 30px;
+    font-size: 12px;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: #444;
+    outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 18px;
+    height: 12px;
+    border-radius: 6px;
+    background: #f1f5f9;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.6);
+  }
+
+  .check-list { display: flex; flex-direction: column; gap: 6px; }
+  .check-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .check-left { display: flex; align-items: center; gap: 7px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .line-sample { width: 20px; height: 2px; display: inline-block; }
+  .line-solid { background: #94a3b8; }
+  .line-dashed { border-top: 2px dashed #f59e0b; height: 0; }
+  .legend-count { color: #777; font-size: 11px; }
+
+  /* Slide-over Detail Drawer */
+  .inspector {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: 390px;
+    max-width: calc(100vw - 24px);
+    background: rgba(34, 34, 34, 0.96);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    z-index: 16;
+    box-shadow: -8px 10px 30px rgba(0,0,0,0.5);
+    user-select: text;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+  }
+  .inspector.hidden {
+    transform: translateX(420px);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .inspector-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .focus-action-btn {
+    width: 100%;
+    background: rgba(127, 109, 242, 0.22);
+    border: 1px solid rgba(127, 109, 242, 0.55);
+    color: #ddd6fe;
+    padding: 7px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .focus-action-btn:hover { background: rgba(127, 109, 242, 0.36); color: #fff; }
+  .focus-action-btn.active { background: #7f6df2; color: #fff; }
+
+  .tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    background: #2f2f2f;
+    border: 1px solid #444;
+    margin: 2px 4px 2px 0;
+  }
+  .tag.review { background: rgba(34, 211, 238, 0.14); border-color: rgba(34, 211, 238, 0.4); color: #67e8f9; }
+  .tag.warn { background: rgba(249, 115, 22, 0.16); border-color: rgba(249, 115, 22, 0.45); color: #fdba74; }
+  .tag.bad { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+  .card-box {
+    background: #1b1b1b;
+    border: 1px solid #353535;
+    border-radius: 7px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.65;
+    word-break: break-word;
+  }
+  .md-content p { margin: 0 0 8px 0; }
+  .md-content p:last-child { margin-bottom: 0; }
+  .md-content h1, .md-content h2, .md-content h3, .md-content h4 {
+    margin: 10px 0 6px 0; font-weight: 600; color: #f1f5f9; line-height: 1.35;
+  }
+  .md-content h1 { font-size: 15px; }
+  .md-content h2 { font-size: 14px; }
+  .md-content h3 { font-size: 13px; }
+  .md-content ul, .md-content ol { margin: 4px 0 8px 18px; padding: 0; }
+  .md-content li { margin: 2px 0; }
+  .md-content blockquote {
+    border-left: 3px solid #7f6df2;
+    padding: 4px 10px;
+    margin: 6px 0;
+    color: #cbd5e1;
+    background: rgba(127, 109, 242, 0.08);
+    border-radius: 0 4px 4px 0;
+  }
+  .md-content code {
+    background: #2b2b2b;
+    color: #f8b4d9;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+  }
+  .md-content pre {
+    background: #141414;
+    border: 1px solid #333;
+    border-radius: 6px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    margin: 6px 0;
+  }
+  .md-content pre code { background: transparent; color: #e2e8f0; padding: 0; }
+  .md-content a { color: #93c5fd; text-decoration: none; }
+  .md-content a:hover { text-decoration: underline; }
+  .md-content hr { border: none; border-top: 1px solid #383838; margin: 10px 0; }
+  .md-content strong { color: #f8fafc; }
+  .md-content .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; margin: 6px 0; }
+  .md-content sup.fn-ref a {
+    color: #a78bfa;
+    font-weight: 600;
+    padding: 0 2px;
+    text-decoration: none;
+  }
+  .md-content .footnotes {
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px dashed #3f3f46;
+    font-size: 11.5px;
+    color: #a1a1aa;
+  }
+  .md-content .footnotes ol { margin: 4px 0 0 18px; }
+  .md-content .footnotes li { margin: 3px 0; }
+  .rel-item {
+    background: #1f1f1f;
+    border: 1px solid #353535;
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .rel-item:hover { border-color: #60a5fa; background: #262626; }
+  .mn-link {
+    display: inline-block;
+    color: #93c5fd;
+    text-decoration: none;
+    font-size: 11.5px;
+    margin-top: 6px;
+  }
+  .mn-link:hover { text-decoration: underline; }
+  .zoom-hint {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(30, 30, 30, 0.85);
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid #3a3a3a;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>知识树 · Obsidian 风格评审图谱</span>
+    <span class="badge">实线 = 树父子边 ｜ 虚线 = 六大关系 MD 链接</span>
+  </div>
+  <div class="stats-bar" id="statsBar"></div>
+</header>
+
+<div class="main">
+  <div class="focus-banner hidden" id="focusBanner">
+    <span id="focusBannerText"></span>
+    <button class="focus-exit-btn" id="btnExitFocus">退出聚焦 (⌘E / Esc)</button>
+  </div>
+
+  <button class="settings-toggle" id="btnOpenSettings" title="展开图谱设置">⚙</button>
+
+  <div class="controls" id="controlsPanel">
+    <div class="controls-header">
+      <span>图谱设置</span>
+      <div class="header-actions">
+        <button class="icon-btn" id="btnResetSettings" title="重置默认设置">↻</button>
+        <button class="icon-btn" id="btnCloseSettings" title="折叠设置">✕</button>
+      </div>
+    </div>
+
+    <!-- 筛选（含深度设置） -->
+    <div class="acc-section">
+      <div class="acc-head"><span class="acc-head-left"><span class="acc-arrow">▼</span> 筛选</span></div>
+      <div class="acc-body">
+        <div class="btn-group">
+          <button class="btn active" id="btnReviewScope">本次评审子图</button>
+          <button class="btn" id="btnFullScope">全量知识树</button>
+        </div>
+        <div class="search-wrap">
+          <span>🔍</span>
+          <input type="text" id="searchInput" placeholder="搜索卡片..." />
+        </div>
+        <div class="slider-group">
+          <span class="slider-label">深度（聚焦 / 悬浮关联跳数）</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valDepth">1</span>
+            <input type="range" id="setDepth" min="1" max="5" step="1" value="1" />
+          </div>
+        </div>
+        <div class="check-list">
+          <label class="check-item">
+            <span class="check-left"><span class="line-sample line-solid"></span> 树父子边（实线）</span>
+            <input type="checkbox" id="chkTree" checked />
+          </label>
+          <label class="check-item">
+            <span class="check-left"><span class="line-sample line-dashed"></span> 六大关系（虚线）</span>
+            <input type="checkbox" id="chkRel" checked />
+          </label>
+        </div>
+        <div class="check-list" id="relFilters"></div>
+      </div>
+    </div>
+
+    <!-- 节点图例（支持全部 7 项筛选开关） -->
+    <div class="acc-section">
+      <div class="acc-head"><span class="acc-head-left"><span class="acc-arrow">▼</span> 节点图例</span></div>
+      <div class="acc-body" id="legendFilters"></div>
+    </div>
+
+    <!-- 外观 -->
+    <div class="acc-section">
+      <div class="acc-head"><span class="acc-head-left"><span class="acc-arrow">▼</span> 外观</span></div>
+      <div class="acc-body">
+        <div class="setting-row">
+          <span class="slider-label">箭头</span>
+          <label class="switch">
+            <input type="checkbox" id="setArrows" checked />
+            <span class="slider-toggle"></span>
+          </label>
+        </div>
+
+        <div class="slider-group">
+          <span class="slider-label">文本透明度</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valTextFade">3.00</span>
+            <input type="range" id="setTextFade" min="0" max="3" step="0.05" value="3.00" />
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <span class="slider-label">节点大小</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valNodeSize">0.80</span>
+            <input type="range" id="setNodeSize" min="0.40" max="2.50" step="0.05" value="0.80" />
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <span class="slider-label">连线粗细</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valLineWidth">2.00</span>
+            <input type="range" id="setLineWidth" min="0.30" max="4.00" step="0.05" value="2.00" />
+          </div>
+        </div>
+
+        <button class="btn-animate" id="btnAnimate">播放动画</button>
+      </div>
+    </div>
+
+    <!-- 力度 -->
+    <div class="acc-section">
+      <div class="acc-head"><span class="acc-head-left"><span class="acc-arrow">▼</span> 力度</span></div>
+      <div class="acc-body">
+        <div class="slider-group">
+          <span class="slider-label">图谱向心力</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valCenterForce">0.05</span>
+            <input type="range" id="setCenterForce" min="0" max="1" step="0.01" value="0.05" />
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <span class="slider-label">节点间的排斥力</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valRepelForce">20.00</span>
+            <input type="range" id="setRepelForce" min="0" max="20" step="0.02" value="20.00" />
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <span class="slider-label">相连节点间的吸引力</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valLinkForce">0.05</span>
+            <input type="range" id="setLinkForce" min="0" max="1" step="0.01" value="0.05" />
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <span class="slider-label">连线长度</span>
+          <div class="slider-ctrl">
+            <span class="slider-val" id="valLinkDist">294</span>
+            <input type="range" id="setLinkDist" min="30" max="500" step="1" value="294" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="graphCanvas"></canvas>
+  <div class="zoom-hint">选中节点后按 ⌘E 聚焦（配合深度滑块看多跳关联） ｜ 滚轮以鼠标位置缩放 ｜ 未悬浮无文字</div>
+
+  <aside class="inspector hidden" id="inspector"></aside>
+</div>
+
+<script>
+const GRAPH_DATA = __GRAPH_DATA_JSON__;
+
+const REL_COLORS = {
+  "上下位": "#38bdf8",
+  "组成": "#a78bfa",
+  "因果": "#f59e0b",
+  "支持": "#34d399",
+  "冲突": "#f87171",
+  "相关": "#ec4899"
+};
+const REL_TYPES = Object.keys(REL_COLORS);
+
+const DEFAULT_SETTINGS = {
+  depth: 1,
+  arrows: true,
+  textFade: 3.00,
+  nodeSize: 0.80,
+  lineWidth: 2.00,
+  centerForce: 0.05,
+  repelForce: 20.00,
+  linkForce: 0.05,
+  linkDist: 294,
+};
+const settings = { ...DEFAULT_SETTINGS };
+
+// Legend filter state (all 7 items from user's screenshot)
+const LEGEND_ITEMS = [
+  { key: "topic",        label: "课题卡 (Topic)",      dotStyle: "background:#a855f7" },
+  { key: "concept",      label: "概念卡 (Concept)",    dotStyle: "background:#eab308" },
+  { key: "atom",         label: "原子卡 (Atom)",       dotStyle: "background:#22c55e" },
+  { key: "reconstruct",  label: "留置：待重构",         dotStyle: "background:#f97316" },
+  { key: "insufficient", label: "留置：材料不足",       dotStyle: "background:#ef4444" },
+  { key: "defer",        label: "留置：暂缓",           dotStyle: "background:#64748b" },
+];
+const legendEnabled = {};
+LEGEND_ITEMS.forEach(item => { legendEnabled[item.key] = true; });
+
+let activeRels = new Set(REL_TYPES);
+let scopeMode = "review";   // "review" | "full"
+let localFocusId = null;    // When non-null, Local Focus Mode (Cmd+E) is active!
+let showTree = true;
+let showRel = true;
+let searchQuery = "";
+
+const canvas = document.getElementById("graphCanvas");
+const ctx = canvas.getContext("2d");
+const inspector = document.getElementById("inspector");
+const focusBanner = document.getElementById("focusBanner");
+const focusBannerText = document.getElementById("focusBannerText");
+
+document.getElementById("statsBar").innerHTML = `
+  <span class="stat-pill">节点 <b>${GRAPH_DATA.meta.totalNodes}</b></span>
+  <span class="stat-pill">新建根 <b>${GRAPH_DATA.meta.newRootsCount}</b></span>
+  <span class="stat-pill">迁入 <b>${GRAPH_DATA.meta.movedCount}</b></span>
+  <span class="stat-pill">删重 <b>${GRAPH_DATA.meta.deletedCount}</b></span>
+  <span class="stat-pill">留置 <b>${GRAPH_DATA.meta.inboxRemaining}</b></span>
+  <span class="stat-pill">关系 <b>${GRAPH_DATA.meta.totalRelations}</b></span>
+`;
+
+// Accordion toggle
+document.querySelectorAll(".acc-head").forEach(head => {
+  head.addEventListener("click", () => head.parentElement.classList.toggle("closed"));
+});
+
+const controlsPanel = document.getElementById("controlsPanel");
+document.getElementById("btnCloseSettings").addEventListener("click", () => controlsPanel.classList.add("collapsed"));
+document.getElementById("btnOpenSettings").addEventListener("click", () => controlsPanel.classList.remove("collapsed"));
+
+const nodeById = new Map(GRAPH_DATA.nodes.map(n => [n.id, n]));
+const childrenByParent = new Map();
+GRAPH_DATA.nodes.forEach(n => {
+  if (n.parent) {
+    if (!childrenByParent.has(n.parent)) childrenByParent.set(n.parent, []);
+    childrenByParent.get(n.parent).push(n.id);
+  }
+});
+
+// Classify node for legend filtering
+function getNodePrimaryBucket(n) {
+  if (n.reviewTag === "材料不足") return "insufficient";
+  if (n.reviewTag && n.reviewTag.startsWith("待重构")) return "reconstruct";
+  if (n.reviewTag === "暂缓") return "defer";
+  if (n.role === "课题卡") return "topic";
+  if (n.role === "概念卡") return "concept";
+  return "atom";
+}
+
+function isNewReviewNode(n) {
+  return n.reviewTag === "新建顶层根" || n.reviewTag === "本次迁入";
+}
+
+function passesLegendFilter(n) {
+  // In local focus mode, always keep the focal node itself visible
+  if (localFocusId && n.id === localFocusId) return true;
+  const bucket = getNodePrimaryBucket(n);
+  if (!legendEnabled[bucket]) return false;
+  return true;
+}
+
+// Compute counts for legend items
+function countLegendItem(key) {
+  if (key === "newReview") return GRAPH_DATA.nodes.filter(isNewReviewNode).length;
+  return GRAPH_DATA.nodes.filter(n => getNodePrimaryBucket(n) === key).length;
+}
+
+// Render Legend filter checkboxes
+const legendFiltersDiv = document.getElementById("legendFilters");
+LEGEND_ITEMS.forEach(item => {
+  const cnt = countLegendItem(item.key);
+  const lbl = document.createElement("label");
+  lbl.className = "check-item";
+  lbl.innerHTML = `
+    <span class="check-left">
+      <span class="dot" style="${item.dotStyle}"></span>
+      <span>${item.label} <span class="legend-count">(${cnt})</span></span>
+    </span>
+    <input type="checkbox" checked data-legend="${item.key}" />
+  `;
+  lbl.querySelector("input").addEventListener("change", (e) => {
+    legendEnabled[item.key] = e.target.checked;
+    rebuildGraph(true);
+  });
+  legendFiltersDiv.appendChild(lbl);
+});
+
+// Relation checkboxes
+const relFiltersDiv = document.getElementById("relFilters");
+REL_TYPES.forEach(rt => {
+  const cnt = GRAPH_DATA.relEdges.filter(e => e.relation === rt).length;
+  const lbl = document.createElement("label");
+  lbl.className = "check-item";
+  lbl.innerHTML = `
+    <span class="check-left">
+      <span style="width:18px;border-top:2px dashed ${REL_COLORS[rt]};display:inline-block;"></span>
+      <span>${rt} <span class="legend-count">(${cnt})</span></span>
+    </span>
+    <input type="checkbox" checked data-rel="${rt}" />
+  `;
+  lbl.querySelector("input").addEventListener("change", (e) => {
+    if (e.target.checked) activeRels.add(rt); else activeRels.delete(rt);
+    if (localFocusId) rebuildGraph(true);
+  });
+  relFiltersDiv.appendChild(lbl);
+});
+
+function computeReviewNodeSet() {
+  const s = new Set();
+  GRAPH_DATA.nodes.forEach(n => { if (n.reviewTag) s.add(n.id); });
+  let changed = true;
+  while (changed) {
+    changed = false;
+    GRAPH_DATA.treeEdges.forEach(e => {
+      if (s.has(e.target) && !s.has(e.source)) { s.add(e.source); changed = true; }
+    });
+  }
+  GRAPH_DATA.relEdges.forEach(e => {
+    if (s.has(e.source) || s.has(e.target)) { s.add(e.source); s.add(e.target); }
+  });
+  return s;
+}
+const reviewNodeSet = computeReviewNodeSet();
+
+// BFS up to `maxDepth` hops over currently enabled edges (tree + active relations)
+function computeNeighborhood(startId, maxDepth, useGlobalEdges = true) {
+  const distMap = new Map();
+  distMap.set(startId, 0);
+  const queue = [startId];
+  const adj = new Map();
+  const addAdj = (u, v) => {
+    if (!adj.has(u)) adj.set(u, []);
+    adj.get(u).push(v);
+  };
+  const tEdges = useGlobalEdges ? GRAPH_DATA.treeEdges : simTreeEdges;
+  const rEdges = useGlobalEdges ? GRAPH_DATA.relEdges : simRelEdges;
+
+  if (showTree) {
+    for (const e of tEdges) { addAdj(e.source, e.target); addAdj(e.target, e.source); }
+  }
+  if (showRel) {
+    for (const e of rEdges) {
+      if (!activeRels.has(e.relation)) continue;
+      addAdj(e.source, e.target); addAdj(e.target, e.source);
+    }
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const u = queue[head++];
+    const d = distMap.get(u);
+    if (d >= maxDepth) continue;
+    const nbrs = adj.get(u) || [];
+    for (const v of nbrs) {
+      if (!distMap.has(v)) {
+        distMap.set(v, d + 1);
+        queue.push(v);
+      }
+    }
+  }
+  return distMap;
+}
+
+let simNodes = [];
+let simTreeEdges = [];
+let simRelEdges = [];
+let simNodeMap = new Map();
+
+let cam = { x: 0, y: 0, scale: 0.65 };
+let selectedId = null;
+let hoveredId = null;
+let dragNode = null;
+let isPanning = false;
+let pointerDownPos = { x: 0, y: 0 };
+let pointerMoved = false;
+let panStart = { x: 0, y: 0 };
+
+let physicsAlpha = 1.0;
+let revealProgress = 1.0;
+let animPlaying = false;
+
+function reheat(a = 0.8) {
+  physicsAlpha = Math.max(physicsAlpha, a);
+}
+
+function updateFocusBanner() {
+  if (localFocusId) {
+    const fn = nodeById.get(localFocusId);
+    const cnt = simNodes.length;
+    focusBannerText.textContent = `聚焦模式：${fn ? fn.label : localFocusId.slice(0,8)} ｜ 深度 ${settings.depth} ｜ 关联 ${cnt} 节点`;
+    focusBanner.classList.remove("hidden");
+  } else {
+    focusBanner.classList.add("hidden");
+  }
+}
+
+function rebuildGraph(preservePositions = false) {
+  const oldPos = new Map();
+  if (preservePositions) {
+    simNodes.forEach(n => oldPos.set(n.id, { x: n.x, y: n.y }));
+  }
+
+  let allowedSet = null;
+  let localDistMap = null;
+  if (localFocusId) {
+    localDistMap = computeNeighborhood(localFocusId, settings.depth, true);
+    allowedSet = new Set(localDistMap.keys());
+  } else if (scopeMode === "review") {
+    allowedSet = reviewNodeSet;
+  }
+
+  const q = searchQuery.trim().toLowerCase();
+  const filteredNodes = GRAPH_DATA.nodes.filter(n => {
+    if (allowedSet && !allowedSet.has(n.id)) return false;
+    if (!passesLegendFilter(n)) return false;
+    if (q) {
+      const hit = (n.label || "").toLowerCase().includes(q)
+        || (n.title || "").toLowerCase().includes(q)
+        || (n.body || "").toLowerCase().includes(q)
+        || n.id.toLowerCase().includes(q);
+      if (!hit) return false;
+    }
+    return true;
+  });
+  const idSet = new Set(filteredNodes.map(n => n.id));
+
+  simNodes = filteredNodes.map((n, i) => {
+    const prev = oldPos.get(n.id);
+    let x, y;
+    if (localFocusId && n.id === localFocusId) {
+      x = prev ? prev.x : 0;
+      y = prev ? prev.y : 0;
+    } else if (prev) {
+      x = prev.x;
+      y = prev.y;
+    } else {
+      const angle = (i / Math.max(1, filteredNodes.length)) * Math.PI * 2;
+      const ring = localDistMap ? (localDistMap.get(n.id) || 1) * 140 : (n.parent ? 280 + (i % 9) * 45 : 100 + (i % 6) * 35);
+      x = Math.cos(angle) * ring + (Math.random() - 0.5) * 40;
+      y = Math.sin(angle) * ring + (Math.random() - 0.5) * 40;
+    }
+    return {
+      ...n,
+      idx: i,
+      x, y,
+      vx: 0, vy: 0,
+      baseR: n.role === "课题卡" ? 9 : (n.role === "概念卡" ? 7 : 4.5)
+    };
+  });
+  simNodeMap = new Map(simNodes.map(n => [n.id, n]));
+
+  simTreeEdges = GRAPH_DATA.treeEdges
+    .filter(e => idSet.has(e.source) && idSet.has(e.target))
+    .map(e => ({ ...e, s: simNodeMap.get(e.source), t: simNodeMap.get(e.target) }));
+
+  simRelEdges = GRAPH_DATA.relEdges
+    .filter(e => idSet.has(e.source) && idSet.has(e.target))
+    .map(e => ({ ...e, s: simNodeMap.get(e.source), t: simNodeMap.get(e.target) }));
+
+  if (!preservePositions) {
+    cam = {
+      x: 0,
+      y: 0,
+      scale: localFocusId ? 0.95 : (scopeMode === "review" ? 0.62 : 0.36)
+    };
+  }
+  if (hoveredId && !simNodeMap.has(hoveredId)) hoveredId = null;
+  if (dragNode && !simNodeMap.has(dragNode.id)) dragNode = null;
+  if (selectedId && !simNodeMap.has(selectedId)) {
+    selectedId = null;
+    inspector.classList.add("hidden");
+  }
+  physicsAlpha = 1.0;
+  revealProgress = 1.0;
+  animPlaying = false;
+  updateFocusBanner();
+}
+
+function enterLocalFocus(id) {
+  if (!id || !nodeById.has(id)) return;
+  localFocusId = id;
+  selectedId = id;
+  rebuildGraph(false);
+  const fn = simNodeMap.get(id);
+  if (fn) {
+    fn.x = 0; fn.y = 0;
+    cam.x = 0; cam.y = 0;
+  }
+  selectNode(id);
+}
+
+function exitLocalFocus() {
+  if (!localFocusId) return;
+  const keepSel = selectedId;
+  localFocusId = null;
+  rebuildGraph(false);
+  if (keepSel && simNodeMap.has(keepSel)) {
+    selectNode(keepSel);
+  }
+}
+
+function toggleLocalFocus(id) {
+  if (localFocusId && localFocusId === id) {
+    exitLocalFocus();
+  } else if (id) {
+    enterLocalFocus(id);
+  }
+}
+window.toggleLocalFocus = toggleLocalFocus;
+
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+}
+window.addEventListener("resize", resize);
+resize();
+rebuildGraph(false);
+
+function nodeColor(n) {
+  if (n.reviewTag === "材料不足") return "#ef4444";
+  if (n.reviewTag && n.reviewTag.startsWith("待重构")) return "#f97316";
+  if (n.reviewTag === "暂缓") return "#64748b";
+  if (n.role === "课题卡") return "#a855f7";
+  if (n.role === "概念卡") return "#eab308";
+  if (n.role === "原子卡") return "#22c55e";
+  return "#94a3b8";
+}
+
+function stepPhysics() {
+  if (animPlaying) {
+    revealProgress = Math.min(1, revealProgress + 0.015);
+    reheat(0.45);
+    if (revealProgress >= 1) animPlaying = false;
+  }
+  if (physicsAlpha < 0.004 && !dragNode) return;
+
+  const visibleCount = simNodes.length === 0 ? 0 : Math.max(1, Math.floor(simNodes.length * revealProgress));
+  const cForce = settings.centerForce * 0.008;
+  const rForce = settings.repelForce * 420;
+  const lForce = settings.linkForce * 0.032;
+  const treeLen = settings.linkDist * 0.38;
+  const relLen = settings.linkDist * 0.85;
+
+  for (let i = 0; i < visibleCount; i++) {
+    const a = simNodes[i];
+    a.vx -= a.x * cForce;
+    a.vy -= a.y * cForce;
+    for (let j = i + 1; j < visibleCount; j++) {
+      const b = simNodes[j];
+      let dx = a.x - b.x;
+      let dy = a.y - b.y;
+      let d2 = dx * dx + dy * dy + 1;
+      if (d2 > 220000) continue;
+      let f = (rForce / d2) * physicsAlpha;
+      let d = Math.sqrt(d2);
+      let fx = (dx / d) * f;
+      let fy = (dy / d) * f;
+      a.vx += fx; a.vy += fy;
+      b.vx -= fx; b.vy -= fy;
+    }
+  }
+
+  for (const e of simTreeEdges) {
+    if (e.s.idx >= visibleCount || e.t.idx >= visibleCount) continue;
+    const dx = e.t.x - e.s.x;
+    const dy = e.t.y - e.s.y;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    const f = (d - treeLen) * lForce * physicsAlpha;
+    const fx = (dx / d) * f;
+    const fy = (dy / d) * f;
+    e.s.vx += fx; e.s.vy += fy;
+    e.t.vx -= fx; e.t.vy -= fy;
+  }
+
+  for (const e of simRelEdges) {
+    if (!activeRels.has(e.relation)) continue;
+    if (e.s.idx >= visibleCount || e.t.idx >= visibleCount) continue;
+    const dx = e.t.x - e.s.x;
+    const dy = e.t.y - e.s.y;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    const f = (d - relLen) * (lForce * 0.32) * physicsAlpha;
+    const fx = (dx / d) * f;
+    const fy = (dy / d) * f;
+    e.s.vx += fx; e.s.vy += fy;
+    e.t.vx -= fx; e.t.vy -= fy;
+  }
+
+  for (let i = 0; i < visibleCount; i++) {
+    const n = simNodes[i];
+    if (n === dragNode) { n.vx = 0; n.vy = 0; continue; }
+    // Keep focal node gently anchored near center in local focus mode
+    if (localFocusId && n.id === localFocusId) {
+      n.vx -= n.x * 0.08;
+      n.vy -= n.y * 0.08;
+    }
+    n.vx *= 0.80;
+    n.vy *= 0.80;
+    n.x += Math.max(-24, Math.min(24, n.vx));
+    n.y += Math.max(-24, Math.min(24, n.vy));
+  }
+
+  if (!dragNode) physicsAlpha *= 0.985;
+}
+
+function drawArrowHead(x1, y1, x2, y2, rTarget, color, lw) {
+  if (!settings.arrows) return;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const d = Math.sqrt(dx * dx + dy * dy) || 1;
+  const ux = dx / d;
+  const uy = dy / d;
+  const tipX = x2 - ux * (rTarget + 3);
+  const tipY = y2 - uy * (rTarget + 3);
+  const size = Math.max(5, 4 + lw * 1.5);
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(tipX - ux * size - uy * (size * 0.52), tipY - uy * size + ux * (size * 0.52));
+  ctx.lineTo(tipX - ux * size + uy * (size * 0.52), tipY - uy * size - ux * (size * 0.52));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function render() {
+  requestAnimationFrame(render);
+  stepPhysics();
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  if (simNodes.length === 0) {
+    ctx.save();
+    ctx.fillStyle = "#888";
+    ctx.font = `${14 * dpr}px -apple-system, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("当前筛选条件下无匹配节点", w / 2, h / 2);
+    ctx.restore();
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(w / 2 + cam.x * dpr, h / 2 + cam.y * dpr);
+  ctx.scale(cam.scale * dpr, cam.scale * dpr);
+
+  const visibleCount = simNodes.length === 0 ? 0 : Math.max(1, Math.floor(simNodes.length * revealProgress));
+  // Active hover/selection focus for highlighting (respects depth slider!)
+  const focusId = hoveredId || selectedId;
+  let neighborSet = null;
+  if (focusId) {
+    const dm = computeNeighborhood(focusId, settings.depth, false);
+    neighborSet = new Set(dm.keys());
+  }
+
+  const baseLW = settings.lineWidth * 0.65;
+
+  // 1. Tree edges (SOLID LINES)
+  if (showTree) {
+    ctx.setLineDash([]);
+    for (const e of simTreeEdges) {
+      if (e.s.idx >= visibleCount || e.t.idx >= visibleCount) continue;
+      const inFocusSub = neighborSet && neighborSet.has(e.source) && neighborSet.has(e.target);
+      const highlight = !focusId || inFocusSub;
+      ctx.strokeStyle = inFocusSub
+        ? "rgba(203, 213, 225, 0.82)"
+        : (highlight ? "rgba(148, 163, 184, 0.35)" : "rgba(148, 163, 184, 0.06)");
+      ctx.lineWidth = inFocusSub ? baseLW * 1.1 : baseLW * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(e.s.x, e.s.y);
+      ctx.lineTo(e.t.x, e.t.y);
+      ctx.stroke();
+      if (settings.arrows && highlight && (inFocusSub || cam.scale > 0.5)) {
+        drawArrowHead(e.s.x, e.s.y, e.t.x, e.t.y, e.t.baseR * settings.nodeSize, ctx.strokeStyle, ctx.lineWidth);
+      }
+    }
+  }
+
+  // 2. Relation edges (DASHED LINES + relation label)
+  if (showRel) {
+    for (const e of simRelEdges) {
+      if (!activeRels.has(e.relation)) continue;
+      if (e.s.idx >= visibleCount || e.t.idx >= visibleCount) continue;
+      const color = REL_COLORS[e.relation] || "#f59e0b";
+      const inFocusSub = neighborSet && neighborSet.has(e.source) && neighborSet.has(e.target);
+      const highlight = !focusId || inFocusSub;
+      ctx.save();
+      ctx.globalAlpha = inFocusSub ? 1.0 : (highlight ? 0.62 : 0.08);
+      ctx.strokeStyle = color;
+      const lw = inFocusSub ? baseLW * 1.25 : baseLW * 0.95;
+      ctx.lineWidth = lw;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.moveTo(e.s.x, e.s.y);
+      ctx.lineTo(e.t.x, e.t.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      drawArrowHead(e.s.x, e.s.y, e.t.x, e.t.y, e.t.baseR * settings.nodeSize, color, lw);
+      if (e.arrow === "↔") {
+        drawArrowHead(e.t.x, e.t.y, e.s.x, e.s.y, e.s.baseR * settings.nodeSize, color, lw);
+      }
+
+      // Strictly NO edge labels when mouse is not hovering & nothing selected (unless user lowers textFade)
+      const showEdgeLabel = inFocusSub || (!focusId && settings.textFade < 2.2 && cam.scale > settings.textFade * 0.55);
+      if (showEdgeLabel) {
+        const mx = (e.s.x + e.t.x) / 2;
+        const my = (e.s.y + e.t.y) / 2;
+        ctx.font = "600 10.5px -apple-system, sans-serif";
+        const tw = ctx.measureText(e.relation).width + 10;
+        ctx.fillStyle = "rgba(24, 24, 24, 0.94)";
+        ctx.fillRect(mx - tw / 2, my - 8, tw, 16);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(mx - tw / 2, my - 8, tw, 16);
+        ctx.fillStyle = color;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(e.relation, mx, my);
+      }
+      ctx.restore();
+    }
+  }
+
+  // 3. Nodes
+  let passiveTextAlpha = 0;
+  if (settings.textFade < 2.95) {
+    const threshold = settings.textFade * 0.6;
+    if (cam.scale >= threshold) {
+      passiveTextAlpha = Math.min(1, (cam.scale - threshold) / 0.5 + (1 - settings.textFade / 3));
+    }
+  }
+
+  for (let i = 0; i < visibleCount; i++) {
+    const n = simNodes[i];
+    const r = n.baseR * settings.nodeSize;
+    const isFocused = neighborSet && neighborSet.has(n.id);
+    const highlight = !focusId || isFocused;
+
+    ctx.save();
+    ctx.globalAlpha = highlight ? 1 : 0.14;
+
+    if (n.id === localFocusId) {
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, r + 6.5, 0, Math.PI * 2);
+      ctx.strokeStyle = "#a78bfa";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+    if (n.id === selectedId || n.id === hoveredId) {
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, r + 4.5, 0, Math.PI * 2);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = nodeColor(n);
+    ctx.fill();
+
+    // Only 概念卡 and 课题卡 display text labels; all other nodes never show canvas text on hover/select
+    const isRootTitleNode = (n.role === "概念卡" || n.role === "课题卡");
+    let labelAlpha = 0;
+    if (isRootTitleNode) {
+      if (focusId && isFocused) {
+        labelAlpha = n.id === focusId ? 1.0 : 0.90;
+      } else if (!focusId && passiveTextAlpha > 0.02) {
+        labelAlpha = passiveTextAlpha;
+      }
+    }
+
+    if (labelAlpha > 0.02) {
+      ctx.globalAlpha = labelAlpha;
+      ctx.font = "600 12px -apple-system, sans-serif";
+      const tw = ctx.measureText(n.label).width;
+      const ly = n.y + r + 13;
+      if (focusId && isFocused) {
+        ctx.fillStyle = "rgba(20, 20, 20, 0.84)";
+        ctx.fillRect(n.x - tw / 2 - 4, ly - 8, tw + 8, 16);
+      }
+      ctx.fillStyle = n.id === focusId ? "#ffffff" : "#e2e8f0";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(n.label, n.x, ly);
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+requestAnimationFrame(render);
+
+function screenToWorld(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const sx = clientX - rect.left - rect.width / 2 - cam.x;
+  const sy = clientY - rect.top - rect.height / 2 - cam.y;
+  return { x: sx / cam.scale, y: sy / cam.scale };
+}
+
+function findNodeAt(wx, wy) {
+  const visibleCount = simNodes.length === 0 ? 0 : Math.max(1, Math.floor(simNodes.length * revealProgress));
+  const minHitWorld = 14 / Math.max(0.15, cam.scale);
+  for (let i = visibleCount - 1; i >= 0; i--) {
+    const n = simNodes[i];
+    const hitR = Math.max(n.baseR * settings.nodeSize + 5, minHitWorld);
+    const dx = n.x - wx;
+    const dy = n.y - wy;
+    if (dx * dx + dy * dy <= hitR * hitR) return n;
+  }
+  return null;
+}
+
+canvas.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  pointerDownPos = { x: e.clientX, y: e.clientY };
+  pointerMoved = false;
+  const pt = screenToWorld(e.clientX, e.clientY);
+  const hit = findNodeAt(pt.x, pt.y);
+  if (hit) {
+    dragNode = hit;
+    reheat(0.35);
+  } else {
+    isPanning = true;
+    panStart = { x: e.clientX - cam.x, y: e.clientY - cam.y };
+  }
+});
+
+window.addEventListener("mousemove", (e) => {
+  const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+  if (dist > 5) pointerMoved = true;
+
+  if (dragNode) {
+    const pt = screenToWorld(e.clientX, e.clientY);
+    dragNode.x = pt.x;
+    dragNode.y = pt.y;
+    reheat(0.25);
+  } else if (isPanning) {
+    cam.x = e.clientX - panStart.x;
+    cam.y = e.clientY - panStart.y;
+  } else {
+    const rect = canvas.getBoundingClientRect();
+    if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+      const pt = screenToWorld(e.clientX, e.clientY);
+      const hit = findNodeAt(pt.x, pt.y);
+      hoveredId = hit ? hit.id : null;
+      canvas.style.cursor = hit ? "pointer" : "grab";
+    } else {
+      hoveredId = null;
+    }
+  }
+});
+
+window.addEventListener("mouseup", (e) => {
+  if (!pointerMoved && e.target === canvas) {
+    const pt = screenToWorld(e.clientX, e.clientY);
+    const hit = findNodeAt(pt.x, pt.y);
+    if (hit) {
+      selectNode(hit.id);
+    } else {
+      closeInspector();
+    }
+  }
+  dragNode = null;
+  isPanning = false;
+});
+
+// Cursor-anchored Zoom (以鼠标所在位置进行缩放)
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  // World coordinate currently under cursor
+  const wx = (mx - rect.width / 2 - cam.x) / cam.scale;
+  const wy = (my - rect.height / 2 - cam.y) / cam.scale;
+
+  const zoomFactor = e.deltaY < 0 ? 1.12 : (1 / 1.12);
+  const newScale = Math.max(0.12, Math.min(4.5, cam.scale * zoomFactor));
+
+  // Keep (wx, wy) pinned at exact same (mx, my)
+  cam.x = mx - rect.width / 2 - wx * newScale;
+  cam.y = my - rect.height / 2 - wy * newScale;
+  cam.scale = newScale;
+}, { passive: false });
+
+// Keyboard shortcuts: Cmd+E / Ctrl+E to toggle Local Focus on selected node; Esc to exit focus or close inspector
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e") {
+    e.preventDefault();
+    if (selectedId) {
+      toggleLocalFocus(selectedId);
+    } else if (hoveredId) {
+      toggleLocalFocus(hoveredId);
+    } else if (localFocusId) {
+      exitLocalFocus();
+    }
+  } else if (e.key === "Escape") {
+    if (localFocusId) {
+      exitLocalFocus();
+    } else {
+      closeInspector();
+    }
+  }
+});
+
+function esc(str) {
+  return (str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function renderMarkdownWithMath(raw) {
+  if (!raw) return "<p>（无正文）</p>";
+  let text = String(raw).replace(/\r\n/g, "\n");
+
+  // 1. Extract footnote definitions: [^id]: content (including indented continuations)
+  const footnotes = {};
+  const fnOrder = [];
+  const lines = text.split("\n");
+  const bodyLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\[\^([^\]]+)\]:\s*(.*)$/);
+    if (m) {
+      const id = m[1];
+      let content = m[2];
+      while (i + 1 < lines.length && (/^(\s{2,}|\t)/.test(lines[i + 1]))) {
+        i++;
+        content += "\n" + lines[i].trim();
+      }
+      footnotes[id] = content;
+    } else {
+      bodyLines.push(lines[i]);
+    }
+  }
+  text = bodyLines.join("\n");
+
+  // 2. Protect fenced code blocks, inline code, display math ($$...$$), and inline math ($...$)
+  const tokens = [];
+  const stash = (htmlStr) => {
+    const idx = tokens.length;
+    tokens.push(htmlStr);
+    return `@@TOKEN_${idx}@@`;
+  };
+
+  // Fenced code blocks
+  text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) =>
+    stash(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`)
+  );
+  // Display math $$...$$
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (m) => stash(esc(m)));
+  // Inline code `...`
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${esc(code)}</code>`));
+  // Inline math $...$ (avoid matching escaped \$ or empty $$)
+  text = text.replace(/(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (m) => stash(esc(m)));
+
+  function renderInline(str) {
+    let s = esc(str);
+    // Markdown links [label](url)
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      const safeUrl = url.replace(/"/g, "&quot;");
+      if (safeUrl.startsWith("marginnote4app://note/")) {
+        const uid = safeUrl.replace("marginnote4app://note/", "").toUpperCase();
+        return `<a href="${safeUrl}" onclick="if(nodeById.has('${uid}')){event.preventDefault();jumpToNode('${uid}');}" title="点击定位节点或右键在 MN 中打开">${label}</a>`;
+      }
+      return `<a href="${safeUrl}" target="_blank" rel="noopener">${label}</a>`;
+    });
+    // Footnote inline references [^id]
+    s = s.replace(/\[\^([^\]]+)\]/g, (_, id) => {
+      let num = fnOrder.indexOf(id);
+      if (num === -1) { fnOrder.push(id); num = fnOrder.length - 1; }
+      const n = num + 1;
+      const tip = footnotes[id] ? esc(footnotes[id]).replace(/"/g, "&quot;") : "";
+      return `<sup class="fn-ref"><a href="#fn-${esc(id)}" title="${tip}">[${n}]</a></sup>`;
+    });
+    // Bold, italic, strikethrough
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "<em>$1</em>");
+    return s;
+  }
+
+  // 3. Block-level Markdown parsing
+  const out = [];
+  const blkLines = text.split("\n");
+  let listType = null;
+  const closeList = () => { if (listType) { out.push(`</${listType}>`); listType = null; } };
+
+  for (let i = 0; i < blkLines.length; i++) {
+    const line = blkLines[i];
+    const trimmed = line.trim();
+    if (!trimmed) { closeList(); continue; }
+    if (/^@@TOKEN_\d+@@$/.test(trimmed)) { closeList(); out.push(trimmed); continue; }
+    if (/^([-*_])\1{2,}$/.test(trimmed)) { closeList(); out.push("<hr/>"); continue; }
+
+    const hm = trimmed.match(/^(#{1,6})\s+(.*)$/);
+    if (hm) {
+      closeList();
+      const lvl = hm[1].length;
+      out.push(`<h${lvl}>${renderInline(hm[2])}</h${lvl}>`);
+      continue;
+    }
+    const bqm = trimmed.match(/^>\s?(.*)$/);
+    if (bqm) {
+      closeList();
+      out.push(`<blockquote>${renderInline(bqm[1])}</blockquote>`);
+      continue;
+    }
+    const ulm = trimmed.match(/^[-*+]\s+(.*)$/);
+    if (ulm) {
+      if (listType !== "ul") { closeList(); out.push("<ul>"); listType = "ul"; }
+      out.push(`<li>${renderInline(ulm[1])}</li>`);
+      continue;
+    }
+    const olm = trimmed.match(/^\d+\.\s+(.*)$/);
+    if (olm) {
+      if (listType !== "ol") { closeList(); out.push("<ol>"); listType = "ol"; }
+      out.push(`<li>${renderInline(olm[1])}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p>${renderInline(trimmed)}</p>`);
+  }
+  closeList();
+
+  // 4. Append footnotes section if any definitions exist
+  const allFnIds = [...fnOrder, ...Object.keys(footnotes).filter(k => !fnOrder.includes(k))];
+  if (allFnIds.length > 0 && Object.keys(footnotes).length > 0) {
+    const itemsHtml = allFnIds
+      .filter(id => footnotes[id] !== undefined)
+      .map(id => {
+        // Also protect math inside footnotes
+        let fnBody = footnotes[id];
+        fnBody = fnBody.replace(/\$\$([\s\S]+?)\$\$/g, (m) => stash(esc(m)));
+        fnBody = fnBody.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${esc(code)}</code>`));
+        fnBody = fnBody.replace(/(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (m) => stash(esc(m)));
+        return `<li id="fn-${esc(id)}">${renderInline(fnBody)}</li>`;
+      })
+      .join("");
+    if (itemsHtml) {
+      out.push(`<section class="footnotes"><ol>${itemsHtml}</ol></section>`);
+    }
+  }
+
+  let finalHtml = out.join("\n");
+  // 5. Restore protected tokens
+  finalHtml = finalHtml.replace(/@@TOKEN_(\d+)@@/g, (_, idx) => tokens[Number(idx)]);
+  return finalHtml;
+}
+
+function applyKatex(container) {
+  if (typeof renderMathInElement === "function") {
+    try {
+      renderMathInElement(container, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false,
+        strict: false
+      });
+    } catch (err) {
+      console.warn("KaTeX render error:", err);
+    }
+  }
+}
+
+function closeInspector() {
+  selectedId = null;
+  inspector.classList.add("hidden");
+}
+window.closeInspector = closeInspector;
+
+function selectNode(id) {
+  selectedId = id;
+  const n = simNodeMap.get(id) || nodeById.get(id);
+  if (!n) return;
+  inspector.classList.remove("hidden");
+
+  const rels = GRAPH_DATA.relEdges.filter(e => e.source === id || e.target === id);
+  const relHtml = rels.length ? rels.map(e => {
+    const isOut = e.source === id;
+    const otherId = isOut ? e.target : e.source;
+    const other = nodeById.get(otherId);
+    const dirLabel = e.arrow === "↔" ? "↔" : (isOut ? "→" : "←");
+    return `
+      <div class="rel-item" style="border-left-color:${REL_COLORS[e.relation] || '#7f6df2'}" onclick="jumpToNode('${otherId}')">
+        <div><b style="color:${REL_COLORS[e.relation]}">${e.relation}</b> ${dirLabel} ${esc(other ? other.label : otherId.slice(0,8))}</div>
+        ${e.qualifier ? `<div style="color:#94a3b8;margin-top:4px;font-size:11px;">${esc(e.qualifier)}</div>` : ""}
+      </div>
+    `;
+  }).join("") : `<div style="color:#777;font-size:12px;">暂无六类语义关系</div>`;
+
+  const parentNode = n.parent ? nodeById.get(n.parent) : null;
+  const childIds = childrenByParent.get(id) || [];
+  let treeHtml = "";
+  if (parentNode) {
+    treeHtml += `<div class="rel-item" style="border-left-color:#64748b" onclick="jumpToNode('${parentNode.id}')">父节点 ↑ ${esc(parentNode.label)}</div>`;
+  }
+  if (childIds.length) {
+    treeHtml += childIds.slice(0, 12).map(cid => {
+      const ch = nodeById.get(cid);
+      return `<div class="rel-item" style="border-left-color:#475569" onclick="jumpToNode('${cid}')">子节点 ↓ ${esc(ch ? ch.label : cid.slice(0,8))}</div>`;
+    }).join("");
+    if (childIds.length > 12) {
+      treeHtml += `<div style="color:#777;font-size:11px;">…还有 ${childIds.length - 12} 个子节点</div>`;
+    }
+  }
+
+  let reviewBadgeClass = "review";
+  if (n.reviewTag === "材料不足") reviewBadgeClass = "bad";
+  else if (n.reviewTag && n.reviewTag.startsWith("待重构")) reviewBadgeClass = "warn";
+
+  const isFocusedHere = localFocusId === id;
+
+  inspector.innerHTML = `
+    <div class="inspector-head">
+      <div style="font-size:14.5px;font-weight:600;line-height:1.4;">${esc(n.title || n.label)}</div>
+      <button class="icon-btn" onclick="closeInspector()" title="关闭详情">✕</button>
+    </div>
+    <button class="focus-action-btn ${isFocusedHere ? 'active' : ''}" onclick="toggleLocalFocus('${n.id}')">
+      ${isFocusedHere ? '✓ 已聚焦此节点（点击或按 ⌘E 退出聚焦）' : '◎ 聚焦此节点查看关联子图（快捷键 ⌘E）'}
+    </button>
+    <div>
+      <span class="tag">${esc(n.role)}</span>
+      ${n.reviewTag ? `<span class="tag ${reviewBadgeClass}">${esc(n.reviewTag)}</span>` : ""}
+      ${(n.hashtags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("")}
+      <div style="color:#777;font-size:11px;margin-top:6px;">UUID: ${n.id}</div>
+      ${n.path ? `<div style="color:#999;font-size:11.5px;margin-top:3px;">路径: ${esc(n.path)}</div>` : ""}
+      <a class="mn-link" href="marginnote4app://note/${n.id}">在 MarginNote 中打开 ↗</a>
+    </div>
+    <div>
+      <div style="font-size:11px;color:#999;margin-bottom:4px;">卡片正文</div>
+      <div class="card-box md-content">${renderMarkdownWithMath(n.body || "（无正文）")}</div>
+    </div>
+    ${n.reviewComment ? `
+      <div>
+        <div style="font-size:11px;color:#fdba74;margin-bottom:4px;">审查建议</div>
+        <div class="card-box md-content" style="border-color:rgba(249,115,22,0.45);">${renderMarkdownWithMath(n.reviewComment)}</div>
+      </div>
+    ` : ""}
+    <div>
+      <div style="font-size:11px;color:#999;margin-bottom:6px;">六大语义关系（虚线）</div>
+      <div style="display:flex;flex-direction:column;gap:6px;">${relHtml}</div>
+    </div>
+    ${treeHtml ? `
+      <div>
+        <div style="font-size:11px;color:#999;margin-bottom:6px;">树层级邻居（实线）</div>
+        <div style="display:flex;flex-direction:column;gap:5px;">${treeHtml}</div>
+      </div>
+    ` : ""}
+  `;
+  applyKatex(inspector);
+}
+
+window.jumpToNode = function(id) {
+  const n = simNodeMap.get(id);
+  if (n) {
+    cam.x = -n.x * cam.scale;
+    cam.y = -n.y * cam.scale;
+    selectNode(id);
+  } else {
+    localFocusId = null;
+    scopeMode = "full";
+    document.getElementById("btnFullScope").classList.add("active");
+    document.getElementById("btnReviewScope").classList.remove("active");
+    rebuildGraph(false);
+    const fn = simNodeMap.get(id);
+    if (fn) {
+      cam.x = -fn.x * cam.scale;
+      cam.y = -fn.y * cam.scale;
+      selectNode(id);
+    }
+  }
+};
+
+function bindSlider(inputId, valId, key, digits, onChangeExtra) {
+  const inp = document.getElementById(inputId);
+  const val = document.getElementById(valId);
+  inp.addEventListener("input", () => {
+    const v = parseFloat(inp.value);
+    settings[key] = v;
+    val.textContent = digits > 0 ? v.toFixed(digits) : Math.round(v).toString();
+    if (onChangeExtra) onChangeExtra(v);
+  });
+}
+
+bindSlider("setDepth", "valDepth", "depth", 0, () => {
+  if (localFocusId) rebuildGraph(true);
+});
+document.getElementById("setArrows").addEventListener("change", (e) => { settings.arrows = e.target.checked; });
+bindSlider("setTextFade", "valTextFade", "textFade", 2, null);
+bindSlider("setNodeSize", "valNodeSize", "nodeSize", 2, null);
+bindSlider("setLineWidth", "valLineWidth", "lineWidth", 2, null);
+bindSlider("setCenterForce", "valCenterForce", "centerForce", 2, () => reheat(0.85));
+bindSlider("setRepelForce", "valRepelForce", "repelForce", 2, () => reheat(0.85));
+bindSlider("setLinkForce", "valLinkForce", "linkForce", 2, () => reheat(0.85));
+bindSlider("setLinkDist", "valLinkDist", "linkDist", 0, () => reheat(0.85));
+
+document.getElementById("btnAnimate").addEventListener("click", () => {
+  revealProgress = 0.02;
+  animPlaying = true;
+  reheat(1.0);
+});
+
+document.getElementById("btnExitFocus").addEventListener("click", exitLocalFocus);
+
+document.getElementById("btnResetSettings").addEventListener("click", () => {
+  Object.assign(settings, DEFAULT_SETTINGS);
+  document.getElementById("setDepth").value = settings.depth;
+  document.getElementById("valDepth").textContent = String(settings.depth);
+  document.getElementById("setArrows").checked = settings.arrows;
+  document.getElementById("setTextFade").value = settings.textFade;
+  document.getElementById("valTextFade").textContent = settings.textFade.toFixed(2);
+  document.getElementById("setNodeSize").value = settings.nodeSize;
+  document.getElementById("valNodeSize").textContent = settings.nodeSize.toFixed(2);
+  document.getElementById("setLineWidth").value = settings.lineWidth;
+  document.getElementById("valLineWidth").textContent = settings.lineWidth.toFixed(2);
+  document.getElementById("setCenterForce").value = settings.centerForce;
+  document.getElementById("valCenterForce").textContent = settings.centerForce.toFixed(2);
+  document.getElementById("setRepelForce").value = settings.repelForce;
+  document.getElementById("valRepelForce").textContent = settings.repelForce.toFixed(2);
+  document.getElementById("setLinkForce").value = settings.linkForce;
+  document.getElementById("valLinkForce").textContent = settings.linkForce.toFixed(2);
+  document.getElementById("setLinkDist").value = settings.linkDist;
+  document.getElementById("valLinkDist").textContent = String(settings.linkDist);
+
+  LEGEND_ITEMS.forEach(item => { legendEnabled[item.key] = true; });
+  document.querySelectorAll("[data-legend]").forEach(el => { el.checked = true; });
+  activeRels = new Set(REL_TYPES);
+  document.querySelectorAll("[data-rel]").forEach(el => { el.checked = true; });
+  showTree = true; document.getElementById("chkTree").checked = true;
+  showRel = true; document.getElementById("chkRel").checked = true;
+  searchQuery = ""; document.getElementById("searchInput").value = "";
+  localFocusId = null;
+  rebuildGraph(false);
+});
+
+document.getElementById("btnReviewScope").addEventListener("click", (e) => {
+  localFocusId = null;
+  scopeMode = "review";
+  e.target.classList.add("active");
+  document.getElementById("btnFullScope").classList.remove("active");
+  closeInspector();
+  rebuildGraph(false);
+});
+document.getElementById("btnFullScope").addEventListener("click", (e) => {
+  localFocusId = null;
+  scopeMode = "full";
+  e.target.classList.add("active");
+  document.getElementById("btnReviewScope").classList.remove("active");
+  closeInspector();
+  rebuildGraph(false);
+});
+document.getElementById("chkTree").addEventListener("change", (e) => {
+  showTree = e.target.checked;
+  if (localFocusId) rebuildGraph(true);
+});
+document.getElementById("chkRel").addEventListener("change", (e) => {
+  showRel = e.target.checked;
+  if (localFocusId) rebuildGraph(true);
+});
+let searchTimer = null;
+let isComposing = false;
+const searchEl = document.getElementById("searchInput");
+function applySearch() {
+  searchQuery = searchEl.value;
+  rebuildGraph(true);
+}
+searchEl.addEventListener("compositionstart", () => { isComposing = true; });
+searchEl.addEventListener("compositionend", () => {
+  isComposing = false;
+  clearTimeout(searchTimer);
+  applySearch();
+});
+searchEl.addEventListener("input", () => {
+  if (isComposing) return;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(applySearch, 100);
+});
+</script>
+</body>
+</html>
