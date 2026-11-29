@@ -46,24 +46,34 @@ def main(targets, colors, deck_title, force_colors, green_same_name=True,
                 green_ok = False
                 log("%-8s 浅绿跳过：色板与预期不符（%s）" % (name, bad))
                 continue
-            wanted = set(collect(entry["topicid"], GREEN_COLORS)[0])
+            picked, colors_map = collect(entry["topicid"], GREEN_COLORS)
+            wanted = set(picked)
             deck, binding = same_named_deck(name, groups)
             if deck:
                 cards, _ = deck_cards(deck["deckId"])
                 have = {c.get("sourceNoteId") for c in cards}
                 dead = sum(1 for c in cards if not c.get("sourceAlive"))
+                non_green_cards = [
+                    {"cardNoteId": c.get("cardNoteId"),
+                     "sourceNoteId": c.get("sourceNoteId"),
+                     "title": c.get("title"),
+                     "colorIndex": colors_map.get(c.get("sourceNoteId")),
+                     "sourceAlive": c.get("sourceAlive")}
+                    for c in cards if c.get("sourceNoteId") not in wanted]
             else:
-                have, dead = set(), 0
+                have, dead, non_green_cards = set(), 0, []
             missing = len(wanted - have)
             row = {"name": name, "target": len(wanted),
                    "inDeck": len(wanted & have), "missing": missing,
                    "binding": binding["status"], "deadSource": dead,
+                   "nonGreen": len(non_green_cards),
+                   "nonGreenCards": non_green_cards,
                    "nearMatches": binding["nearMatches"]}
             green_rows.append(row)
-            log("%-8s 浅绿 目标 %-5d 同名卡组内 %-5d | 缺 %d | 绑定 %s"
+            log("%-8s 浅绿 目标 %-5d 同名卡组内 %-5d | 缺 %d 非浅绿 %d | 绑定 %s"
                 % (name, row["target"], row["inDeck"], missing,
-                   binding["status"]))
-            green_ok = green_ok and missing == 0 and (
+                   row["nonGreen"], binding["status"]))
+            green_ok = green_ok and missing == 0 and row["nonGreen"] == 0 and (
                 binding["status"] == "ok" or not wanted)
 
     deck = next((d for d in groups.get(deck_title, [])), None)

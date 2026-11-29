@@ -153,7 +153,8 @@ class ReviewCollectTest(unittest.TestCase):
                      '"migrationBaselineAt":"2026-10-24T09:57:53.102Z"}')
         return tempdir.name
 
-    def run_collector(self, fake, dry_run, confirm_remove_done=False):
+    def run_collector(self, fake, dry_run, confirm_remove_done=False,
+                      remove_orange=True):
         temp = tempfile.NamedTemporaryFile(suffix=".json", delete=False)
         temp.close()
         self.addCleanup(lambda: os.path.exists(temp.name) and os.unlink(temp.name))
@@ -162,7 +163,8 @@ class ReviewCollectTest(unittest.TestCase):
         return m.run(set(), [], m.DEFAULT_COLORS, m.DEFAULT_DECK, dry_run, False,
                      False, temp.name + ".anki", temp.name,
                      plugin_dir=plugin_dir,
-                     confirm_remove_done=confirm_remove_done)
+                     confirm_remove_done=confirm_remove_done,
+                     remove_orange=remove_orange)
 
     def test_dry_run_plans_green_and_shared_without_writes(self):
         fake = FakeMN()
@@ -222,6 +224,60 @@ class ReviewCollectTest(unittest.TestCase):
         self.assertTrue(any("词典" in block for block in report["blocks"]),
                         report["blocks"])
         self.assertEqual([], fake.writes)
+
+    def test_orange_card_is_removed_from_shared_deck_by_default(self):
+        fake = FakeMN()
+        fake.decks["DFOCUS"]["cards"]["c7"] = ("n7", True)
+        report = self.run_collector(fake, dry_run=False)
+        self.assertEqual([], report["blocks"])
+        self.assertNotIn("n7", {source_id for source_id, _ in
+                                fake.decks["DFOCUS"]["cards"].values()})
+        self.assertEqual(1, report["orangeRemoval"]["deleted"])
+
+    def test_dry_run_reports_orange_cleanup_without_writes(self):
+        fake = FakeMN()
+        fake.decks["DFOCUS"]["cards"]["c7"] = ("n7", True)
+        report = self.run_collector(fake, dry_run=True)
+        self.assertEqual([], fake.writes)
+        self.assertEqual(1, report["orangeRemovalPlan"]["requested"])
+        self.assertEqual(["n7"], report["orangeRemovalPlan"]["sourceNoteIds"])
+
+    def test_keep_orange_leaves_shared_deck_unchanged(self):
+        fake = FakeMN()
+        fake.decks["DFOCUS"]["cards"]["c7"] = ("n7", True)
+        report = self.run_collector(fake, dry_run=False, remove_orange=False)
+        self.assertEqual([], report["blocks"])
+        self.assertIn("n7", {source_id for source_id, _ in
+                             fake.decks["DFOCUS"]["cards"].values()})
+        self.assertNotIn("orangeRemoval", report)
+
+    def test_green_deck_removes_non_green_review_copies(self):
+        fake = FakeMN()
+        fake.decks["D2024"]["cards"]["c-bad"] = ("n3", True)
+
+        dry = self.run_collector(fake, dry_run=True)
+        self.assertEqual([], fake.writes)
+        green = {row["name"]: row for row in dry["greenDecks"]}
+        self.assertEqual(["c-bad"], green["2024"]["toRemove"])
+        self.assertEqual(0, green["2024"]["nonGreenCards"][0]["colorIndex"])
+
+        report = self.run_collector(fake, dry_run=False)
+        self.assertEqual([], report["blocks"])
+        self.assertNotIn("c-bad", fake.decks["D2024"]["cards"])
+        self.assertIn("n3", fake.sets["S2024"]["notes"])
+        self.assertEqual(0, fake.sets["S2024"]["notes"]["n3"])
+        self.assertEqual(1, report["greenRemovals"][0]["deleted"])
+        self.assertEqual([], report["greenDecks"][0]["nonGreenAfter"])
+
+    def test_verify_reports_non_green_card_in_green_deck(self):
+        fake = FakeMN()
+        fake.decks["D2024"]["cards"]["c-bad"] = ("n3", True)
+        m.bridge = fake.call
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = verify_collection.main(
+                set(), m.DEFAULT_COLORS, m.DEFAULT_DECK, False, True,
+                plugin_dir=self.make_plugin_dir())
+        self.assertEqual(1, result)
 
 
 if __name__ == "__main__":
