@@ -3170,36 +3170,46 @@ HTML_TEMPLATE = r"""<!doctype html>
       copyTextWithFallback(buildReplyText());
     }
 
+    function tryCloseReviewPage() {
+      try { window.open("", "_self"); } catch (e) {}
+      try { window.close(); } catch (e) {}
+    }
+
     function finishAndSubmitReview() {
       if (!validateBeforeReply()) return;
       var reply = buildReplyText();
-      copyTextWithFallback(reply, true);
-
-      if (PAYLOAD.submitEndpoint && PAYLOAD.submitToken && !state.submitted) {
-        state.submitted = true;
-        setSubmitStatus("正在回传当前会话并跳回 Antigravity…");
-        fetch(PAYLOAD.submitEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: PAYLOAD.submitToken, reply: reply })
-        }).then(function (resp) {
-          if (!resp.ok) throw new Error("HTTP " + resp.status);
-          setSubmitStatus("✓ 已复制并回传当前会话，正在跳回 Antigravity 自动写入…");
-        }).catch(function () {
-          state.submitted = false;
-          setSubmitStatus("✓ 已复制评审回复，正在尝试跳回 Antigravity（若未自动提交请按 ⌘V 粘贴）。");
-          try { window.location.href = "antigravity://"; } catch (e) {}
-        });
-        return;
-      }
 
       if (state.submitted) {
         setSubmitStatus("✓ 已回传当前会话，请切换回 Antigravity 查看写入进度。");
+        tryCloseReviewPage();
         return;
       }
 
-      setSubmitStatus("✓ 已复制评审回复，正在跳回 Antigravity，切回后按 ⌘V 粘贴发送。");
-      try { window.location.href = "antigravity://"; } catch (e) {}
+      copyTextWithFallback(reply, true).finally(function () {
+        if (PAYLOAD.submitEndpoint && PAYLOAD.submitToken && !state.submitted) {
+          state.submitted = true;
+          setSubmitStatus("正在回传当前会话并关闭页面…");
+          fetch(PAYLOAD.submitEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: PAYLOAD.submitToken, reply: reply })
+          }).then(function (resp) {
+            if (!resp.ok) throw new Error("HTTP " + resp.status);
+            setSubmitStatus("✓ 已复制并回传当前会话，正在关闭页面并切回 Antigravity…");
+            setTimeout(tryCloseReviewPage, 80);
+          }).catch(function () {
+            state.submitted = false;
+            setSubmitStatus("✓ 已复制评审回复，正在尝试跳回 Antigravity（若未自动提交请按 ⌘V 粘贴）。");
+            try { window.location.href = "antigravity://"; } catch (e) {}
+            setTimeout(tryCloseReviewPage, 200);
+          });
+          return;
+        }
+
+        setSubmitStatus("✓ 已复制评审回复，正在跳回 Antigravity，切回后按 ⌘V 粘贴发送。");
+        try { window.location.href = "antigravity://"; } catch (e) {}
+        setTimeout(tryCloseReviewPage, 200);
+      });
     }
 
     function copyTextWithFallback(text, silentModal) {
@@ -3208,15 +3218,6 @@ HTML_TEMPLATE = r"""<!doctype html>
         var orig = btn.textContent;
         btn.textContent = "已复制 ✓";
         setTimeout(function () { btn.textContent = orig; }, 1600);
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          showSuccess(document.getElementById("btn-copy-bottom"));
-        }).catch(function () {
-          legacyCopy(text);
-        });
-      } else {
-        legacyCopy(text);
       }
 
       function legacyCopy(t) {
@@ -3234,7 +3235,18 @@ HTML_TEMPLATE = r"""<!doctype html>
         } else if (!silentModal) {
           openReplyModal(t);
         }
+        return ok;
       }
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).then(function () {
+          showSuccess(document.getElementById("btn-copy-bottom"));
+          return true;
+        }).catch(function () {
+          return legacyCopy(text);
+        });
+      }
+      return Promise.resolve(legacyCopy(text));
     }
 
     function openReplyModal(text) {
@@ -3491,6 +3503,94 @@ def render_html(payload: dict[str, Any]) -> str:
     )
 
 
+def _close_review_tab_and_focus_app(serve_url: str, return_app: str) -> None:
+    """Best-effort close the served review tab in running macOS browsers and refocus return_app."""
+    if sys.platform != "darwin":
+        return
+
+    helper_code = """
+import subprocess, sys, time
+
+serve_url, return_app = sys.argv[1], sys.argv[2]
+time.sleep(0.12)
+
+known_browsers = [
+    "com.apple.Safari",
+    "com.google.Chrome",
+    "com.google.Chrome.canary",
+    "company.thebrowser.Browser",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+]
+
+if serve_url:
+    try:
+        proc = subprocess.run(
+            [
+                "osascript",
+                "-e",
+                'tell application "System Events" to get bundle identifier of (every application process whose background only is false)',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        running = {x.strip() for x in proc.stdout.split(",") if x.strip()}
+        targets = [bid for bid in known_browsers if bid in running]
+        if targets:
+            blocks = []
+            for bid in targets:
+                blocks.append(f'''
+  tell application id "{bid}"
+    repeat with w in windows
+      try
+        set tabList to tabs of w
+        repeat with i from (count of tabList) to 1 by -1
+          set t to item i of tabList
+          try
+            if (URL of t as text) starts with targetUrl then
+              close t
+            end if
+          end try
+        end repeat
+      end try
+    end repeat
+  end tell''')
+            applescript = "on run argv\\n  set targetUrl to item 1 of argv\\n" + "\\n".join(blocks) + "\\nend run"
+            subprocess.run(
+                ["osascript", "-e", applescript, serve_url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+    except Exception:
+        pass
+
+if return_app:
+    try:
+        subprocess.run(
+            ["open", "-a", return_app],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except Exception:
+        pass
+""".strip()
+
+    try:
+        subprocess.Popen(
+            [sys.executable, "-c", helper_code, serve_url, return_app],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
 def _serve_review_page(
     payload: dict[str, Any],
     receipt: dict[str, Any],
@@ -3505,6 +3605,7 @@ def _serve_review_page(
     done_event = threading.Event()
     result_box: dict[str, Any] = {"submitted": False, "reply": ""}
     rendered_html_box: dict[str, str] = {"html": ""}
+    serve_url_box: dict[str, str] = {"url": ""}
 
     class ReviewHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -3556,17 +3657,14 @@ def _serve_review_page(
 
             result_box["submitted"] = True
             result_box["reply"] = reply_text
-            if sys.platform == "darwin" and return_app:
-                try:
-                    subprocess.Popen(["open", "-a", return_app])
-                except Exception:
-                    pass
+            _close_review_tab_and_focus_app(serve_url_box["url"], return_app)
             done_event.set()
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", port), ReviewHandler)
     bound_port = server.server_address[1]
     serve_url = f"http://127.0.0.1:{bound_port}/"
+    serve_url_box["url"] = serve_url
 
     payload["submitEndpoint"] = f"http://127.0.0.1:{bound_port}/submit"
     payload["submitToken"] = nonce
