@@ -4,17 +4,22 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import py_compile
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 
 BASE_DIR = Path(__file__).resolve().parent
 SKILLS_ROOT = (BASE_DIR / "skills") if (BASE_DIR / "skills").is_dir() else BASE_DIR
 GEMINI_SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
+REPO_SKILLS_DIR = Path.home() / "Developer" / "agent-skills" / "skills"
+CC_SKILLS_DIR = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "CC Switch" / "skills"
+IGNORE_NAMES = {".DS_Store", "__pycache__"}
+IGNORE_SUFFIXES = {".pyc", ".pyo"}
 
 
 def check_symlinks(filter_kw: str = "") -> Tuple[List[str], List[str]]:
@@ -31,7 +36,7 @@ def check_symlinks(filter_kw: str = "") -> Tuple[List[str], List[str]]:
     for skill_dir in sorted(SKILLS_ROOT.iterdir()):
         if not skill_dir.is_dir():
             continue
-        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-")):
+        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-") or skill_dir.name == "ask-knowledge"):
             continue
         if filter_kw and filter_kw not in skill_dir.name:
             continue
@@ -50,7 +55,7 @@ def check_skill_paths(filter_kw: str = "") -> List[str]:
     for skill_dir in sorted(SKILLS_ROOT.iterdir()):
         if not skill_dir.is_dir():
             continue
-        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-")):
+        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-") or skill_dir.name == "ask-knowledge"):
             continue
         if filter_kw and filter_kw not in skill_dir.name:
             continue
@@ -69,7 +74,7 @@ def check_py_compile(filter_kw: str = "") -> List[str]:
     for skill_dir in sorted(SKILLS_ROOT.iterdir()):
         if not skill_dir.is_dir():
             continue
-        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-")):
+        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-") or skill_dir.name == "ask-knowledge"):
             continue
         if filter_kw and filter_kw not in skill_dir.name:
             continue
@@ -82,6 +87,47 @@ def check_py_compile(filter_kw: str = "") -> List[str]:
         except py_compile.PyCompileError as exc:
             errors.append(f"{py_file}: {exc}")
     return errors
+
+
+def _collect_skill_hashes(skill_dir: Path) -> Dict[str, str]:
+    hashes: Dict[str, str] = {}
+    if not skill_dir.is_dir():
+        return hashes
+    for p in sorted(skill_dir.rglob("*")):
+        if any(part in IGNORE_NAMES for part in p.parts):
+            continue
+        if p.is_file() and p.suffix not in IGNORE_SUFFIXES:
+            rel = str(p.relative_to(skill_dir))
+            hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return hashes
+
+
+def check_cc_switch_sync(filter_kw: str = "") -> List[str]:
+    drift: List[str] = []
+    if not REPO_SKILLS_DIR.is_dir():
+        return [f"Repo skills dir missing: {REPO_SKILLS_DIR}"]
+    if not CC_SKILLS_DIR.is_dir():
+        return [f"CC Switch skills dir missing: {CC_SKILLS_DIR}"]
+
+    skill_names = sorted(
+        p.name for p in REPO_SKILLS_DIR.iterdir()
+        if p.is_dir() and (not filter_kw or filter_kw in p.name)
+    )
+    for name in skill_names:
+        repo_hashes = _collect_skill_hashes(REPO_SKILLS_DIR / name)
+        cc_hashes = _collect_skill_hashes(CC_SKILLS_DIR / name)
+        if not (CC_SKILLS_DIR / name).is_dir():
+            drift.append(f"{name}/ (missing in CC Switch)")
+            continue
+        all_rels = sorted(set(repo_hashes) | set(cc_hashes))
+        for rel in all_rels:
+            if rel not in cc_hashes:
+                drift.append(f"{name}/{rel} (missing in CC Switch)")
+            elif rel not in repo_hashes:
+                drift.append(f"{name}/{rel} (extra in CC Switch)")
+            elif repo_hashes[rel] != cc_hashes[rel]:
+                drift.append(f"{name}/{rel} (modified)")
+    return drift
 
 
 def run_tests(filter_kw: str = "") -> Tuple[int, int, List[str]]:
@@ -115,17 +161,26 @@ def run_tests(filter_kw: str = "") -> Tuple[int, int, List[str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify skill symlinks and run skill unit tests")
     parser.add_argument("--filter", default="", help="Only check skills matching substring")
+    parser.add_argument("--ci", action="store_true", help="CI mode: skip local ~/.gemini symlinks and CC Switch drift check")
+    parser.add_argument("--skip-cc-sync", action="store_true", help="Skip repo vs CC Switch drift check")
     args = parser.parse_args()
 
-    broken, missing = check_symlinks(args.filter)
+    if args.ci:
+        broken, missing = [], []
+    else:
+        broken, missing = check_symlinks(args.filter)
     bad_paths = check_skill_paths(args.filter)
     syntax_errors = check_py_compile(args.filter)
+    skip_cc = args.ci or args.skip_cc_sync
+    drift = [] if skip_cc else check_cc_switch_sync(args.filter)
     passed, failed, failures = run_tests(args.filter)
 
+    drift_label = "skipped" if skip_cc else str(len(drift))
     print(
         f"\nSummary: tests={passed} passed / {failed} failed | "
         f"broken_symlinks={len(broken)} | missing_symlinks={len(missing)} | "
-        f"bad_script_paths={len(bad_paths)} | syntax_errors={len(syntax_errors)}"
+        f"bad_script_paths={len(bad_paths)} | syntax_errors={len(syntax_errors)} | "
+        f"cc_sync_drift={drift_label}"
     )
     if broken:
         print("Broken symlinks:", ", ".join(broken))
@@ -137,10 +192,14 @@ def main() -> int:
         print("Python syntax errors:")
         for err in syntax_errors:
             print(" ", err)
+    if drift:
+        print("Repo <-> CC Switch drift detected (run ./scripts/sync_to_cc_switch.sh to sync repo -> CC Switch):")
+        for d in drift:
+            print(" ", d)
     for msg in failures:
         print("\n--- FAILURE ---\n" + msg)
 
-    return 1 if (failed > 0 or broken or missing or bad_paths or syntax_errors) else 0
+    return 1 if (failed > 0 or broken or missing or bad_paths or syntax_errors or drift) else 0
 
 
 if __name__ == "__main__":
