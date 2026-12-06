@@ -109,6 +109,47 @@ def fetch_workflow_runs(
     return data.get("workflow_runs", [])
 
 
+def fetch_workflow_jobs(
+    repo_slug: str,
+    run_id: int,
+    opener: Callable[..., Any] = urllib.request.urlopen,
+) -> List[Dict[str, Any]]:
+    url = f"https://api.github.com/repos/{repo_slug}/actions/runs/{run_id}/jobs?per_page=30"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "wells-digital-garden-publisher",
+        },
+    )
+    with opener(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("jobs", [])
+
+
+def summarize_workflow_jobs(
+    jobs: Sequence[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    summaries: List[Dict[str, Any]] = []
+    failed: List[Dict[str, Any]] = []
+    for job in jobs:
+        failed_steps = [
+            step.get("name") or f"step-{step.get('number')}"
+            for step in (job.get("steps") or [])
+            if step.get("conclusion") == "failure"
+        ]
+        summary = {
+            "name": job.get("name") or "",
+            "status": job.get("status"),
+            "conclusion": job.get("conclusion"),
+            "failed_steps": failed_steps,
+        }
+        summaries.append(summary)
+        if failed_steps or summary["conclusion"] not in ("success", "skipped", None):
+            failed.append(summary)
+    return summaries, failed
+
+
 def find_matching_run(runs: Sequence[Dict[str, Any]], sha: str) -> Optional[Dict[str, Any]]:
     for run in runs:
         if run.get("head_sha") != sha:
@@ -178,6 +219,7 @@ def publish_and_verify(
     poll_interval: int = 5,
     run_fn: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     fetch_fn: Callable[[str, str], List[Dict[str, Any]]] = fetch_workflow_runs,
+    fetch_jobs_fn: Optional[Callable[[str, int], List[Dict[str, Any]]]] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
 ) -> Tuple[int, Dict[str, Any]]:
@@ -291,7 +333,7 @@ def publish_and_verify(
             "retry_cmd": retry_cmd,
         }
 
-    return 1, {
+    fail_payload: Dict[str, Any] = {
         "status": "actions_failed",
         "sha": after_sha,
         "conclusion": poll_result.get("conclusion"),
@@ -301,6 +343,17 @@ def publish_and_verify(
         "actions_url": actions_url,
         "retry_cmd": retry_cmd,
     }
+    run_id = poll_result.get("run_id")
+    jobs_fetcher = fetch_jobs_fn if fetch_jobs_fn is not None else (fetch_workflow_jobs if fetch_fn is fetch_workflow_runs else None)
+    if run_id is not None and jobs_fetcher is not None:
+        try:
+            jobs = jobs_fetcher(repo_slug, int(run_id))
+            summaries, failed = summarize_workflow_jobs(jobs)
+            fail_payload["jobs"] = summaries
+            fail_payload["failed_jobs"] = failed
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError) as exc:
+            fail_payload["jobs_error"] = str(exc)
+    return 1, fail_payload
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

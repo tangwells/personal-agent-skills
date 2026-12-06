@@ -231,6 +231,69 @@ class PublishGardenTests(unittest.TestCase):
         self.assertEqual(code2, 1)
         self.assertEqual(payload2["status"], "actions_timeout")
 
+    def test_actions_failed_includes_job_and_step_diagnostics(self) -> None:
+        note = self.vault_study / "S26Q1_001.md"
+        note.write_text("---\npublish: true\n---\n", encoding="utf-8")
+
+        rev_calls = {"n": 0}
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["git", "rev-parse"]:
+                rev_calls["n"] += 1
+                sha = "aaa111\n" if rev_calls["n"] == 1 else "ddd444\n"
+                return subprocess.CompletedProcess(cmd, 0, stdout=sha, stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="pushed", stderr="")
+
+        fake_jobs = [
+            {
+                "name": "build",
+                "status": "completed",
+                "conclusion": "success",
+                "steps": [{"number": 1, "name": "Check and build", "conclusion": "success"}],
+            },
+            {
+                "name": "deploy",
+                "status": "completed",
+                "conclusion": "success",
+                "steps": [{"number": 1, "name": "Deploy to GitHub Pages", "conclusion": "success"}],
+            },
+            {
+                "name": "smoke",
+                "status": "completed",
+                "conclusion": "failure",
+                "steps": [
+                    {"number": 1, "name": "Checkout", "conclusion": "success"},
+                    {"number": 2, "name": "Verify deployed pages", "conclusion": "failure"},
+                ],
+            },
+        ]
+
+        clock = FakeClock()
+        code, payload = publish_garden.publish_and_verify(
+            repo_dir=self.repo_dir,
+            note_paths=[note],
+            run_fn=fake_run,
+            fetch_fn=lambda *_: [
+                {
+                    "id": 101,
+                    "head_sha": "ddd444",
+                    "path": ".github/workflows/pages.yml",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "html_url": "https://github.com/tangwells/wells-digital-garden/actions/runs/101",
+                }
+            ],
+            fetch_jobs_fn=lambda slug, rid: fake_jobs,
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "actions_failed")
+        self.assertEqual(len(payload["jobs"]), 3)
+        self.assertEqual(len(payload["failed_jobs"]), 1)
+        self.assertEqual(payload["failed_jobs"][0]["name"], "smoke")
+        self.assertEqual(payload["failed_jobs"][0]["failed_steps"], ["Verify deployed pages"])
+
 
 if __name__ == "__main__":
     unittest.main()

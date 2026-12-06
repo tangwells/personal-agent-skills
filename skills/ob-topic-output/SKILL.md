@@ -76,12 +76,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --root 
 
 ### 算力分流
 
-第 3 步方案与第 4 步散文起草推荐 Gemini 4 Carbon 级模型；新建 `雏形` 卡或轻量修订时 Neon 级即可。主对话已运行在 Carbon 级，或环境不支持指定模型档位的子代理时，由主对话直接执行。
-
-主对话运行在轻量/中档（Hydrogen、Neon、Flash）且需新写或重构综合论证时，委派强档只读子代理：
-- **调用**：Antigravity 用 `invoke_subagent`（`TypeName: "research"`, `Model: "pro"`）；其他环境用等价只读最高推理档。
-- **输入包**：主对话完成第 1–2 步后，将用途范围、已有课题全文、库内关联课题/H2/假设卡索引、标签词表、关联 `GLOSSARY.md`、按四类整理的 MN 证据与来源锚点、以及候选图片元数据（`manifest.json` 中的编号、来源卡、类型、OCR 摘要）写入 `<artifact dir>/scratch/` 下的输入包文件。图片下载暂存与第 4 步获批落盘均由主对话执行。
-- **委派与收回**：先将输入包路径与本 `SKILL.md` 路径交给子代理生成第 3 步方案（含拟用图片及 H2 落位建议）；用户确认方案与保留图片编号后，用 `send_message` 让同一子代理起草第 4 步全文（子代理只返回文本，不写文件、不调 Bridge）。主对话收回后逐项核对常青规范、脚注准确度、图片双行排版、双链目标存在性及已有用户内容保留情况，再向用户展示完整预览。子代理异常时告知用户并由主对话回退执行。
+新建 `雏形` 卡或轻量修订由主对话直接执行；若主对话运行在轻量/中档模型且需新写或重构综合论证，可委派高推理档只读子代理起草方案与散文（详见 `~/.gemini/config/skills/ob-topic-output/references/delegation.md`）。
 
 ## 4. 写作、建雏形与校验
 
@@ -98,7 +93,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --root 
 
 ### 写后自动发布（Digital Garden）
 
-若本次写入/修改的 `05_Study/` 笔记中**至少有一篇涉及 `publish: true`**（含原本已发布笔记被更新，或本次新增/取消 `publish: true`），在写后回读通过后**无需二次确认，直接自动执行**发布与线上部署确认：
+若本次写入/修改的 `05_Study/` 笔记中**至少有一篇涉及 `publish: true`**（含原本已发布笔记被更新，或本次新增/取消 `publish: true`），在写后回读通过后**无需二次确认，直接自动执行**发布与线上部署确认；同一轮会话计划分多批写入多篇 `05_Study/` 笔记时，合并至**最后一批写后回读全部通过后**统一执行一次：
 
 ```sh
 python3 ~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py --notes <本次写入的05_Study文件路径...>

@@ -167,7 +167,7 @@ class TestMnCardImages(unittest.TestCase):
 
         def fake_fetch(path):
             requested_paths.append(path)
-            return b"PNGDATA", "image/jpeg"
+            return f"PNGDATA-{len(requested_paths)}".encode("utf-8"), "image/jpeg"
 
         stage_dir = self.root / "stage"
         staged = card_images.stage_candidates(candidates, stage_dir, max_edge=1024, fetch_bytes_fn=fake_fetch)
@@ -236,6 +236,86 @@ class TestMnCardImages(unittest.TestCase):
         self.assertEqual(result["candidateCount"], 1)
         self.assertEqual(result["candidates"][0]["cardNoteId"], CARD_2)
         self.assertEqual(result["candidates"][0]["originType"], "source_card")
+
+    def test_stage_candidates_dedups_identical_content_by_sha256(self):
+        card_3 = "33333333-3333-3333-3333-333333333333"
+        candidates = [
+            {
+                "candidateId": "IMG-01",
+                "cardNoteId": CARD_1,
+                "cardTitle": "卡一",
+                "cardRole": "原子卡",
+                "cardOrigin": "《书》p.1",
+                "originType": "source_card",
+                "mediaNoteId": SRC_1,
+                "partIndex": 0,
+                "kind": "excerpt_image",
+                "source": "",
+                "contentId": "p0",
+                "mimeType": "image/png",
+                "ocrText": "",
+                "hasOcclusion": False,
+                "layers": "base",
+                "downloadPath": f"/notes/{SRC_1}/content/p0",
+                "obsidianFilename": "mn_99999999_p0.png",
+                "referencedByCardIds": [CARD_1],
+            },
+            {
+                "candidateId": "IMG-02",
+                "cardNoteId": CARD_2,
+                "cardTitle": "卡二（同图重复）",
+                "cardRole": "原子卡",
+                "cardOrigin": "《书》p.1",
+                "originType": "source_card",
+                "mediaNoteId": "88888888-8888-8888-8888-888888888888",
+                "partIndex": 0,
+                "kind": "excerpt_image",
+                "source": "",
+                "contentId": "p0",
+                "mimeType": "image/png",
+                "ocrText": "",
+                "hasOcclusion": False,
+                "layers": "base",
+                "downloadPath": "/notes/88888888-8888-8888-8888-888888888888/content/p0",
+                "obsidianFilename": "mn_88888888_p0.png",
+                "referencedByCardIds": [CARD_2],
+            },
+            {
+                "candidateId": "IMG-03",
+                "cardNoteId": card_3,
+                "cardTitle": "卡三（不同图）",
+                "cardRole": "原子卡",
+                "cardOrigin": "《书》p.2",
+                "originType": "self",
+                "mediaNoteId": card_3,
+                "partIndex": 0,
+                "kind": "image",
+                "source": "",
+                "contentId": "p1",
+                "mimeType": "image/png",
+                "ocrText": "",
+                "hasOcclusion": False,
+                "layers": "composite",
+                "downloadPath": f"/notes/{card_3}/content/p1",
+                "obsidianFilename": "mn_33333333_p1.png",
+                "referencedByCardIds": [card_3],
+            },
+        ]
+
+        def fake_fetch(path):
+            if card_3 in path:
+                return b"OTHER-FIG", "image/png"
+            return b"SAME-FIG", "image/png"
+
+        stage_dir = self.root / "dedup_stage"
+        staged = card_images.stage_candidates(candidates, stage_dir, fetch_bytes_fn=fake_fetch)
+        self.assertEqual(staged["candidateCount"], 2)
+        self.assertEqual([c["candidateId"] for c in staged["candidates"]], ["IMG-01", "IMG-02"])
+        self.assertEqual(staged["candidates"][0]["duplicateSourceCards"], [CARD_2])
+        self.assertEqual(staged["candidates"][0]["referencedByCardIds"], [CARD_1, CARD_2])
+        self.assertEqual(staged["candidates"][1]["cardNoteId"], card_3)
+        pngs = list(stage_dir.glob("*.png"))
+        self.assertEqual(len(pngs), 2)
 
 
 if __name__ == "__main__":

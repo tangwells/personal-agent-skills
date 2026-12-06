@@ -7,6 +7,7 @@ and commits only approved images into <vault>/01_附件/image/ with stable dedup
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -362,20 +363,38 @@ def stage_candidates(candidates, staging_dir, max_edge=2048, fetch_bytes_fn=None
         fetch_bytes_fn = lambda path: bridge_bytes(base, token, path)  # noqa: E731
 
     staged_candidates = []
+    seen_by_sha256 = {}
     for cand in candidates:
         entry = dict(cand)
         req_path = _candidate_download_url_path(entry, max_edge=max_edge)
         raw_bytes, content_type = fetch_bytes_fn(req_path)
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        if digest in seen_by_sha256:
+            existing = seen_by_sha256[digest]
+            dup_cards = existing.setdefault("duplicateSourceCards", [])
+            card_id = entry.get("cardNoteId")
+            if card_id and card_id not in dup_cards:
+                dup_cards.append(card_id)
+            refs = existing.setdefault("referencedByCardIds", [])
+            for ref_id in entry.get("referencedByCardIds") or []:
+                if ref_id and ref_id not in refs:
+                    refs.append(ref_id)
+            continue
+
         if content_type and content_type.split(";", 1)[0].strip().lower() in MIME_EXT_MAP:
             entry["mimeType"] = content_type.split(";", 1)[0].strip().lower()
             entry["obsidianFilename"] = build_obsidian_filename(
                 entry["mediaNoteId"], entry["contentId"], entry["partIndex"], entry["mimeType"]
             )
 
+        entry["candidateId"] = f"IMG-{len(staged_candidates) + 1:02d}"
         staged_file = stage_root / f"{entry['candidateId']}_{entry['obsidianFilename']}"
         staged_file.write_bytes(raw_bytes)
         entry["stagedPath"] = str(staged_file)
         entry["byteSize"] = len(raw_bytes)
+        entry["sha256"] = digest
+        entry["duplicateSourceCards"] = []
+        seen_by_sha256[digest] = entry
         staged_candidates.append(entry)
 
     manifest_path = stage_root / "manifest.json"

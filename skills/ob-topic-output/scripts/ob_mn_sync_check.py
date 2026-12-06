@@ -446,10 +446,6 @@ def scan_study_notes(vault, top_roots_by_id, tag_filter=None):
             if uid not in seen_subs:
                 seen_subs.add(uid)
                 subscribed_roots.append(uid)
-        for uid in cited_uuids:
-            if uid in top_roots_by_id and uid not in seen_subs:
-                seen_subs.add(uid)
-                subscribed_roots.append(uid)
         has_explicit_entry = bool(fm["mn_roots"]) or has_legacy_entry
 
         h1_title = next((h["text"] for h in headings if h["level"] == 1), "")
@@ -561,6 +557,37 @@ def parse_roots_arg(roots_args):
     return parsed
 
 
+def resolve_target_roots(target_roots, nodes_by_id, top_roots_by_id):
+    """Resolve full 36-char UUIDs or unique >=6-char hex prefixes against MN indices."""
+    if target_roots is None:
+        return None, []
+    resolved = []
+    seen = set()
+    missing = []
+    for raw in target_roots:
+        norm = str(raw).strip().upper()
+        if not norm:
+            continue
+        if norm in nodes_by_id:
+            uid = norm
+        elif len(norm) >= 6:
+            matches = [k for k in top_roots_by_id if k.startswith(norm)]
+            if not matches:
+                matches = [k for k in nodes_by_id if k.startswith(norm)]
+            if len(matches) == 1:
+                uid = matches[0]
+            else:
+                missing.append(norm)
+                continue
+        else:
+            missing.append(norm)
+            continue
+        if uid not in seen:
+            seen.add(uid)
+            resolved.append(uid)
+    return resolved, missing
+
+
 def is_non_empty_card(node):
     return bool(
         (node.get("title") or "").strip()
@@ -583,7 +610,10 @@ def evaluate_sync(graph, studies, target_roots):
     subtree_ids_fn = graph["subtree_ids"]
     edges = graph["edges"]
 
-    target_set = set(target_roots) if target_roots is not None else None
+    resolved_targets, missing_target_roots = resolve_target_roots(
+        target_roots, nodes_by_id, top_roots_by_id
+    )
+    target_set = set(resolved_targets) if resolved_targets is not None else None
     matched_root_ids = set()
 
     tier1_items = []
@@ -715,7 +745,7 @@ def evaluate_sync(graph, studies, target_roots):
     if target_set is not None:
         candidate_roots = [
             nodes_by_id[rid]
-            for rid in target_roots
+            for rid in resolved_targets
             if rid in nodes_by_id and (nodes_by_id[rid].get("title") or "").strip().lower() != "inbox"
         ]
     else:
@@ -856,36 +886,41 @@ def evaluate_sync(graph, studies, target_roots):
             )
 
     # P2 Unmounted roots
+    def build_unmounted_entry(rid, node):
+        desc_count = sum(
+            1
+            for nid in subtree_ids_fn(rid)
+            if nid in nodes_by_id and is_non_empty_card(nodes_by_id[nid])
+        )
+        return {
+            "noteid": rid,
+            "title": (node.get("title") or "").strip() or "(无标题)",
+            "role": node.get("role") or "",
+            "subtreeCount": desc_count,
+            "hasContracts": bool(node.get("topicContracts")),
+            "hashtags": node.get("hashtags") or [],
+        }
+
     unmounted_roots = []
-    missing_target_roots = []
     if target_set is not None:
-        for rid in target_roots:
+        for rid in resolved_targets:
             if rid not in nodes_by_id:
-                missing_target_roots.append(rid)
                 continue
             node = nodes_by_id[rid]
             if (node.get("title") or "").strip().lower() == "inbox":
                 continue
             if rid not in matched_root_ids:
-                unmounted_roots.append(
-                    {
-                        "noteid": rid,
-                        "title": (node.get("title") or "").strip() or "(无标题)",
-                    }
-                )
+                unmounted_roots.append(build_unmounted_entry(rid, node))
     else:
         for rid, node in sorted(top_roots_by_id.items()):
             if rid not in matched_root_ids:
-                unmounted_roots.append(
-                    {
-                        "noteid": rid,
-                        "title": (node.get("title") or "").strip() or "(无标题)",
-                    }
-                )
+                unmounted_roots.append(build_unmounted_entry(rid, node))
+
+    unmounted_roots.sort(key=lambda r: (-r["subtreeCount"], r["title"], r["noteid"]))
 
     return {
         "mode": "incremental" if target_set is not None else "patrol",
-        "target_roots": target_roots,
+        "target_roots": resolved_targets,
         "missing_target_roots": missing_target_roots,
         "tier1": tier1_items,
         "tier2": tier2_candidates,

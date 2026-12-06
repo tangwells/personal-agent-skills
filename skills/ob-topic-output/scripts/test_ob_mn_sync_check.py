@@ -547,6 +547,62 @@ mn_roots: [{ROOT_B}]
         self.assertEqual(sub_011, [ROOT_B])
         self.assertEqual(by_stem["S26Q4_011"]["status"], "雏形")
 
+    def test_footnote_root_citation_does_not_promote_stub_to_tier1(self):
+        # A 雏形 note without mn_roots that cites ROOT_A in a footnote must not become Tier 1
+        (self.vault / "05_Study" / "S26Q4_003.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 联合作业分析
+状态: 雏形
+---
+# 联合作业分析
+
+占位说明[^1]。
+
+[^1]: `原文直接支持`｜[作业分析](marginnote4app://note/{ROOT_A})
+""",
+            encoding="utf-8",
+        )
+        report = self.run_check()
+        self.assertEqual(report["tier1"], [])
+
+    def test_roots_accepts_8_char_prefix(self):
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 过拟合
+mn_roots:
+  - {ROOT_A}
+状态: 生长中
+---
+# 过拟合
+""",
+            encoding="utf-8",
+        )
+        report = self.run_check(roots=[ROOT_A[:8].lower()])
+        self.assertEqual(report["missing_target_roots"], [])
+        self.assertEqual(report["target_roots"], [ROOT_A])
+        self.assertEqual(len(report["tier1"]), 1)
+        self.assertEqual(report["tier1"][0]["study_stem"], "S26Q4_001")
+
+    def test_unmounted_roots_include_metadata_and_sort_by_subtree_count(self):
+        report = self.run_check()
+        unmounted = report["unmounted_roots"]
+        # ROOT_A has 2 cards, ROOT_B has 1, ROOT_C has 1, ROOT_D has 1 -> ROOT_A must come first
+        self.assertEqual(unmounted[0]["noteid"], ROOT_A)
+        self.assertEqual(unmounted[0]["subtreeCount"], 2)
+        for item in unmounted:
+            self.assertIn("role", item)
+            self.assertIn("subtreeCount", item)
+            self.assertIn("hasContracts", item)
+            self.assertIn("hashtags", item)
+        counts = [item["subtreeCount"] for item in unmounted]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+
 
 if __name__ == "__main__":
     unittest.main()
