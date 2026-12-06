@@ -1,6 +1,6 @@
 ---
 name: mn-anki-reconcile
-description: Reconcile selected MarginNote review decks with Anki mirrors by stable GUID, remove approved stale Anki notes, and incrementally import missing text/Markdown MN cards into Anki while keeping the local MarginNote3New template unchanged. Use for MN/Anki 复习卡组对账、清理过期 Anki 笔记，或补导缺失 MN 卡到 Anki。
+description: Reconcile selected MarginNote review decks with Anki mirrors by stable GUID, remove approved stale Anki notes, and incrementally import missing text/Markdown and excerpt_image MN cards into Anki while keeping the local MarginNote3New template unchanged. Use for MN/Anki 复习卡组对账、清理过期 Anki 笔记，或补导缺失 MN 卡到 Anki。
 ---
 
 # MN ↔ Anki Reconcile & Incremental Sync
@@ -20,7 +20,7 @@ Reconcile only the deck pairs the user names, and mutate Anki only after explici
 Pass a writable `--output-dir` outside the skill folder so snapshots and plans never pollute the skill directory:
 
 ```bash
-python3 scripts/reconcile.py \
+python3 ~/.gemini/config/skills/mn-anki-reconcile/scripts/reconcile.py \
   --deck 2026 \
   --deck 2024 \
   --deck 词典 \
@@ -36,7 +36,7 @@ Inspect the generated `reconcile-plan.json`: report both-side counts, `missing`,
 Present the exact `deleteCandidates` (`noteId`, `guid`, deck, title) and wait for explicit user authorization, then execute against the exact `planPath` from Step 2:
 
 ```bash
-python3 scripts/reconcile.py \
+python3 ~/.gemini/config/skills/mn-anki-reconcile/scripts/reconcile.py \
   --deck 2026 \
   --deck 2024 \
   --deck 词典 \
@@ -53,18 +53,18 @@ If `--output-dir` and `--backup-dir` are omitted, `--apply` stores pre/post APKG
 When `missing > 0`, preview first with read-only `sync_missing.py` (supports `reconcile-plan.json` or `post-delete-report.json`):
 
 ```bash
-python3 scripts/sync_missing.py --plan /absolute/path/to/reconcile-plan.json
+python3 ~/.gemini/config/skills/mn-anki-reconcile/scripts/sync_missing.py --plan /absolute/path/to/reconcile-plan.json
 ```
 
-Inspect `readyTypes`, `skippedUnsupported` (media/blank/ink cards are excluded fail-closed), and `mathNotice`. With user confirmation:
+Inspect `readyTypes`, `excerptImageCards`, `excerptImageCount`, `skippedUnsupported` (allowlist only permits `text` and `excerpt_image`; any other `part.kind`, `hasBlank`, or `hasInk` is excluded fail-closed), and `mathNotice`. Any diagnostic checks on MN cards should reuse `sync_missing.py` / `reconcile.py` helpers rather than ad-hoc HTTP parsing (`POST /notes/batch-get` returns `items`, not `notes`). Before running `--apply`, close Anki Desktop's Card Browser / Editor window (AnkiConnect rejects `importPackage` while an affected editor is open). With user confirmation:
 
 1. **Pilot first** (recommended on first run or new card styles): import up to 1 `cloze` + 1 `qa` + 1 `choice` per deck without AnkiWeb `sync` for visual check in Anki Desktop:
    ```bash
-   python3 scripts/sync_missing.py --plan /absolute/path/to/reconcile-plan.json --pilot --apply
+   python3 ~/.gemini/config/skills/mn-anki-reconcile/scripts/sync_missing.py --plan /absolute/path/to/reconcile-plan.json --pilot --apply
    ```
 2. **Full incremental import & sync**: after pilot approval (or direct approval), import remaining missing cards, assert `MarginNote3New` model hashes match byte-for-byte, re-run GUID reconciliation, and `sync` AnkiWeb:
    ```bash
-   python3 scripts/sync_missing.py --plan /absolute/path/to/reconcile-plan.json --apply
+   python3 ~/.gemini/config/skills/mn-anki-reconcile/scripts/sync_missing.py --plan /absolute/path/to/reconcile-plan.json --apply
    ```
 
 **Done when**: `MarginNote3New` model ID and field/template/styling SHA-256 hashes match baseline, `postReconcileSummary` shows `missing: 0` (excluding any reported `skippedUnsupported`) and `deleteCandidates: 0`, and `syncError` is `null`.

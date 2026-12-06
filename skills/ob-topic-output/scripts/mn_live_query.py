@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only offline query and evidence-pack extractor for MarginNote JSON snapshots.
+"""Read-only live query and evidence-pack extractor for MarginNote knowledge trees.
 
-Reads <vault>/.mn-snapshot/{moc-index.json,relations.json,snapshot-meta.json}
-(or explicit paths) without touching MarginNote Bridge or modifying any files.
+Always fetches live MarginNote data via mn-bridge into an ephemeral temporary directory
+(or reuses freshly fetched session JSON passed explicitly via --moc-json/--rel-json).
+Never reads or writes offline snapshot files.
 """
 
 import argparse
@@ -12,6 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mn_card_images as card_images  # noqa: E402
 import ob_mn_sync_check as sync_check  # noqa: E402
 
 
@@ -19,31 +21,16 @@ UUID_FULL_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-
 HEX_PREFIX_RE = re.compile(r"^[0-9A-Fa-f-]{8,}$")
 
 
-def resolve_snapshot_files(vault_arg=None, snapshot_dir_arg=None, moc_json_arg=None, rel_json_arg=None):
-    """Locate snapshot JSON files without requiring MarginNote Bridge."""
-    snap_dir = None
-    if snapshot_dir_arg:
-        snap_dir = Path(snapshot_dir_arg).expanduser().resolve()
-    elif not (moc_json_arg and rel_json_arg):
-        vault = sync_check.resolve_vault(vault_arg)
-        snap_dir = vault / ".mn-snapshot"
-    elif moc_json_arg:
-        snap_dir = Path(moc_json_arg).expanduser().resolve().parent
-
-    moc_path = Path(moc_json_arg).expanduser().resolve() if moc_json_arg else (snap_dir / "moc-index.json")
-    rel_path = Path(rel_json_arg).expanduser().resolve() if rel_json_arg else (snap_dir / "relations.json")
-
-    missing = [str(p) for p in (moc_path, rel_path) if not p.is_file()]
-    if missing:
-        raise SystemExit(
-            f"找不到离线快照文件（{', '.join(missing)}）；"
-            "请在个人电脑运行 mn_export_snapshot.py 导出后再复制到本机。"
-        )
-
-    moc_data = json.loads(moc_path.read_text(encoding="utf-8"))
-    rel_data = json.loads(rel_path.read_text(encoding="utf-8"))
-    snap_meta = sync_check.read_snapshot_meta(snap_dir, moc_data)
-    return moc_data, rel_data, snap_meta, snap_dir
+def load_live_indices(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+    """Load live MarginNote indices via mn-bridge (or same-session JSON files)."""
+    moc_path, rel_path, source_info = sync_check.resolve_data_source(moc_json_arg, rel_json_arg)
+    moc_data, rel_data = sync_check.load_indices(moc_path, rel_path, study_set)
+    source_meta = {
+        "mode": source_info["mode"],
+        "studySet": moc_data.get("studySet") or study_set,
+        "generatedAt": moc_data.get("generatedAt") or "",
+    }
+    return moc_data, rel_data, source_meta
 
 
 def build_root_lookup(graph):
@@ -223,7 +210,7 @@ def select_note(selector, graph):
     return None, []
 
 
-def query_list_roots(graph, snap_meta):
+def query_list_roots(graph, source_meta):
     roots = []
     for rid, node in graph["top_roots_by_id"].items():
         desc_count = len(graph["subtree_ids"](rid))
@@ -236,10 +223,10 @@ def query_list_roots(graph, snap_meta):
             "hasContracts": bool(node.get("topicContracts")),
         })
     roots.sort(key=lambda r: (-r["subtreeCount"], r["title"].lower(), r["noteid"]))
-    return {"mode": "list-roots", "snapshot": snap_meta, "totalRoots": len(roots), "roots": roots}
+    return {"mode": "list-roots", "source": source_meta, "totalRoots": len(roots), "roots": roots}
 
 
-def query_root_bundle(root_node, graph, snap_meta):
+def query_root_bundle(root_node, graph, source_meta):
     root_id = root_node["noteid"]
     nodes_by_id = graph["nodes_by_id"]
     root_of = build_root_lookup(graph)
@@ -254,7 +241,7 @@ def query_root_bundle(root_node, graph, snap_meta):
 
     return {
         "mode": "root",
-        "snapshot": snap_meta,
+        "source": source_meta,
         "root": format_card_record(root_node, depth_override=0),
         "cardCount": len(cards),
         "cards": cards,
@@ -263,7 +250,7 @@ def query_root_bundle(root_node, graph, snap_meta):
     }
 
 
-def query_note_detail(node, graph, snap_meta):
+def query_note_detail(node, graph, source_meta):
     nid = node["noteid"]
     nodes_by_id = graph["nodes_by_id"]
     root_of = build_root_lookup(graph)
@@ -312,7 +299,7 @@ def query_note_detail(node, graph, snap_meta):
 
     return {
         "mode": "note",
-        "snapshot": snap_meta,
+        "source": source_meta,
         "note": format_card_record(node),
         "pathNodes": path_nodes,
         "parentNode": parent_node,
@@ -322,7 +309,7 @@ def query_note_detail(node, graph, snap_meta):
     }
 
 
-def query_search(keyword, graph, snap_meta, limit=20, include_inbox=False):
+def query_search(keyword, graph, source_meta, limit=20, include_inbox=False):
     needle = keyword.strip().lower()
     nodes_by_id = graph["nodes_by_id"]
     root_of = build_root_lookup(graph)
@@ -375,7 +362,7 @@ def query_search(keyword, graph, snap_meta, limit=20, include_inbox=False):
     matches.sort(key=lambda m: (0 if "title" in m["matchedFields"] else 1, m["root_title"].lower(), m["noteid"]))
     return {
         "mode": "search",
-        "snapshot": snap_meta,
+        "source": source_meta,
         "keyword": keyword,
         "totalMatches": len(matches),
         "limit": limit,
@@ -397,20 +384,20 @@ def node_display_label(summary):
     return preview[:40] if preview else "(无标题)"
 
 
-def render_snapshot_header(snap_meta, title):
-    exported = snap_meta.get("exported_at") or "未知时间"
-    study_set = snap_meta.get("study_set") or "知识树"
-    age_days = snap_meta.get("age_days")
-    stale = f"（已超过 {age_days} 天，建议刷新）" if age_days is not None and age_days > 14 else ""
-    return [f"## {title}", "", f"- 快照：`{study_set}`｜导出于 {exported}{stale}"]
+def render_source_header(source_meta, title):
+    study_set = source_meta.get("studySet") or "知识树"
+    mode_label = "MarginNote 实时数据" if source_meta.get("mode") == "live-bridge" else "会话实时索引"
+    ts = source_meta.get("generatedAt") or ""
+    ts_part = f"｜采集于 {ts}" if ts else ""
+    return [f"## {title}", "", f"- 数据源：{mode_label}（`{study_set}`{ts_part}）"]
 
 
 def render_markdown(payload):
-    snap = payload["snapshot"]
+    source = payload["source"]
     mode = payload["mode"]
 
     if mode == "list-roots":
-        lines = render_snapshot_header(snap, f"离线知识树顶层根清单（共 {payload['totalRoots']} 个）")
+        lines = render_source_header(source, f"知识树顶层根清单（共 {payload['totalRoots']} 个）")
         lines.append("")
         for r in payload["roots"]:
             tags = f" {' '.join(r['hashtags'])}" if r["hashtags"] else ""
@@ -422,7 +409,7 @@ def render_markdown(payload):
 
     if mode == "root":
         root = payload["root"]
-        lines = render_snapshot_header(snap, f"课题证据包：{root['title'] or '(无标题)'}（`{root['noteid']}`）")
+        lines = render_source_header(source, f"课题证据包：{root['title'] or '(无标题)'}（`{root['noteid']}`）")
         tags = " ".join(root["hashtags"]) if root["hashtags"] else "无"
         lines += [
             f"- 角色：`{root['role']}`｜标签：{tags}｜子卡：{payload['cardCount']} 张｜相关关系：{payload['relationCount']} 条",
@@ -456,11 +443,13 @@ def render_markdown(payload):
                 f"{src_label} (`{rel['owner_noteid'][:8]}`) "
                 f"{rel['arrow']} {tgt_label} (`{rel['target_noteid'][:8]}`){qual}"
             )
+        if payload.get("imageCandidates"):
+            lines += render_image_candidates_section(payload)
         return "\n".join(lines) + "\n"
 
     if mode == "note":
         note = payload["note"]
-        lines = render_snapshot_header(snap, f"卡片详情：{note['title'] or '(无标题)'}（`{note['noteid']}`）")
+        lines = render_source_header(source, f"卡片详情：{note['title'] or '(无标题)'}（`{note['noteid']}`）")
         path_str = " / ".join(p["title"] for p in payload["pathNodes"])
         tags = " ".join(note["hashtags"]) if note["hashtags"] else "无"
         lines += [
@@ -504,11 +493,13 @@ def render_markdown(payload):
             )
         if not payload["outboundRelations"] and not payload["inboundRelations"]:
             lines.append("- （暂无关系边）")
+        if payload.get("imageCandidates"):
+            lines += render_image_candidates_section(payload)
         return "\n".join(lines) + "\n"
 
-    lines = render_snapshot_header(
-        snap,
-        f"离线搜索：{payload['keyword']}（命中 {payload['totalMatches']} 条，展示前 {len(payload['results'])} 条）",
+    lines = render_source_header(
+        source,
+        f"知识树搜索：{payload['keyword']}（命中 {payload['totalMatches']} 条，展示前 {len(payload['results'])} 条）",
     )
     lines.append("")
     if not payload["results"]:
@@ -524,6 +515,28 @@ def render_markdown(payload):
     return "\n".join(lines) + "\n"
 
 
+def render_image_candidates_section(payload):
+    """Render candidate image metadata (and staging paths if staged) for Markdown output."""
+    cands = payload.get("imageCandidates") or []
+    lines = ["", "### 原子卡关联图片候选", ""]
+    staging = payload.get("imageStaging")
+    if staging:
+        lines.append(f"- 暂存评审目录：`{staging['stagingDir']}`")
+        lines.append(f"- 评审清单：`{staging['reviewMarkdownPath']}`")
+        lines.append(f"- Manifest：`{staging['manifestPath']}`")
+        lines.append("")
+    for c in cands:
+        origin_label = "源卡穿透" if c.get("originType") == "source_card" else "卡片自身"
+        occ = "｜去遮挡底图(`base`)" if c.get("hasOcclusion") else ""
+        ocr = f"｜OCR：{' '.join(c['ocrText'].split())[:60]}" if c.get("ocrText") else ""
+        staged = f"｜暂存：`{c['stagedPath']}`" if c.get("stagedPath") else ""
+        lines.append(
+            f"- `{c['candidateId']}` **{c.get('cardTitle') or c['cardNoteId'][:8]}** "
+            f"(`{c['kind']}` / {origin_label}{occ}) → `{c['obsidianFilename']}`{ocr}{staged}"
+        )
+    return lines
+
+
 def format_candidates(candidates):
     return "\n".join(
         f"  - {n['noteid']}  {(n.get('title') or '(无标题)').strip()}"
@@ -533,11 +546,10 @@ def format_candidates(candidates):
 
 def main(argv=None):
     sync_check.configure_utf8_stdio()
-    ap = argparse.ArgumentParser(description="只读查询 MarginNote 离线知识树快照")
-    ap.add_argument("--vault", help="Obsidian vault 根目录路径")
-    ap.add_argument("--snapshot-dir", help="离线快照目录路径（默认：<vault>/.mn-snapshot）")
-    ap.add_argument("--moc-json", help="显式指定 moc-index.json 路径")
-    ap.add_argument("--rel-json", help="显式指定 relations.json 路径")
+    ap = argparse.ArgumentParser(description="只读实时查询 MarginNote 知识树并提取课题证据包")
+    ap.add_argument("--study-set", default="知识树", help="MarginNote 学习集名称（默认：知识树）")
+    ap.add_argument("--moc-json", help="同一次在线会话中刚生成的 moc-index.json 路径（可选）")
+    ap.add_argument("--rel-json", help="同一次在线会话中刚生成的 relations.json 路径（可选）")
 
     mode_group = ap.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--list-roots", action="store_true", help="列出所有非 inbox 顶层根")
@@ -547,19 +559,21 @@ def main(argv=None):
 
     ap.add_argument("--limit", type=int, default=20, help="--search 最多返回条数（默认：20）")
     ap.add_argument("--include-inbox", action="store_true", help="--search 时包含 inbox 内卡片")
+    ap.add_argument("--with-images", action="store_true", help="在 --root / --note 模式下识别卡片及源卡关联图片")
+    ap.add_argument("--stage-images-dir", help="将识别到的候选图片下载暂存到指定目录（隐含 --with-images）")
+    ap.add_argument("--image-max-edge", type=int, default=2048, help="暂存图片最长边限制（默认：2048）")
     ap.add_argument("--json-out", help="将结构化查询结果写入 JSON 文件")
     args = ap.parse_args(argv)
 
-    moc_data, rel_data, snap_meta, _ = resolve_snapshot_files(
-        vault_arg=args.vault,
-        snapshot_dir_arg=args.snapshot_dir,
+    moc_data, rel_data, source_meta = load_live_indices(
+        study_set=args.study_set,
         moc_json_arg=args.moc_json,
         rel_json_arg=args.rel_json,
     )
     graph = sync_check.build_mn_graph(moc_data, rel_data)
 
     if args.list_roots:
-        payload = query_list_roots(graph, snap_meta)
+        payload = query_list_roots(graph, source_meta)
     elif args.root:
         root_node, candidates = select_root(args.root, graph)
         if not root_node:
@@ -571,7 +585,7 @@ def main(argv=None):
             else:
                 print(f"找不到匹配 {args.root!r} 的顶层根。", file=sys.stderr)
             return 1
-        payload = query_root_bundle(root_node, graph, snap_meta)
+        payload = query_root_bundle(root_node, graph, source_meta)
     elif args.note:
         note_node, candidates = select_note(args.note, graph)
         if not note_node:
@@ -583,15 +597,34 @@ def main(argv=None):
             else:
                 print(f"找不到匹配 {args.note!r} 的卡片。", file=sys.stderr)
             return 1
-        payload = query_note_detail(note_node, graph, snap_meta)
+        payload = query_note_detail(note_node, graph, source_meta)
     else:
         payload = query_search(
             args.search,
             graph,
-            snap_meta,
+            source_meta,
             limit=max(1, args.limit),
             include_inbox=args.include_inbox,
         )
+
+    if (args.with_images or args.stage_images_dir) and payload.get("mode") in {"root", "note"}:
+        if payload["mode"] == "root":
+            target_cards = ([payload["root"]] if payload.get("root") else []) + (payload.get("cards") or [])
+        else:
+            target_cards = [payload["note"]] if payload.get("note") else []
+        candidates = card_images.collect_card_image_candidates(target_cards)
+        if args.stage_images_dir:
+            staged = card_images.stage_candidates(
+                candidates, args.stage_images_dir, max_edge=args.image_max_edge
+            )
+            candidates = staged["candidates"]
+            payload["imageStaging"] = {
+                "stagingDir": staged["stagingDir"],
+                "manifestPath": staged["manifestPath"],
+                "reviewMarkdownPath": staged["reviewMarkdownPath"],
+            }
+        payload["imageCount"] = len(candidates)
+        payload["imageCandidates"] = candidates
 
     if args.json_out:
         out_path = Path(args.json_out).expanduser()

@@ -3,13 +3,14 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: preflight-note.sh --note <noteId_or_url> [--note <noteId2> ...] [--inbox-note <noteId_or_url>] [--inbox-study-set <title>] [--inbox-title <title>]
+Usage: preflight-note.sh [--note <noteId_or_url> ...] [--parent <parentNoteId_or_url> ...] [--inbox-note <noteId_or_url>] [--inbox-study-set <title>] [--inbox-title <title>]
 
 Reads existing mn-bridge base/token and performs a read-only preflight check for
 one or more MarginNote source cards (anchor, tree context & siblings, excerpts,
 Reference/Section/Topic metadata, suspicious OCR chars, light-green/orange palette,
-source card color, same-named review deck status, and target Inbox node). Prints
-one compact JSON report.
+source card color, same-named review deck status, and target Inbox node). When
+--parent is given, discovers all direct light-yellow (colorIndex=0) child cards
+under the specified parent node(s). Prints one compact JSON report.
 EOF
 }
 
@@ -22,6 +23,7 @@ clean_note_id() {
 }
 
 declare -a raw_notes=()
+declare -a raw_parents=()
 inbox_note_arg=""
 inbox_study_set="知识树"
 inbox_title="inbox"
@@ -30,6 +32,11 @@ while (($#)); do
     --note)
       [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       raw_notes+=("$2")
+      shift 2
+      ;;
+    --parent)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      raw_parents+=("$2")
       shift 2
       ;;
     --inbox-note)
@@ -60,18 +67,25 @@ while (($#)); do
   esac
 done
 
-[[ ${#raw_notes[@]} -gt 0 ]] || { usage >&2; exit 2; }
+[[ ${#raw_notes[@]} -gt 0 || ${#raw_parents[@]} -gt 0 ]] || { usage >&2; exit 2; }
 command -v curl >/dev/null || { printf 'curl is required\n' >&2; exit 2; }
 command -v jq >/dev/null || { printf 'jq is required\n' >&2; exit 2; }
 
 declare -a note_ids=()
-for item in "${raw_notes[@]}"; do
+for item in ${raw_notes[@]+"${raw_notes[@]}"}; do
   cleaned=$(clean_note_id "$item")
   [[ -n "$cleaned" ]] || continue
   note_ids+=("$cleaned")
 done
 
-[[ ${#note_ids[@]} -gt 0 ]] || { printf 'No valid note IDs provided\n' >&2; exit 2; }
+declare -a parent_ids=()
+for item in ${raw_parents[@]+"${raw_parents[@]}"}; do
+  cleaned=$(clean_note_id "$item")
+  [[ -n "$cleaned" ]] || continue
+  parent_ids+=("$cleaned")
+done
+
+[[ ${#note_ids[@]} -gt 0 || ${#parent_ids[@]} -gt 0 ]] || { printf 'No valid note or parent IDs provided\n' >&2; exit 2; }
 
 config_dir=${MN_BRIDGE_CONFIG_DIR:-"$HOME/.config/mn-bridge"}
 base=$(tr -d '\r\n' < "$config_dir/base")
@@ -132,13 +146,6 @@ http_call() {
   fi
 }
 
-jq -n --args '$ARGS.positional' "${note_ids[@]}" > "$tmp_dir/note-ids.json"
-jq '{noteIds: ., includeComments: true, includeParts: true}' "$tmp_dir/note-ids.json" > "$tmp_dir/batch-req.json"
-http_call "batch-get" POST "/notes/batch-get" "$tmp_dir/batch-res.json" "$tmp_dir/batch-req.json"
-
-http_call "list-decks" GET "/decks" "$tmp_dir/decks.json"
-http_call "list-study-sets" GET "/library/study-sets" "$tmp_dir/study-sets.json"
-
 fetch_study_set_tree() {
   local tid=$1
   local out_file=$2
@@ -167,6 +174,53 @@ fetch_study_set_tree() {
   done
 }
 
+if [[ ${#parent_ids[@]} -gt 0 ]]; then
+  jq -n --args '$ARGS.positional' "${parent_ids[@]}" > "$tmp_dir/parent-ids.json"
+  jq '{noteIds: ., includeComments: false, includeParts: false}' "$tmp_dir/parent-ids.json" > "$tmp_dir/parent-batch-req.json"
+  http_call "discover-parents" POST "/notes/batch-get" "$tmp_dir/parent-batch-res.json" "$tmp_dir/parent-batch-req.json"
+
+  declare -a candidate_child_ids=()
+  while IFS= read -r p_info; do
+    [[ -n "$p_info" ]] || continue
+    p_id=$(jq -r '.noteid' <<<"$p_info")
+    p_tid=$(jq -r '.topicid // empty' <<<"$p_info")
+    [[ -n "$p_tid" ]] || fail_json "Parent note not found or missing topicid: $p_id" "discover-children"
+    if [[ ! -f "$tmp_dir/tree-nodes-$p_tid.json" ]]; then
+      fetch_study_set_tree "$p_tid" "$tmp_dir/tree-nodes-$p_tid.json"
+    fi
+    while IFS= read -r cid; do
+      [[ -n "$cid" ]] || continue
+      candidate_child_ids+=("$cid")
+    done < <(jq -r --arg pid "$p_id" '.[] | select(.parent == $pid) | .noteid' "$tmp_dir/tree-nodes-$p_tid.json")
+  done < <(jq -c '.items[]? | select(.found == true)' "$tmp_dir/parent-batch-res.json")
+
+  if [[ ${#candidate_child_ids[@]} -gt 0 ]]; then
+    jq -n --args '$ARGS.positional' ${candidate_child_ids[@]+"${candidate_child_ids[@]}"} > "$tmp_dir/cand-child-ids.json"
+    jq '{noteIds: ., includeComments: false, includeParts: false}' "$tmp_dir/cand-child-ids.json" > "$tmp_dir/cand-child-req.json"
+    http_call "discover-children-colors" POST "/notes/batch-get" "$tmp_dir/cand-child-res.json" "$tmp_dir/cand-child-req.json"
+    while IFS= read -r ly_id; do
+      [[ -n "$ly_id" ]] || continue
+      already=0
+      for existing in ${note_ids[@]+"${note_ids[@]}"}; do
+        if [[ "$existing" == "$ly_id" ]]; then
+          already=1
+          break
+        fi
+      done
+      [[ "$already" -eq 0 ]] && note_ids+=("$ly_id")
+    done < <(jq -r '.items[]? | select(.found == true and ((.hidden // false) | not) and ((.flashcard // false) | not) and ((.metadata.colorIndex // null) == 0)) | .noteid' "$tmp_dir/cand-child-res.json")
+  fi
+
+  [[ ${#note_ids[@]} -gt 0 ]] || fail_json "No light-yellow (colorIndex=0) child cards found under specified --parent" "discover-children"
+fi
+
+jq -n --args '$ARGS.positional' ${note_ids[@]+"${note_ids[@]}"} > "$tmp_dir/note-ids.json"
+jq '{noteIds: ., includeComments: true, includeParts: true}' "$tmp_dir/note-ids.json" > "$tmp_dir/batch-req.json"
+http_call "batch-get" POST "/notes/batch-get" "$tmp_dir/batch-res.json" "$tmp_dir/batch-req.json"
+
+http_call "list-decks" GET "/decks" "$tmp_dir/decks.json"
+http_call "list-study-sets" GET "/library/study-sets" "$tmp_dir/study-sets.json"
+
 printf '{}\n' > "$tmp_dir/palettes-map.json"
 printf '{}\n' > "$tmp_dir/trees-map.json"
 
@@ -178,7 +232,9 @@ while IFS= read -r topic_id; do
     "$tmp_dir/palettes-map.json" "$tmp_dir/palette-$topic_id.json" \
     > "$tmp_dir/palettes-map.tmp" && mv "$tmp_dir/palettes-map.tmp" "$tmp_dir/palettes-map.json"
 
-  fetch_study_set_tree "$topic_id" "$tmp_dir/tree-nodes-$topic_id.json"
+  if [[ ! -f "$tmp_dir/tree-nodes-$topic_id.json" ]]; then
+    fetch_study_set_tree "$topic_id" "$tmp_dir/tree-nodes-$topic_id.json"
+  fi
 
   jq -s --arg tid "$topic_id" '.[0] * {($tid): .[1]}' \
     "$tmp_dir/trees-map.json" "$tmp_dir/tree-nodes-$topic_id.json" \
@@ -325,8 +381,14 @@ jq -nc \
   def has_sec: test("- \\*Section\\*(：|:)");
   def has_top: test("- \\*Topic\\*(：|:)");
   def is_complete_meta: has_ref and has_sec and has_top;
+  def extract_ref:
+    (capture("- \\*Reference\\*(?:：|:)\\s*(?<val>[^\\r\\n]+)").val // "") | gsub("^\\s+|\\s+$"; "");
   def extract_section:
     (capture("- \\*Section\\*(?:：|:)\\s*(?<val>[^\\r\\n]+)").val // "") | gsub("^\\s+|\\s+$"; "");
+  def extract_years:
+    [scan("(?:19|20)[0-9]{2}")] | unique;
+  def extract_tokens:
+    ascii_downcase | gsub("#[0-9]+\\s*$"; "") | [scan("[a-z]{3,}|[\\u4e00-\\u9fff]{2,}")] | unique;
   def scan_suspicious($texts):
     [
       $texts[]
@@ -385,12 +447,14 @@ jq -nc \
                 [ $nodes[] | select((.parent // null) == ($self.parent // null)) ] as $peers
                 | ($peers | map(.noteid) | index($nid)) as $idx
                 | if $idx != null then
-                    ($peers[(if $idx - 2 > 0 then $idx - 2 else 0 end):$idx] | map({noteid, title, preview, position: "before"}))
-                    + ($peers[($idx + 1):($idx + 3)] | map({noteid, title, preview, position: "after"}))
+                    ($peers[(if $idx - 2 > 0 then $idx - 2 else 0 end):$idx] | map({noteid, title, preview, colorIndex: (.metadata.colorIndex // null), position: "before"}))
+                    + ($peers[($idx + 1):($idx + 3)] | map({noteid, title, preview, colorIndex: (.metadata.colorIndex // null), position: "after"}))
                   else [] end
               else [] end
             ) as $siblings
-          | [ $item.texts[]? | select(.excerpt == true) | {noteid, index, text} ] as $excerpts
+          | [ $item.parts[]? | select((.kind == "excerpt_image" or .kind == "image") and ((.noteid // "") != "")) | {noteid, index, contentId: (.contentId // null), width: (.width // null), height: (.height // null), ocrText: (.ocrText // "")} ] as $excerpt_images
+          | [ $excerpt_images[] | .noteid ] as $img_ids
+          | [ $item.texts[]? | select(.excerpt == true) | (.noteid // null) as $enid | {noteid, index, text} + (if ($enid != null and ($img_ids | index($enid) != null)) then {isImageOcr: true} else {} end) ] as $excerpts
           | [ $item.texts[]? | select(.excerpt == false) | {index, text} ] as $comments
           | ([ $comments[] | select(.text | has_ref) ][0].text // "") as $meta_text
           | ($meta_text != "") as $meta_found
@@ -398,6 +462,19 @@ jq -nc \
           | ($meta_text | has_sec) as $has_sec
           | ($meta_text | has_top) as $has_top
           | ($meta_found and $has_ref and $has_sec and $has_top) as $meta_complete
+          | ($item.reference.sourceNotebook.title // "") as $src_nb
+          | ($meta_text | extract_ref) as $ref_val
+          | (
+              if ($src_nb != "" and $ref_val != "") then
+                ($ref_val | extract_years) as $ref_years
+                | ($src_nb | extract_years) as $nb_years
+                | ($ref_val | extract_tokens) as $ref_tokens
+                | ($src_nb | extract_tokens) as $nb_tokens
+                | (($ref_years | length) > 0 and ($nb_years | length) > 0 and (($ref_years - $nb_years) | length) == ($ref_years | length)) as $year_conflict
+                | (($ref_tokens | length) > 0 and ($nb_tokens | length) > 0 and (($ref_tokens - $nb_tokens) | length) == ($ref_tokens | length)) as $token_conflict
+                | (($year_conflict or $token_conflict) | not)
+              else null end
+            ) as $ref_matches_source
           | (if $meta_complete then null else (
               [
                 $siblings[] as $s
@@ -424,6 +501,7 @@ jq -nc \
           | ([
               (if ($anchor_ok | not) then "缺少可用文档页面锚点（bookmd5 或 page 缺失）" else empty end),
               (if ($meta_complete | not) then "缺少完整 Reference / Section / Topic 元数据评论" else empty end),
+              (if $ref_matches_source == false then "*Reference*（\($ref_val)）与源文档笔记本（\($src_nb)）明显不一致，疑似放错子脑图，建议先核对/迁移源卡并更正元数据" else empty end),
               (if ($light_green_ok | not) then "色板 colorIndex=1 不是默认浅绿色 #BEFFBE（当前为 \($c1_hex)）" else empty end),
               (if ($orange_ok | not) then "色板 colorIndex=8 不是默认橙色 #FF8000（当前为 \($c8_hex)）" else empty end),
               (if $review_deck.status == "missing" then "学习集「\($ss_title)」缺少唯一同名复习卡组，全量入组需指定 --deck-id / reviewDeckId 或显式 --skip-review-deck" elif $review_deck.status == "duplicate" then "存在 \($deck_matches) 个同名复习卡组「\($ss_title)」，全量入组需指定 --deck-id / reviewDeckId 或显式 --skip-review-deck" else empty end),
@@ -454,6 +532,7 @@ jq -nc \
                 siblings: $siblings
               },
               excerpts: $excerpts,
+              excerptImages: $excerpt_images,
               comments: $comments,
               metadata: {
                 found: $meta_found,
@@ -461,6 +540,8 @@ jq -nc \
                 hasSection: $has_sec,
                 hasTopic: $has_top,
                 complete: $meta_complete,
+                sourceNotebookTitle: (if $src_nb != "" then $src_nb else null end),
+                referenceMatchesSource: $ref_matches_source,
                 text: (if $meta_found then $meta_text else null end),
                 adjacentCandidate: $adj_meta
               },

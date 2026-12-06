@@ -24,12 +24,12 @@ argument-hint: "目标学习集或待体检领域范围（默认：知识树非 
 - 若用户指定了领域、学科标签、或由 `ob-theme-review` 带回的结构缺口主题，优先聚焦该范围；
 - 否则扫描整个 `知识树`（默认**绝对排除 `inbox` 子树**）。
 
-通过 `mn-bridge` 验证连接后，调用 `mn-zettelkasten` 的只读索引脚本采集当前全库快照，再运行体检脚本生成量化报告与 HTML 视图（输出到可写目录或 `$TMPDIR`，不污染技能目录）：
+通过 `mn-bridge` 验证连接后，调用 `mn-zettelkasten` 的只读索引脚本实时采集当前全库数据，再运行体检脚本生成量化报告与 HTML 视图（输出到 `$TMPDIR` 等临时工作目录，不污染技能目录，也不生成离线快照）：
 
 ```sh
-python3 ../mn-zettelkasten/scripts/mn_moc_index.py --study-set 知识树 --out <work_dir>
-python3 ../mn-zettelkasten/scripts/mn_relation_index.py --study-set 知识树 --out <work_dir>
-python3 scripts/mn_audit_scan.py \
+python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_moc_index.py --study-set 知识树 --out <work_dir>
+python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_relation_index.py --study-set 知识树 --out <work_dir>
+python3 ~/.gemini/config/skills/mn-audit/scripts/mn_audit_scan.py \
   --moc-json <work_dir>/moc-index.json \
   --rel-json <work_dir>/relations.json \
   --json-out <work_dir>/audit-report.json \
@@ -73,11 +73,11 @@ python3 scripts/mn_audit_scan.py \
 - 若批次包含脚本未覆盖的扩展写入（如双侧改写源卡正文、清理历史标签），仍必须逐项满足同等门禁：
   1. 写前为 `知识树` 及**所有受影响源学习集**创建并校验 `restorable: true` 版本点；
   2. 执行前先跑程序化断言校验（UUID 存在性、颜色只读、`inbox` 零触碰、关系语法合法）；
-  3. 写后重跑 `mn_moc_index.py`、`mn_relation_index.py`、`mn_audit_scan.py` 全库对账并记录执行回执，**并在每批写入 `知识树` 完成后自动刷新 `<vault>/.mn-snapshot/` 离线快照**：若通过 `apply_zettelkasten_plan.py --confirm` 执行，核对回执中的 `snapshotExport.ok == true`；若使用了 `apply_zettelkasten_plan.py` 之外的扩展写入（如双侧改写源卡正文或清理历史标签），在写后重索引完成时立即显式运行 `python3 ../mn-zettelkasten/scripts/mn_export_snapshot.py`。若本地存在 Obsidian vault，可顺手跑一次只读影响面检查（`python3 ../ob-topic-output/scripts/ob_mn_sync_check.py --moc-json <work_dir>/moc-index.json --rel-json <work_dir>/relations.json --roots <本批变动根UUID...>`），把重构造成的失效引用、新增生长及受影响 `04_Project` 项目附在回执末尾（绝不在本 skill 内写入 Obsidian）。
+  3. 写后重跑 `mn_moc_index.py`、`mn_relation_index.py`、`mn_audit_scan.py` 全库对账并记录执行回执（知识树严格以 MarginNote 实时数据为准，不生成离线快照）。若本地存在 Obsidian vault，可顺手复用本次刚采集的实时索引跑一次只读影响面检查（`python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_mn_sync_check.py --moc-json <work_dir>/moc-index.json --rel-json <work_dir>/relations.json --roots <本批变动根UUID...>`），把重构造成的失效引用、新增生长及受影响 `04_Project` 项目附在回执末尾（绝不在本 skill 内写入 Obsidian）。
 - 遇到新建顶层根时，优先使用 `apply_zettelkasten_plan.py` 的 `createTopRoots` 直接落于顶层；仅在拆出**已有**嵌套根（`notes/move` 不支持 `parent: null`）时，才在批次台账中记录临时中转根与待拖出清单。
 
 ### 3.4 侧效沉淀（保持规范与决策常青）
 - 批次中新增了受控学科标签 → 经用户确认后同步更新 [../mn-zettelkasten/references/discipline-tags.md](../mn-zettelkasten/references/discipline-tags.md)。
 - 用户以长期架构理由否决了某类告警（如保留空骨架根作为原生标题链接目标）→ 记录在追踪台账的“架构豁免”段落，后续体检显式跳过同类重复建议。
 
-**完成条件**：选定批次已通过写后全库重索引验收，`<vault>/.mn-snapshot/` 离线快照已刷新并回执确认，版本点、执行回执、手建链接清单与规范变更均已落账。
+**完成条件**：选定批次已通过写后全库重索引验收，版本点、执行回执、手建链接清单与规范变更均已落账。

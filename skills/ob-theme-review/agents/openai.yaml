@@ -1,5 +1,5 @@
 interface:
-  display_name: "OB 主题复习"
-  short_description: "在 Obsidian 课题中检索、解释并定位理解缺口"
+  display_name: "OB 主题思辨与涌现"
+  short_description: "开卷压力测试、跨课题对撞与项目投射，激发新闪念与知识涌现"
 policy:
   allow_implicit_invocation: false

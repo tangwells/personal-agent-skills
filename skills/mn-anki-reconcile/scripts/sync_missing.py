@@ -28,7 +28,7 @@ EXPECTED_FIELDS = [
     "TextFront",
     "MNMindMap",
 ]
-UNSUPPORTED_PART_KINDS = {"image", "blank_image", "ink", "audio", "video"}
+SUPPORTED_PART_KINDS = {"text", "excerpt_image"}
 BOLD_CLOZE_RE = re.compile(r"\*\*([^*\n]+?)\*\*")
 CHOICE_EXPLANATION_RE = re.compile(r"\n\s*解析[：:]")
 TAG_RE = re.compile(r"<[^>]+>")
@@ -103,8 +103,17 @@ def doc_titles_by_study_sets(mn, topic_ids):
     return doc_titles
 
 
+MIME_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
 def unsupported_reasons(card_note, source_note):
-    """Fail closed when either note carries media, occlusions, blanks, or ink."""
+    """Fail closed when either note carries unsupported media, occlusions, blanks, or ink."""
     reasons = []
     for label, note in (("card", card_note), ("source", source_note)):
         if note.get("hasBlank"):
@@ -113,8 +122,10 @@ def unsupported_reasons(card_note, source_note):
             reasons.append("%s:hasInk" % label)
         for part in note.get("parts") or []:
             kind = part.get("kind")
-            if kind in UNSUPPORTED_PART_KINDS:
-                reasons.append("%s:part:%s" % (label, kind))
+            if kind not in SUPPORTED_PART_KINDS:
+                reasons.append("%s:part:%s" % (label, kind or "unknown"))
+            elif kind == "excerpt_image" and not part.get("contentPath"):
+                reasons.append("%s:part:excerpt_image_missing_path" % label)
     return sorted(set(reasons))
 
 
@@ -137,10 +148,19 @@ def wrap_noteblock(inner_html):
 
 
 def extract_source_parts(source_note):
+    parts = source_note.get("parts") or []
+    excerpt_images = [p for p in parts if p.get("kind") == "excerpt_image"]
+    image_indices = {
+        p.get("index")
+        for p in excerpt_images
+        if p.get("index") is not None
+    }
     texts = source_note.get("texts") or []
     body_blocks = []
     meta_blocks = []
     for item in texts:
+        if item.get("index") in image_indices:
+            continue
         txt = (item.get("text") or "").strip()
         if not txt:
             continue
@@ -150,11 +170,11 @@ def extract_source_parts(source_note):
             meta_blocks.append(txt)
         elif not body_blocks:
             body_blocks.append(txt)
-    if not body_blocks:
+    if not body_blocks and not excerpt_images:
         raise reconcile.ReconcileError(
             "Source note %s has no body text" % source_note.get("noteid")
         )
-    return "\n\n".join(body_blocks), "\n".join(meta_blocks).strip()
+    return "\n\n".join(body_blocks), "\n".join(meta_blocks).strip(), excerpt_images
 
 
 def build_meta_html(meta_text):
@@ -182,11 +202,37 @@ def build_mnlink(source_note, doc_titles):
     )
 
 
+def build_excerpt_image_refs(source_note, excerpt_images):
+    sid = source_note["noteid"].upper()
+    refs = []
+    for idx, part in enumerate(excerpt_images):
+        ext = MIME_TO_EXT.get((part.get("mimeType") or "").lower(), ".png")
+        content_id = part.get("contentId") or ("idx%s" % part.get("index", idx))
+        filename = "mn_%s_%s%s" % (
+            reconcile.safe_filename(sid),
+            reconcile.safe_filename(content_id),
+            ext,
+        )
+        refs.append(
+            {
+                "filename": filename,
+                "contentPath": part["contentPath"],
+                "mimeType": part.get("mimeType") or "image/png",
+            }
+        )
+    return refs
+
+
 def render_fields(card_note, source_note, doc_titles):
     """Map an MN review card + source card into MarginNote3New's 9 fields."""
-    source_body, meta_text = extract_source_parts(source_note)
+    source_body, meta_text, excerpt_images = extract_source_parts(source_note)
     meta_html = build_meta_html(meta_text)
     mnlink = build_mnlink(source_note, doc_titles)
+    media_refs = build_excerpt_image_refs(source_note, excerpt_images)
+    images_html = "".join(
+        '<br/><img src="%s"/>' % html.escape(ref["filename"], quote=True)
+        for ref in media_refs
+    )
 
     card_texts = card_note.get("texts") or []
     card_is_auto = any(t.get("excerpt") for t in card_texts)
@@ -211,8 +257,10 @@ def render_fields(card_note, source_note, doc_titles):
             card_type = "cloze"
         front_html = wrap_noteblock(meta_html)
         cloze_front = to_cloze_html(front_source) + "<br/>"
+        if card_type == "cloze" and images_html:
+            cloze_front += images_html
         back_html = wrap_noteblock(meta_html)
-        cloze_back = to_cloze_html(source_body) + "<br/>"
+        cloze_back = to_cloze_html(source_body) + "<br/>" + images_html
     else:
         card_front = non_empty_card_texts[0]
         if BOLD_CLOZE_RE.search(card_front):
@@ -220,7 +268,7 @@ def render_fields(card_note, source_note, doc_titles):
             front_html = wrap_noteblock(meta_html)
             cloze_front = to_cloze_html(card_front) + "<br/>"
             back_html = wrap_noteblock(meta_html)
-            cloze_back = to_cloze_html(source_body) + "<br/>"
+            cloze_back = to_cloze_html(source_body) + "<br/>" + images_html
         else:
             card_type = "qa"
             front_html = wrap_noteblock(
@@ -228,7 +276,7 @@ def render_fields(card_note, source_note, doc_titles):
             )
             cloze_front = ""
             back_html = wrap_noteblock(meta_html)
-            cloze_back = to_cloze_html(source_body) + "<br/>"
+            cloze_back = to_cloze_html(source_body) + "<br/>" + images_html
 
     fields = [
         front_html,   # Front
@@ -241,7 +289,7 @@ def render_fields(card_note, source_note, doc_titles):
         "",           # TextFront
         "",           # MNMindMap
     ]
-    return card_type, fields, has_math
+    return card_type, fields, has_math, media_refs
 
 
 def compute_sfld_csum(front_html):
@@ -305,7 +353,7 @@ def _locate_model_in_col(models):
     )
 
 
-def build_apkg(template_apkg, deck_name, rendered_items, out_apkg, expected_model_id=None):
+def build_apkg(template_apkg, deck_name, rendered_items, out_apkg, expected_model_id=None, media_files=None):
     """Build an incremental APKG reusing MarginNote3New with mod strictly < local mod."""
     out_path = Path(out_apkg)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -423,13 +471,24 @@ def build_apkg(template_apkg, deck_name, rendered_items, out_apkg, expected_mode
         finally:
             con.close()
 
+        media_map = {}
+        media_entries = []
+        for media_idx, (filename, raw_bytes) in enumerate(sorted((media_files or {}).items())):
+            arc_name = str(media_idx)
+            media_map[arc_name] = filename
+            entry_path = Path(temp_dir) / arc_name
+            entry_path.write_bytes(raw_bytes)
+            media_entries.append((entry_path, arc_name))
+
         media_path = Path(temp_dir) / "media"
-        media_path.write_text("{}", encoding="utf-8")
+        media_path.write_text(json.dumps(media_map, ensure_ascii=False), encoding="utf-8")
 
         tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
         with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
             for extra in extra_members:
                 zout.write(Path(temp_dir) / extra, extra)
+            for entry_path, arc_name in media_entries:
+                zout.write(entry_path, arc_name)
             zout.write(db_path, db_member)
             zout.write(media_path, "media")
         shutil.move(str(tmp_out), str(out_path))
@@ -524,7 +583,7 @@ def prepare_deck_sync(mn, plan, mn_title, doc_titles=None, pilot=False):
             )
             continue
 
-        card_type, fields, has_math = render_fields(
+        card_type, fields, has_math, media_refs = render_fields(
             card_note, source_note, doc_titles
         )
         type_counts[card_type] = type_counts.get(card_type, 0) + 1
@@ -537,6 +596,7 @@ def prepare_deck_sync(mn, plan, mn_title, doc_titles=None, pilot=False):
                 "cardType": card_type,
                 "fields": fields,
                 "hashtags": source_note.get("hashtags") or [],
+                "mediaRefs": media_refs,
             }
         )
 
@@ -623,6 +683,8 @@ def main():
             "readyTypes": dp["typeCounts"],
             "skippedUnsupported": len(dp["skippedUnsupported"]),
             "mathNotice": len(dp["mathNotice"]),
+            "excerptImageCards": sum(1 for item in dp["ready"] if item.get("mediaRefs")),
+            "excerptImageCount": sum(len(item.get("mediaRefs") or []) for item in dp["ready"]),
         }
         for mn_title, dp in deck_plans.items()
     }
@@ -673,12 +735,19 @@ def main():
                 reconcile.safe_filename(dp["ankiTitle"]),
             )
         )
+        media_files = {}
+        for item in dp["ready"]:
+            for ref in item.get("mediaRefs") or []:
+                fname = ref["filename"]
+                if fname not in media_files:
+                    media_files[fname] = mn.get_bytes(ref["contentPath"])
         pkg_info = build_apkg(
             template_apkg,
             dp["ankiTitle"],
             dp["ready"],
             str(out_apkg),
             expected_model_id=baseline["modelId"],
+            media_files=media_files,
         )
         res = anki.call("importPackage", path=pkg_info["outApkg"])
         if res is not True:

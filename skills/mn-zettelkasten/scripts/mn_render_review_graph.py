@@ -148,7 +148,6 @@ def build_graph_data(moc, rel, inbox, plan=None, receipt=None, new_roots_arg=Non
         })
 
     deleted_count = len((plan or {}).get("deleteDuplicateRefs") or [])
-    snapshot_at = ((receipt or {}).get("snapshotExport") or {}).get("exportedAt", "")
 
     return {
         "meta": {
@@ -161,7 +160,6 @@ def build_graph_data(moc, rel, inbox, plan=None, receipt=None, new_roots_arg=Non
             "newRootsCount": len(new_roots),
             "deletedCount": deleted_count,
             "inboxRemaining": len(inbox_status),
-            "snapshotAt": snapshot_at,
         },
         "nodes": nodes_out,
         "treeEdges": tree_edges,

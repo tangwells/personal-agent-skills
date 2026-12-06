@@ -16,7 +16,6 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-import mn_export_snapshot  # noqa: E402
 from audit_zettelkasten_plan import (  # noqa: E402
     DEFAULT_DISCIPLINE_TAGS,
     audit_plan,
@@ -77,57 +76,12 @@ def take_snapshots(base, token, study_set_id, source_study_set_titles):
     return snapshots
 
 
-def maybe_refresh_snapshot(
-    study_set,
-    verified,
-    dry_run=False,
-    confirm=False,
-    skip_snapshot=False,
-    vault_arg=None,
-    exporter_mod=None,
-):
-    """Refresh <vault>/.mn-snapshot/ automatically after verified writes to 知识树."""
-    if dry_run or not confirm:
-        return {"attempted": False, "skipped": True, "reason": "dry-run"}
-    if skip_snapshot:
-        return {"attempted": False, "skipped": True, "reason": "--no-snapshot"}
-    if study_set != "知识树":
-        return {"attempted": False, "skipped": True, "reason": f"非知识树学习集（{study_set}）"}
-    if not verified:
-        return {"attempted": False, "skipped": True, "reason": "写后回读验收未通过，暂不刷新快照"}
-
-    exporter = exporter_mod or mn_export_snapshot
-    try:
-        vault = exporter.resolve_vault(vault_arg)
-    except SystemExit as exc:
-        return {"attempted": False, "skipped": True, "reason": str(exc)}
-
-    out_dir = vault / ".mn-snapshot"
-    try:
-        meta, total_bytes = exporter.export_snapshot(study_set, out_dir)
-    except (SystemExit, Exception) as exc:
-        return {"attempted": True, "ok": False, "outDir": str(out_dir), "error": str(exc)}
-
-    return {
-        "attempted": True,
-        "ok": True,
-        "outDir": str(out_dir),
-        "exportedAt": meta["exportedAt"],
-        "nodeCount": meta["nodeCount"],
-        "topRootCount": meta["topRootCount"],
-        "relationCount": meta["relationCount"],
-        "sizeKB": round(total_bytes / 1024.0, 1),
-    }
-
-
 def apply_plan(
     plan,
     study_set_title,
     discipline_tags_path,
     dry_run=False,
     confirm=False,
-    skip_snapshot=False,
-    vault_arg=None,
 ):
     discipline_tags = load_discipline_tags(discipline_tags_path)
     target_ss_title = plan.get("studySet") or study_set_title
@@ -466,14 +420,6 @@ def apply_plan(
         },
         "readbackMismatches": readback_mismatches,
     }
-    receipt["snapshotExport"] = maybe_refresh_snapshot(
-        target_ss_title,
-        receipt["verified"],
-        dry_run=dry_run,
-        confirm=confirm,
-        skip_snapshot=skip_snapshot,
-        vault_arg=vault_arg,
-    )
     return receipt, 0 if receipt["verified"] else 1
 
 
@@ -484,8 +430,6 @@ def main(argv):
     ap.add_argument("--discipline-tags", default=DEFAULT_DISCIPLINE_TAGS)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--confirm", action="store_true")
-    ap.add_argument("--no-snapshot", action="store_true", help="跳过写入成功后的 <vault>/.mn-snapshot/ 自动刷新")
-    ap.add_argument("--vault", help="Obsidian vault 根目录路径（用于自动刷新离线快照）")
     args = ap.parse_args(argv)
 
     with open(args.plan, encoding="utf-8") as fh:
@@ -496,8 +440,6 @@ def main(argv):
         args.discipline_tags,
         dry_run=args.dry_run,
         confirm=args.confirm,
-        skip_snapshot=args.no_snapshot,
-        vault_arg=args.vault,
     )
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return code

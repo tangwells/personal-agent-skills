@@ -1117,6 +1117,8 @@ if __name__ == "__main__":
     ap.add_argument("--with-anki", action="store_true", help="额外导出/剥大纲/导入 Anki")
     ap.add_argument("--outdir", default=os.path.join(os.getcwd(), "outputs", "anki"))
     ap.add_argument("--state", default=os.path.join(os.getcwd(), "mn-review-collect-state.json"))
+    ap.add_argument("--verbose", action="store_true",
+                    help="输出全部已完成卡明细（默认省略 alreadyDone 行以精简输出）")
     args = ap.parse_args()
     result = run(set(args.only), args.exclude, parse_colors(args.colors),
                  args.deck, args.dry_run, args.force_colors, args.with_anki,
@@ -1125,4 +1127,14 @@ if __name__ == "__main__":
                  plugin_dir=args.plugin_dir,
                  confirm_remove_done=args.confirm_remove_done,
                  remove_orange=not args.keep_orange)
+    if not args.verbose and isinstance(result.get("orange"), dict) and "rows" in result["orange"]:
+        result = dict(result)
+        orange_copy = dict(result["orange"])
+        all_rows = orange_copy["rows"]
+        kept_rows = [r for r in all_rows if not r.get("alreadyDone")]
+        omitted = len(all_rows) - len(kept_rows)
+        orange_copy["rows"] = kept_rows
+        if omitted:
+            orange_copy["alreadyDoneRowsOmitted"] = omitted
+        result["orange"] = orange_copy
     print(json.dumps(result, ensure_ascii=False, indent=1))

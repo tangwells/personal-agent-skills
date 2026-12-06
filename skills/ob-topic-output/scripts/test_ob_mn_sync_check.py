@@ -428,49 +428,124 @@ aliases:
              mock.patch("pathlib.Path.cwd", return_value=other_cwd):
             self.assertEqual(sync_check.resolve_vault(None), self.vault.resolve())
 
-    def test_auto_offline_fallback_and_stale_warning(self):
-        snap_dir = self.vault / ".mn-snapshot"
-        snap_dir.mkdir()
-        (snap_dir / "moc-index.json").write_text(
+    def test_missing_bridge_credentials_fails_fast_without_offline_fallback(self):
+        # Even if a legacy .mn-snapshot directory exists on disk, never fall back to it
+        legacy_dir = self.vault / ".mn-snapshot"
+        legacy_dir.mkdir()
+        (legacy_dir / "moc-index.json").write_text(
             json.dumps(make_moc_data(), ensure_ascii=False), encoding="utf-8"
         )
-        (snap_dir / "relations.json").write_text(
+        (legacy_dir / "relations.json").write_text(
             json.dumps(make_rel_data(), ensure_ascii=False), encoding="utf-8"
         )
-        stale_ts = (datetime.datetime.now().astimezone() - datetime.timedelta(days=20)).isoformat(
-            timespec="seconds"
+
+        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=False):
+            with self.assertRaises(SystemExit) as ctx:
+                sync_check.resolve_data_source(None, None)
+        self.assertIn("MarginNote Bridge 凭据", str(ctx.exception))
+
+    def test_live_bridge_mode_selected_when_credentials_exist(self):
+        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=True):
+            moc_path, rel_path, info = sync_check.resolve_data_source(None, None)
+        self.assertIsNone(moc_path)
+        self.assertIsNone(rel_path)
+        self.assertEqual(info["mode"], "live-bridge")
+
+    def test_evergreen_status_parsed_and_rendered(self):
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 过拟合
+状态: 生长中
+创建: 2026-11-22
+更新: 2026-12-04
+---
+# 过拟合
+
+> **MarginNote 入口**：[过拟合](marginnote4app://note/{ROOT_A})
+
+## 过拟合本质上是模型复杂度相对数据规模与噪声的失衡
+""",
+            encoding="utf-8",
         )
-        (snap_dir / "snapshot-meta.json").write_text(
-            json.dumps({"schemaVersion": 1, "studySet": "知识树", "exportedAt": stale_ts}),
+        (self.vault / "05_Study" / "S26Q4_002.md").write_text(
+            """---
+tags:
+  - doing
+aliases:
+  - 正则化
+状态: 雏形
+创建: 2026-12-04
+更新: 2026-12-04
+---
+# 正则化
+""",
             encoding="utf-8",
         )
 
-        # Auto-fallback when Bridge credentials are absent
-        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=False):
-            moc_path, rel_path, info = sync_check.resolve_data_source(self.vault, None, None)
-        self.assertEqual(Path(moc_path), snap_dir / "moc-index.json")
-        self.assertEqual(Path(rel_path), snap_dir / "relations.json")
-        self.assertEqual(info["mode"], "offline-snapshot-auto")
+        report = self.run_check()
+        self.assertEqual(len(report["tier1"]), 1)
+        self.assertEqual(report["tier1"][0]["status"], "生长中")
+        self.assertEqual(len(report["tier2"]), 1)
+        self.assertEqual(report["tier2"][0]["status"], "雏形")
 
-        # Explicit --offline CLI run emits stale snapshot notice in Markdown and data_source in JSON
-        json_out = self.root / "offline-report.json"
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = sync_check.main(
-                ["--vault", str(self.vault), "--offline", "--json-out", str(json_out)]
-            )
-        self.assertEqual(rc, 0)
-        md_out = buf.getvalue()
-        self.assertIn("离线快照", md_out)
-        self.assertIn("快照已超过 20 天", md_out)
-        payload = json.loads(json_out.read_text(encoding="utf-8"))
-        self.assertEqual(payload["data_source"]["mode"], "offline-snapshot")
-        self.assertEqual(payload["data_source"]["age_days"], 20)
+        md = sync_check.render_markdown(report, self.vault, "知识树", None)
+        self.assertIn("**[P0]** `生长中` `05_Study/S26Q4_001.md`", md)
+        self.assertIn("**候选匹配（未绑定 MN）** `doing` `雏形` `05_Study/S26Q4_002.md`", md)
 
-    def test_offline_missing_snapshot_raises_clear_error(self):
-        with self.assertRaises(SystemExit) as ctx:
-            sync_check.main(["--vault", str(self.vault), "--offline"])
-        self.assertIn("离线快照模式缺少必需文件", str(ctx.exception))
+    def test_frontmatter_mn_roots_binding_and_cross_citation_isolation(self):
+        # Block list mn_roots with no top MarginNote 入口 and cross-root atomic citation
+        (self.vault / "05_Study" / "S26Q4_010.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 过拟合
+mn_roots:
+  - {ROOT_A.lower()}
+  - {ROOT_C}
+状态: 生长中
+---
+# 过拟合
+
+## 核心主张
+
+交叉引用外部卡片[^1]。
+
+[^1]: `原文直接支持`｜[L2惩罚项](marginnote4app://note/{CARD_B1})
+""",
+            encoding="utf-8",
+        )
+        # Inline list mn_roots on a 雏形 note with zero footnotes
+        (self.vault / "05_Study" / "S26Q4_011.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 正则化
+mn_roots: [{ROOT_B}]
+状态: 雏形
+---
+# 正则化
+""",
+            encoding="utf-8",
+        )
+
+        report = self.run_check()
+        by_stem = {item["study_stem"]: item for item in report["tier1"]}
+        self.assertEqual(set(by_stem.keys()), {"S26Q4_010", "S26Q4_011"})
+        self.assertEqual(report["tier2"], [])
+
+        sub_010 = [r["noteid"] for r in by_stem["S26Q4_010"]["subscribed_roots"]]
+        self.assertEqual(sub_010, [ROOT_A, ROOT_C])
+        # Cross-citing CARD_B1 (child of ROOT_B) must not subscribe S26Q4_010 to ROOT_B
+        self.assertNotIn(ROOT_B, sub_010)
+
+        sub_011 = [r["noteid"] for r in by_stem["S26Q4_011"]["subscribed_roots"]]
+        self.assertEqual(sub_011, [ROOT_B])
+        self.assertEqual(by_stem["S26Q4_011"]["status"], "雏形")
 
 
 if __name__ == "__main__":

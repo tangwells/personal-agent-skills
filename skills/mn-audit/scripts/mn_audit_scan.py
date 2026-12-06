@@ -373,9 +373,9 @@ def analyze(
                 "title": f"连通孤立非空根：{row['domain']}",
                 "strength": strength,
                 "scope": f"孤立非空根 {row['isolatedNonEmpty']} / {row['nonEmptyRoots']}（连通率 {rate:.1f}%）；示例：{sample_titles}",
-                "problem": f"{row['domain']} 下有 {row['isolatedNonEmpty']} 个已有原子卡的顶层根尚未接入关系网，主题复习时难以形成整体检索。",
+                "problem": f"{row['domain']} 下有 {row['isolatedNonEmpty']} 个已有原子卡的顶层根尚未接入关系网，主题思辨时难以触发跨主题碰撞与按需溯源。",
                 "solution": "按领域分批审阅孤立根命题，补建高信噪比 因果 / 支持 / 相关（含共同维度）关系并汇入主干网。",
-                "wins": [f"{row['domain']} 连通率提升至 ≥ 85%", "打通跨主题检索入口", "支撑 ob-theme-review 整体复述"],
+                "wins": [f"{row['domain']} 连通率提升至 ≥ 85%", "打通跨主题语义连接", "支撑 ob-theme-review 跨课题对撞与溯源"],
                 "beforeMermaid": f"flowchart LR\n  A[已连通 {row['connectedNonEmpty']} 根]\n  B[孤立根 {row['isolatedNonEmpty']} 根]\n  classDef warn stroke:#d97706,stroke-width:2px;\n  class B warn",
                 "afterMermaid": f"flowchart LR\n  A[领域主干网] <-->|因果/相关| B[新接入 {row['isolatedNonEmpty']} 根]\n  classDef good stroke:#059669,stroke-width:2px;\n  class A,B good",
             })

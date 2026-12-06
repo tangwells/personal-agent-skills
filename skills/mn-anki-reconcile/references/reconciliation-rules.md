@@ -70,7 +70,14 @@ Review history is not migrated. Restoring a deleted note means importing the rel
 
 ### Fail-closed media boundary
 
-Before packaging, scan `parts`, `hasBlank`, and `hasInk` on both review and source notes. Any card with `image`, `blank_image`, `ink`, `audio`, `video`, `hasBlank`, or `hasInk` is excluded into `skippedUnsupported` and reported rather than silently dropping visual or audio content. Cards with `$$` math are flagged in `mathNotice` for visual spot-check.
+Before packaging, scan `parts`, `hasBlank`, and `hasInk` on both review and source notes using the allowlist `SUPPORTED_PART_KINDS = {"text", "excerpt_image"}`. Any card with an unsupported `part.kind` (such as `image`, `blank_image`, `ink`, `audio`, `video`, or any unknown kind), an `excerpt_image` missing `contentPath`, `hasBlank`, or `hasInk` is excluded into `skippedUnsupported` and reported rather than silently dropping visual or audio content.
+
+For `excerpt_image` parts on `source_note`:
+- Strip OCR text entries from `texts[]` whose `index` matches an `excerpt_image` part so raw OCR noise never pollutes Anki fields.
+- Download the image bytes via `contentPath` and pack them into the APKG `media` archive (`mn_<sourceNoteId>_<contentId>.<ext>`).
+- Render `<img src="..."/>` in both `ClozeFront` and `ClozeBack` for `cloze` cards, and in `ClozeBack` only for `qa` / `choice` cards (avoiding leaking visual answers on the question front).
+
+Cards with `$$` math are flagged in `mathNotice` for visual spot-check.
 
 ### Zero-template-mutation gates
 

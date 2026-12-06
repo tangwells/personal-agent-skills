@@ -42,6 +42,13 @@ ANSWER_LINE_RE = re.compile(r"^\s*Answer\s*[：:]", re.IGNORECASE)
 EXPLANATION_LINE_RE = re.compile(r"^\s*解析\s*[：:]")
 OPTION_MARK_RE = re.compile(r"(?:[✓✔]|\[[xX]\])")
 FRONT_HINT_RE = re.compile(r"[?？]|\{\{.+?\}\}")
+PAPER_LOCAL_REF_RE = re.compile(
+    r"(?:(?:目标函数|位置约束|约束|不等式|公式|方程|(?<![方模形格])式|\b(?i:Constraint|Equation|Eq\.?|Inequality|Objective))\s*[（(]\s*\d{1,3}[a-z]?\s*[）)]|(?:定理|命题|引理|推论|位置约束|约束|不等式|公式|目标函数)\s*\d{1,3}[a-z]?(?![\d.%个项类种条步维行列层组次倍分秒年月日页])|\b(?i:Constraint|Equation|Eq\.?|Proposition|Theorem|Lemma|Corollary)\s+\d{1,3}[a-z]?\b)"
+)
+AUTHOR_LOCAL_LABEL_RE = re.compile(
+    r"(?:(?:模型|算法|方法|方案)\s*(?P<zh_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|[一二三四五六七八九十])(?![\d.%个项类种条步维行列层组次倍])|\b(?i:Model|Formulation|Algorithm|Method|Heuristic|Procedure)\s+(?P<en_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|\d{1,2})\b)"
+)
+FOOTNOTE_DEF_RE = re.compile(r"^\[\^\d+\]:.*$", re.MULTILINE)
 
 
 def clean_note_id(raw: str) -> str:
@@ -118,7 +125,9 @@ def _split_markdown_blocks(body: str) -> list[str]:
     return [p.strip() for p in parts]
 
 
-def _check_common_mechanics(text: str, label: str, field_name: str, issues: list[str]) -> None:
+def _check_common_mechanics(
+    text: str, label: str, field_name: str, issues: list[str], warnings: list[str], footnote_defs: str = ""
+) -> None:
     if re.search(r"^#\s", text, re.MULTILINE):
         issues.append(f"{label}: {field_name} must not contain Markdown heading lines")
     if LABEL_PREFIX_RE.search(text):
@@ -127,6 +136,29 @@ def _check_common_mechanics(text: str, label: str, field_name: str, issues: list
         issues.append(f"{label}: {field_name} uses '\\(' or '\\)' math delimiters; use '$...$' (inline) or '$$...$$' (display) instead")
     if CLOZE_SYNTAX_RE.search(text):
         issues.append(f"{label}: {field_name} uses unsupported '{{{{cN::…}}}}' syntax")
+    local_refs = list(dict.fromkeys(m.group(0).strip() for m in PAPER_LOCAL_REF_RE.finditer(text)))
+    if local_refs:
+        warnings.append(
+            f"{label}: {field_name} contains paper-local numbering reference ({', '.join(local_refs)}); "
+            "consider replacing with self-contained formula or description"
+        )
+
+    main_text = FOOTNOTE_DEF_RE.sub("", text)
+    unexplained: list[str] = []
+    for m in AUTHOR_LOCAL_LABEL_RE.finditer(main_text):
+        full = m.group(0).strip()
+        code = (m.group("zh_code") or m.group("en_code") or "").strip()
+        if re.match(r"^[A-Z]\d{1,2}$", code):
+            explained = bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", footnote_defs))
+        else:
+            explained = full.lower() in footnote_defs.lower()
+        if not explained and full not in unexplained:
+            unexplained.append(full)
+    if unexplained:
+        warnings.append(
+            f"{label}: {field_name} contains unexplained author-coined local label ({', '.join(unexplained)}); "
+            "prefer generic domain phrasing or explain its source in a footnote"
+        )
 
 
 def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], list[str]]:
@@ -138,7 +170,8 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
         issues.append(f"{label}: body is empty")
         return issues, warnings
 
-    _check_common_mechanics(body, label, "body", issues)
+    footnote_defs = "\n".join(FOOTNOTE_DEF_RE.findall(body))
+    _check_common_mechanics(body, label, "body", issues, warnings, footnote_defs)
 
     raw_q = card.get("question")
     has_question = isinstance(raw_q, str) and raw_q.strip() != ""
@@ -148,7 +181,7 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
     elif isinstance(raw_q, str) and not has_question:
         issues.append(f"{label}: question must be non-empty when provided")
     elif has_question:
-        _check_common_mechanics(question, label, "question", issues)
+        _check_common_mechanics(question, label, "question", issues, warnings, footnote_defs)
 
     ctype = (card.get("type") or "").strip().lower()
     if has_question and (ctype == "choice" or question.startswith("Q:")):
@@ -350,6 +383,16 @@ def _build_preflight_summary(note: dict[str, Any] | None) -> dict[str, Any]:
     anchor = note.get("sourceAnchor") or {}
     meta = note.get("metadata") or {}
     meta_ok = bool(meta.get("complete"))
+    ref_match = meta.get("referenceMatchesSource")
+    meta_status = "ok" if (meta_ok and ref_match is not False) else "block"
+    if ref_match is False:
+        meta_detail = f"Reference 与源文档笔记本（{meta.get('sourceNotebookTitle')}）不一致，疑似放错子脑图"
+    elif meta_ok:
+        meta_detail = "Reference / Section / Topic 完整"
+    elif meta.get("adjacentCandidate"):
+        meta_detail = "缺失，存在相邻可复制元数据"
+    else:
+        meta_detail = "缺少完整元数据评论"
     pal = note.get("palette") or {}
     c1_ok = bool(pal.get("lightGreenOk"))
     c8_ok = bool(pal.get("orangeOk"))
@@ -380,10 +423,8 @@ def _build_preflight_summary(note: dict[str, Any] | None) -> dict[str, Any]:
             {
                 "key": "metadata",
                 "label": "元数据评论",
-                "status": "ok" if meta_ok else "block",
-                "detail": "Reference / Section / Topic 完整"
-                if meta_ok
-                else ("缺失，存在相邻可复制元数据" if meta.get("adjacentCandidate") else "缺少完整元数据评论"),
+                "status": meta_status,
+                "detail": meta_detail,
             },
             {
                 "key": "palette1",
@@ -424,7 +465,12 @@ def _build_preflight_summary(note: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _synthesize_blocker(source_note_id: str, idx: int, msg: str) -> dict[str, Any]:
-    if "元数据评论" in msg:
+    if "放错子脑图" in msg or "源文档笔记本" in msg:
+        opts = [
+            "暂停写入，先将源卡迁移至正确子脑图并整改 Reference / Section",
+            "确认当前 Reference 无误，忽略此提示并继续写入",
+        ]
+    elif "元数据评论" in msg:
         opts = [
             "复制相邻卡完整元数据评论（若存在）并写入",
             "在写作前由我手动补充 Reference / Section / Topic",
@@ -603,6 +649,8 @@ def prepare_payload(
                         )
                         sources_out.append({**src, "excerptIndex": ex_idx, "matched": False})
 
+            raw_img_ids = [clean_note_id(str(x)) for x in (c.get("imageNoteIds") or []) if str(x).strip()]
+            img_ids_out = [x for x in dict.fromkeys(raw_img_ids) if x]
             cards_out.append(
                 {
                     "id": cid,
@@ -610,6 +658,7 @@ def prepare_payload(
                     "type": ctype,
                     "question": c.get("question"),
                     "body": c.get("body") or "",
+                    "imageNoteIds": img_ids_out,
                     "evaluation": c.get("evaluation") or {"status": "通过", "reason": ""},
                     "recommended": bool(c.get("recommended", True)),
                     "color": color,
@@ -712,6 +761,7 @@ def prepare_payload(
                 "preflightSummary": _build_preflight_summary(pf_note),
                 "suspiciousChars": suspicious_list,
                 "excerpts": excerpts_segmented,
+                "excerptImages": (pf_note or {}).get("excerptImages") or [],
                 "extraContext": contexts_segmented,
                 "coverage": cov_out,
                 "cards": cards_out,
@@ -2435,7 +2485,14 @@ HTML_TEMPLATE = r"""<!doctype html>
           reviewStatusText
         ];
         if (cs.edited) meta1.push('<span style="color:var(--accent);font-weight:600;">已编辑</span>');
+        if (card.imageNoteIds && card.imageNoteIds.length > 0) meta1.push('<span style="color:var(--accent);font-weight:600;">附图 ' + card.imageNoteIds.length + ' 张</span>');
         if (unmatchedCnt > 0) meta1.push('<span style="color:var(--danger);font-weight:600;">引用待核对(' + unmatchedCnt + ")</span>");
+
+        var imageAttachHtml = (card.imageNoteIds && card.imageNoteIds.length > 0)
+          ? '<div style="margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--bg-subtle);font-size:12px;color:var(--ink-secondary);">将内联附图于 *Reference* 上方：' +
+            card.imageNoteIds.map(function (id) { return '<code>marginnote4app://note/' + escHtml(id) + '</code>'; }).join("、") +
+            "</div>"
+          : "";
 
         var editBodyHtml = cs.editing
           ? '<div class="inline-edit"><div class="inline-edit-label">编辑陈述性命题（body）</div>' +
@@ -2458,6 +2515,7 @@ HTML_TEMPLATE = r"""<!doctype html>
             '<div class="stage-body">' +
               '<span class="anchor-dot" data-anchor-dot="' + escHtml(card.id) + '" style="background:' + card.color.accent + ';"></span>' +
               '<div class="md-render" data-body-preview="1">' + renderMathAndMarkdown(cs.body) + "</div>" +
+              imageAttachHtml +
               editBodyHtml +
             "</div>" +
           "</article>";
@@ -2789,16 +2847,31 @@ HTML_TEMPLATE = r"""<!doctype html>
       });
     }
 
-    function nextUnreviewedOrNextIndex(g, fromIdx) {
+    function nextUnreviewedInGroup(g, fromIdx) {
       var n = g.cards.length;
-      if (n <= 1) return 0;
+      if (n <= 0) return -1;
       for (var step = 1; step <= n; step++) {
         var idx = (fromIdx + step) % n;
         var c = g.cards[idx];
         var cs = state.cardStates[g.index + "::" + c.id];
         if (cs && !cs.reviewed) return idx;
       }
-      return Math.min(fromIdx + 1, n - 1);
+      return -1;
+    }
+
+    function findNextUnreviewedGroupAndCard(fromGroupIdx) {
+      var totalGroups = PAYLOAD.groups.length;
+      for (var step = 1; step <= totalGroups; step++) {
+        var gi = (fromGroupIdx + step) % totalGroups;
+        var grp = PAYLOAD.groups[gi];
+        for (var ci = 0; ci < grp.cards.length; ci++) {
+          var cs = state.cardStates[grp.index + "::" + grp.cards[ci].id];
+          if (cs && !cs.reviewed) {
+            return { groupIdx: gi, cardIdx: ci };
+          }
+        }
+      }
+      return null;
     }
 
     function stepBackward() {
@@ -2812,8 +2885,22 @@ HTML_TEMPLATE = r"""<!doctype html>
       } else if (state.stage === 2) {
         state.stage = 1;
         state.stage2Flipped = false;
+      } else if (state.activeCardIdx > 0) {
+        state.activeCardIdx = state.activeCardIdx - 1;
+        state.stage = 1;
+        state.stage2Flipped = false;
+      } else if (PAYLOAD.groups.length > 1) {
+        state.activeGroupIdx = (state.activeGroupIdx - 1 + PAYLOAD.groups.length) % PAYLOAD.groups.length;
+        var prevG = activeGroup();
+        state.activeCardIdx = Math.max(0, (prevG.cards ? prevG.cards.length : 1) - 1);
+        state.stage = 1;
+        state.stage2Flipped = false;
+        renderAll();
+        var prevC = activeCard();
+        if (prevC) scrollSourceToCard(prevC.id);
+        return;
       } else {
-        state.activeCardIdx = (state.activeCardIdx - 1 + g.cards.length) % g.cards.length;
+        state.activeCardIdx = g.cards.length - 1;
         state.stage = 1;
         state.stage2Flipped = false;
       }
@@ -2830,15 +2917,37 @@ HTML_TEMPLATE = r"""<!doctype html>
       if (!g.cards || g.cards.length === 0) return;
       state.reviewCompleted = false;
       state.reviseReasonMissing = false;
-      state.activeCardIdx = (state.activeCardIdx + 1) % g.cards.length;
+      if (state.activeCardIdx + 1 < g.cards.length) {
+        state.activeCardIdx = state.activeCardIdx + 1;
+        state.stage = 1;
+        state.stage2Flipped = false;
+        renderHeader();
+        renderStagePane();
+        renderReviewConsole();
+        updateSourceHighlights();
+        var cur = activeCard();
+        if (cur) scrollSourceToCard(cur.id);
+        return;
+      }
+      if (PAYLOAD.groups.length > 1) {
+        state.activeGroupIdx = (state.activeGroupIdx + 1) % PAYLOAD.groups.length;
+        state.activeCardIdx = 0;
+        state.stage = 1;
+        state.stage2Flipped = false;
+        renderAll();
+        var nextGroupCard = activeCard();
+        if (nextGroupCard) scrollSourceToCard(nextGroupCard.id);
+        return;
+      }
+      state.activeCardIdx = 0;
       state.stage = 1;
       state.stage2Flipped = false;
       renderHeader();
       renderStagePane();
       renderReviewConsole();
       updateSourceHighlights();
-      var cur = activeCard();
-      if (cur) scrollSourceToCard(cur.id);
+      var cur0 = activeCard();
+      if (cur0) scrollSourceToCard(cur0.id);
     }
 
     function advanceAfterCardDone(g) {
@@ -2855,14 +2964,26 @@ HTML_TEMPLATE = r"""<!doctype html>
       state.reviewCompleted = false;
       state.stage = 1;
       state.stage2Flipped = false;
-      state.activeCardIdx = nextUnreviewedOrNextIndex(g, state.activeCardIdx);
-      renderHeader();
-      renderStagePane();
-      renderReviewConsole();
-      updateSourceHighlights();
-      renderBottomStatus();
-      var nextC = activeCard();
-      if (nextC) scrollSourceToCard(nextC.id);
+      var nextInGroup = nextUnreviewedInGroup(g, state.activeCardIdx);
+      if (nextInGroup !== -1) {
+        state.activeCardIdx = nextInGroup;
+        renderHeader();
+        renderStagePane();
+        renderReviewConsole();
+        updateSourceHighlights();
+        renderBottomStatus();
+        var nextC = activeCard();
+        if (nextC) scrollSourceToCard(nextC.id);
+        return;
+      }
+      var nextTarget = findNextUnreviewedGroupAndCard(state.activeGroupIdx);
+      if (nextTarget) {
+        state.activeGroupIdx = nextTarget.groupIdx;
+        state.activeCardIdx = nextTarget.cardIdx;
+        renderAll();
+        var nextGroupC = activeCard();
+        if (nextGroupC) scrollSourceToCard(nextGroupC.id);
+      }
     }
 
     function confirmCurrentAndAdvance() {

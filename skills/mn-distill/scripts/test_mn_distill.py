@@ -19,6 +19,7 @@ PREFLIGHT_SH = os.path.join(SCRIPT_DIR, "preflight-note.sh")
 WRITE_SH = os.path.join(SCRIPT_DIR, "write-atomic-cards.sh")
 AUDIT_RB = os.path.join(SCRIPT_DIR, "audit-candidates.rb")
 RENDER_HTML_PY = os.path.join(SCRIPT_DIR, "render-review-html.py")
+PATCH_PY = os.path.join(SCRIPT_DIR, "patch-atomic-card.py")
 
 SOURCE_TOPIC_ID = "TOPIC-2026"
 SOURCE_STUDY_SET_TITLE = "2026"
@@ -317,6 +318,21 @@ def make_handler(state: MockBridgeState):
                     state.notes[nid]["metadata"]["colorIndex"] = ci
                 return self._send_json(200, {"persisted": True})
 
+            if path.startswith("/bridge/v1/notes/") and path.endswith("/text"):
+                nid = path.split("/")[4]
+                if not body.get("confirm"):
+                    return self._send_json(422, {"error": {"code": "CONFIRM_REQUIRED"}})
+                note = state.notes.get(nid)
+                if not note:
+                    return self._send_json(404, {"error": {"code": "NOT_FOUND"}})
+                current = note["texts"][0]["text"]
+                expected_prefix = body.get("expectedPrefix", "")
+                if expected_prefix and not current.startswith(expected_prefix):
+                    return self._send_json(409, {"error": {"code": "TEXT_CHANGED"}})
+                note["texts"][0]["text"] = body["text"]
+                note["preview"] = body["text"][:40]
+                return self._send_json(200, {"noteid": nid, "field": "text", "anchored": bool(note["texts"][0].get("excerpt"))})
+
             return self._send_json(404, {"error": {"code": "NOT_FOUND", "path": path}})
 
     return Handler
@@ -523,6 +539,85 @@ class MnDistillTests(unittest.TestCase):
         self.assertTrue(res_legacy["ok"])
         self.assertTrue(any("single-body Choice" in w for w in res_legacy["warnings"]))
 
+    def test_audit_warns_on_paper_local_numbering(self):
+        ir_with_refs = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [
+                    {
+                        "question": "在走廊分配问题中，目标函数 (1) 统计哪些通信成本？",
+                        "body": "在走廊分配问题中，位置约束 (2) 与 Constraint (2) 以及 Proposition 1 共同刻画了**紧邻无间隙排布**。",
+                    }
+                ],
+            }
+        )
+        _, res = self._run(["ruby", AUDIT_RB, "--ir", ir_with_refs])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["issues"], [])
+        self.assertTrue(any("paper-local numbering reference" in w and "目标函数 (1)" in w for w in res["warnings"]))
+        self.assertTrue(
+            any(
+                "paper-local numbering reference" in w
+                and "位置约束 (2)" in w
+                and "Constraint (2)" in w
+                and "Proposition 1" in w
+                for w in res["warnings"]
+            )
+        )
+
+        ir_clean = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [
+                    {
+                        "question": "在设施布局问题中，共 3 组线性不等式通过方式 (1) 刻画了什么？",
+                        "body": "在设施布局问题中，这组线性不等式刻画了**同行设施的相对左右顺序**。",
+                    }
+                ],
+            }
+        )
+        _, res_clean = self._run(["ruby", AUDIT_RB, "--ir", ir_clean])
+        self.assertTrue(res_clean["ok"])
+        self.assertEqual(res_clean["issues"], [])
+        self.assertEqual(res_clean["warnings"], [])
+
+    def test_audit_warns_on_unexplained_author_local_label(self):
+        ir_unexplained = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [
+                    {
+                        "question": "在 CAP 模型 M1 中，为什么可以消去横坐标变量？",
+                        "body": "在 CAP Formulation M1 中，模型通过代换**消去了中心横坐标变量**。",
+                    }
+                ],
+            }
+        )
+        _, res = self._run(["ruby", AUDIT_RB, "--ir", ir_unexplained])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["issues"], [])
+        self.assertTrue(any("author-coined local label" in w and "模型 M1" in w for w in res["warnings"]))
+        self.assertTrue(any("author-coined local label" in w and "Formulation M1" in w for w in res["warnings"]))
+
+        ir_explained = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [
+                    {
+                        "question": "在 CAP 模型 M1 中，为什么可以消去横坐标变量？",
+                        "body": "在 CAP 模型 M1 中，模型通过代换**消去了中心横坐标变量**。[^1]\n\n[^1]: M1 为 Amaral (2012) 为其所提混合整数规划模型所取的简称。",
+                    },
+                    {
+                        "body": "在自然语言处理中，BERT 模型与三种启发式方法（Heuristic Procedure）常用于**序列建模**。",
+                    },
+                ],
+            }
+        )
+        _, res_ok = self._run(["ruby", AUDIT_RB, "--ir", ir_explained])
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["issues"], [])
+        self.assertEqual(res_ok["warnings"], [])
+
     # --- 3. write-atomic-cards.sh tests ---
 
     def test_write_mixed_qa_cloze_full_pipeline(self):
@@ -652,6 +747,182 @@ class MnDistillTests(unittest.TestCase):
         self.assertFalse(any(p == "/bridge/v1/notes/metadata" for _, p, _ in self.state.requests))
         self.assertEqual(self.state.notes[SOURCE_NOTE_ID]["metadata"]["colorIndex"], 0)
 
+    def test_preflight_reference_source_notebook_mismatch(self):
+        # Case 1: Mismatched year & title triggers blocker
+        self.state.notes[SOURCE_NOTE_ID]["texts"][1]["text"] = (
+            "- *Reference*：Amaral_2012_The corridor allocation problem \n"
+            "- *Section*：Amaral_2012_The corridor allocation problem\n"
+            "- *Topic*：Introduction"
+        )
+        self.state.notes[SOURCE_NOTE_ID]["reference"] = {
+            "isReference": True,
+            "sourceNotebook": {
+                "topicid": "NB-ANJOS",
+                "title": "Anjos；Vieira_2021_Mathematical_Optimization_Approach_for_Facility_Layout_on_Several_Rows #1",
+            },
+        }
+        _, res_bad = self._run(["bash", PREFLIGHT_SH, "--note", SOURCE_NOTE_ID])
+        note_bad = res_bad["notes"][0]
+        self.assertFalse(note_bad["metadata"]["referenceMatchesSource"])
+        self.assertEqual(
+            note_bad["metadata"]["sourceNotebookTitle"],
+            "Anjos；Vieira_2021_Mathematical_Optimization_Approach_for_Facility_Layout_on_Several_Rows #1",
+        )
+        self.assertTrue(any("放错子脑图" in b and "不一致" in b for b in note_bad["blockers"]))
+
+        # Case 2: Matching reference & sourceNotebook (different punctuation) passes cleanly
+        self.state.notes[SOURCE_NOTE_ID]["texts"][1]["text"] = (
+            "- *Reference*：Anjos, Vieira_2021_Mathematical optimization approach for facility layout on several rows \n"
+            "- *Section*：Anjos, Vieira_2021_Mathematical optimization approach for facility layout on several rows\n"
+            "- *Topic*：Introduction"
+        )
+        _, res_ok = self._run(["bash", PREFLIGHT_SH, "--note", SOURCE_NOTE_ID])
+        note_ok = res_ok["notes"][0]
+        self.assertTrue(note_ok["metadata"]["referenceMatchesSource"])
+        self.assertEqual(note_ok["blockers"], [])
+
+    def test_preflight_excerpt_images_and_write_image_links_above_metadata(self):
+        self.state.notes[SOURCE_NOTE_ID]["texts"] = [
+            {"noteid": SOURCE_NOTE_ID, "index": 0, "excerpt": True, "text": "文字摘录正文。"},
+            {"noteid": "IMG-SUB-1", "index": 1, "excerpt": True, "text": "Fig. 1 OCR 乱序文本"},
+            {"index": 2, "excerpt": False, "text": META_COMMENT},
+        ]
+        self.state.notes[SOURCE_NOTE_ID]["parts"] = [
+            {"kind": "text", "noteid": SOURCE_NOTE_ID, "index": 0, "excerpt": True},
+            {
+                "kind": "excerpt_image",
+                "noteid": "IMG-SUB-1",
+                "index": 1,
+                "contentId": "sub-1-excerpt",
+                "width": 1120,
+                "height": 508,
+                "ocrText": "Fig. 1 OCR 乱序文本",
+            },
+        ]
+
+        _, pf = self._run(["bash", PREFLIGHT_SH, "--note", SOURCE_NOTE_ID])
+        note_pf = pf["notes"][0]
+        self.assertEqual(len(note_pf["excerptImages"]), 1)
+        self.assertEqual(note_pf["excerptImages"][0]["noteid"], "IMG-SUB-1")
+        self.assertTrue(note_pf["excerpts"][1].get("isImageOcr"))
+
+        # Audit valid & invalid imageNoteIds
+        valid_ir = {
+            "sourceNoteId": SOURCE_NOTE_ID,
+            "cards": [
+                {
+                    "question": "CAP 布局如何表示？",
+                    "body": "CAP 布局可表示为**排列划分**。",
+                    "imageNoteIds": ["IMG-SUB-1"],
+                },
+                {
+                    "body": "运算符定义要求**充要划分**。",
+                },
+            ],
+        }
+        _, audit_data = self._run(["ruby", AUDIT_RB, "--ir", self._write_ir(valid_ir)])
+        self.assertTrue(audit_data["ok"], audit_data)
+        self.assertEqual(audit_data["imageCardCount"], 1)
+
+        bad_ir = {
+            "sourceNoteId": SOURCE_NOTE_ID,
+            "cards": [{"body": "运算符定义要求**充要划分**。", "imageNoteIds": [""]}],
+        }
+        _, fail_data = self._run(["ruby", AUDIT_RB, "--ir", self._write_ir(bad_ir)], expect_ok=False)
+        self.assertFalse(fail_data["ok"])
+
+        # Write & verify image link comment is strictly above metadata comment
+        _, write_res = self._run(["bash", WRITE_SH, "--ir", self._write_ir(valid_ir)])
+        self.assertTrue(write_res["ok"])
+        self.assertTrue(write_res["verified"])
+        self.assertTrue(write_res["verification"][0]["checks"]["imagesAboveMetadata"])
+        self.assertTrue(write_res["verification"][1]["checks"]["imagesAboveMetadata"])
+
+        card1_id = write_res["cards"][0]["noteid"]
+        card1_texts = self.state.notes[card1_id]["texts"]
+        self.assertEqual(card1_texts[1]["text"], "marginnote4app://note/IMG-SUB-1")
+        self.assertEqual(card1_texts[2]["text"], META_COMMENT)
+
+    def test_preflight_includes_sibling_color_index(self):
+        self.state.notes["SIB-YELLOW"] = {
+            "noteid": "SIB-YELLOW",
+            "found": True,
+            "topicid": SOURCE_TOPIC_ID,
+            "title": "",
+            "preview": "未蒸馏浅黄兄弟卡",
+            "hidden": False,
+            "flashcard": False,
+            "metadata": {"colorIndex": 0, "fillIndex": 1},
+            "sourceAnchor": {"bookmd5": BOOK_MD5, "page": 42, "hasExcerpt": True},
+            "texts": [{"noteid": "SIB-YELLOW", "index": 0, "excerpt": True, "text": "浅黄兄弟卡"}],
+            "reference": {"isReference": False},
+        }
+        self.state.notes["SIB-ORANGE"] = {
+            "noteid": "SIB-ORANGE",
+            "found": True,
+            "topicid": SOURCE_TOPIC_ID,
+            "title": "",
+            "preview": "已蒸馏橙色兄弟卡",
+            "hidden": False,
+            "flashcard": False,
+            "metadata": {"colorIndex": 8, "fillIndex": 1},
+            "sourceAnchor": {"bookmd5": BOOK_MD5, "page": 43, "hasExcerpt": True},
+            "texts": [{"noteid": "SIB-ORANGE", "index": 0, "excerpt": True, "text": "橙色兄弟卡"}],
+            "reference": {"isReference": False},
+        }
+        self.state.tree_parents["SIB-YELLOW"] = (SOURCE_TOPIC_ID, None, "")
+        self.state.tree_parents["SIB-ORANGE"] = (SOURCE_TOPIC_ID, None, "")
+
+        _, pf = self._run(["bash", PREFLIGHT_SH, "--note", SOURCE_NOTE_ID])
+        sibs = {s["noteid"]: s for s in pf["notes"][0]["treeContext"]["siblings"]}
+        self.assertEqual(sibs["SIB-YELLOW"]["colorIndex"], 0)
+        self.assertEqual(sibs["SIB-ORANGE"]["colorIndex"], 8)
+
+    def test_patch_atomic_card_updates_body_and_custom_front(self):
+        ir = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [
+                    {"question": "旧问题？", "body": "旧背面包含**核心信息**。"},
+                    {"body": "旧挖空包含 **局部术语**。"},
+                ],
+            }
+        )
+        _, write_res = self._run(["bash", WRITE_SH, "--ir", ir])
+        self.assertTrue(write_res["ok"])
+        qa_id = write_res["cards"][0]["noteid"]
+        cloze_id = write_res["cards"][1]["noteid"]
+        qa_front_id = write_res["deckVerification"][0]["cardNoteId"]
+        snap_before = len(self.state.snapshots)
+
+        patch_path = self._write_ir(
+            {
+                "patches": [
+                    {
+                        "noteId": f"marginnote4app://note/{qa_id}/{SOURCE_TOPIC_ID}",
+                        "question": "新问题？",
+                        "body": "新背面包含**更平实的核心信息**。",
+                    },
+                    {
+                        "noteId": cloze_id,
+                        "body": "新挖空包含 **更平实的表述**。",
+                    },
+                ]
+            }
+        )
+        _, dry_res = self._run(["python3", PATCH_PY, "--patches", patch_path, "--dry-run"])
+        self.assertTrue(dry_res["dryRun"])
+        self.assertEqual(len(self.state.snapshots), snap_before)
+        self.assertEqual(self.state.notes[qa_id]["texts"][0]["text"], "旧背面包含**核心信息**。")
+
+        _, patch_res = self._run(["python3", PATCH_PY, "--patches", patch_path])
+        self.assertTrue(patch_res["ok"])
+        self.assertTrue(patch_res["verified"])
+        self.assertEqual(len(patch_res["snapshots"]), 2)
+        self.assertEqual(self.state.notes[qa_id]["texts"][0]["text"], "新背面包含**更平实的核心信息**。")
+        self.assertEqual(self.state.notes[qa_front_id]["texts"][0]["text"], "新问题？")
+        self.assertEqual(self.state.notes[cloze_id]["texts"][0]["text"], "新挖空包含 **更平实的表述**。")
+
 
 class TestRenderReviewHtml(unittest.TestCase):
     def setUp(self):
@@ -761,8 +1032,8 @@ class TestRenderReviewHtml(unittest.TestCase):
         self.assertEqual(receipt["unmatchedQuotes"], [])
         self.assertEqual(receipt["mechanicIssues"], [])
         self.assertIn("原文摘录", html_text)
-        self.assertIn("陈述性命题 · 脑图正文 / 闪卡背面", html_text)
-        self.assertIn("复习出题面 · 闪卡正面 / Cloze 预览", html_text)
+        self.assertIn("stage-pane", html_text)
+        self.assertIn("review-console", html_text)
 
         payload = self._extract_payload(html_text)
         segs = payload["groups"][0]["excerpts"][0]["segments"]
@@ -799,6 +1070,8 @@ class TestRenderReviewHtml(unittest.TestCase):
         self.assertEqual(len(payload["groups"]), 2)
         self.assertIn("第一段原文内容。", payload["groups"][0]["excerpts"][0]["text"])
         self.assertIn("第二段原文内容。", payload["groups"][1]["excerpts"][0]["text"])
+        self.assertIn("findNextUnreviewedGroupAndCard", html_text)
+        self.assertIn("nextUnreviewedInGroup", html_text)
 
     def test_fuzzy_quote_match_and_unmatched_report(self):
         draft = {
@@ -1076,7 +1349,8 @@ MockEl.prototype.addEventListener = function (ev, fn) {{
   this.listeners[ev].push(fn);
 }};
 MockEl.prototype.dispatch = function (ev, evObj) {{
-  (this.listeners[ev] || []).forEach(function (fn) {{ fn(evObj || {{ target: this, stopPropagation: function () {{}} }}); }}, this);
+  var self = this;
+  (this.listeners[ev] || []).forEach(function (fn) {{ fn.call(self, evObj || {{ target: self, stopPropagation: function () {{}} }}); }});
 }};
 MockEl.prototype.querySelectorAll = function (sel) {{
   if (sel === "[data-edit]" || sel === "[data-act]") return [];
@@ -1099,17 +1373,18 @@ MockEl.prototype.closest = function () {{ return null; }};
 MockEl.prototype.getBoundingClientRect = function () {{ return {{ left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100 }}; }};
 MockEl.prototype.scrollIntoView = function () {{}};
 MockEl.prototype.select = function () {{}};
+MockEl.prototype.blur = function () {{}};
 
 var ids = [
-  "bottom-status", "btn-close-cov-drawer", "btn-close-kbd", "btn-close-modal",
-  "btn-copy-bottom", "btn-hl-all", "btn-hl-focus", "btn-kbd-help",
-  "btn-modal-copy", "btn-mode-mask", "btn-mode-plain", "btn-preview-reply",
-  "btn-toggle-coverage", "btn-toggle-pf-detail", "cards-list", "cards-pane",
-  "connector-svg", "cov-drawer", "cov-filters", "coverage-list",
-  "decisions-card", "decisions-container", "excluded-bg-wrap", "global-alert",
-  "group-tabs", "hdr-meta", "hdr-title", "kbd-modal", "preflight-detail",
-  "reply-modal", "reply-textarea", "review-payload", "source-content",
-  "source-meta-tag", "source-pane", "workspace"
+  "bottom-status", "btn-close-kbd", "btn-close-modal", "btn-copy-bottom",
+  "btn-hl-all", "btn-hl-focus", "btn-kbd-help", "btn-modal-copy",
+  "btn-mode-mask", "btn-mode-plain", "btn-preview-reply", "btn-toggle-pf-detail",
+  "connector-svg", "decisions-card", "decisions-container", "global-alert",
+  "group-tabs", "hdr-meta", "hdr-progress", "hdr-title", "kbd-modal",
+  "preflight-detail", "reply-modal", "reply-textarea", "review-console",
+  "review-payload", "revise-err", "seg-hl-wrap", "seg-mask-wrap",
+  "source-content", "source-meta-tag", "source-pane", "stage-pane",
+  "submit-status", "workspace"
 ];
 var byId = {{}};
 ids.forEach(function (id) {{ byId[id] = new MockEl("div", id); }});
@@ -1149,36 +1424,8 @@ if (byId["source-content"].innerHTML.indexOf("分类使用带标签样例预测�
 if (byId["source-content"].innerHTML.indexOf('data-tex="x \\\\in \\\\mathbb{{R}}"') === -1) {{
   throw new Error("source-content missing inline single-dollar KaTeX");
 }}
-if (byId["cards-list"].children.length !== 3) {{
-  throw new Error("cards-list count mismatch: " + byId["cards-list"].children.length);
-}}
-var cardAHtml = byId["cards-list"].children[0].innerHTML;
-if (cardAHtml.indexOf('class="fn-ref"') === -1 || cardAHtml.indexOf('class="fn-block"') === -1 || cardAHtml.indexOf('data-tex="y=wx"') === -1) {{
+if (byId["stage-pane"].innerHTML.indexOf('class="fn-ref"') === -1 || byId["stage-pane"].innerHTML.indexOf('class="fn-block"') === -1 || byId["stage-pane"].innerHTML.indexOf('data-tex="y=wx"') === -1) {{
   throw new Error("Card A missing rendered footnote or KaTeX");
-}}
-var choiceHtml = byId["cards-list"].children[1].innerHTML;
-if (choiceHtml.indexOf('<span class="choice-opt-letter">A.</span><span><p>') !== -1 || choiceHtml.indexOf("choice-opt-letter") === -1) {{
-  throw new Error("Choice option should render inline without <p> wrapper");
-}}
-if (byId["coverage-list"].children.length !== 2) {{
-  throw new Error("coverage-list count mismatch: " + byId["coverage-list"].children.length);
-}}
-if (byId["coverage-list"].children[1].innerHTML.indexOf('data-tex="t=1960"') === -1) {{
-  throw new Error("coverage-list item missing inline single-dollar KaTeX");
-}}
-if (byId["btn-toggle-coverage"].textContent !== "覆盖摘要 (2)") {{
-  throw new Error("btn-toggle-coverage text mismatch: " + byId["btn-toggle-coverage"].textContent);
-}}
-if (byId["cov-drawer"].classList.contains("open")) {{
-  throw new Error("cov-drawer should start closed");
-}}
-byId["btn-toggle-coverage"].dispatch("click");
-if (!byId["cov-drawer"].classList.contains("open")) {{
-  throw new Error("cov-drawer should open on toggle click");
-}}
-byId["btn-close-cov-drawer"].dispatch("click");
-if (byId["cov-drawer"].classList.contains("open")) {{
-  throw new Error("cov-drawer should close on close button click");
 }}
 if (byId["decisions-card"].style.display !== "") {{
   throw new Error("decisions-card should be visible when blockers exist");
@@ -1189,20 +1436,9 @@ if (byId["decisions-container"].innerHTML.indexOf("Q4") === -1) {{
 if (/Q[123]|评审决策/.test(byId["decisions-container"].innerHTML)) {{
   throw new Error("decisions-container must not render Q1-Q3 or 评审决策");
 }}
-if (byId["bottom-status"].textContent.indexOf("保留 3") === -1) {{
+if (byId["bottom-status"].textContent.indexOf("保留") === -1 && byId["bottom-status"].textContent.indexOf("待审") === -1) {{
   throw new Error("bottom-status mismatch: " + byId["bottom-status"].textContent);
 }}
-byId["coverage-list"].children[1]._promoteBtn.dispatch("click");
-if (byId["bottom-status"].textContent.indexOf("补卡 1") === -1) {{
-  throw new Error("bottom-status missing promote count: " + byId["bottom-status"].textContent);
-}}
-byId["btn-preview-reply"].dispatch("click");
-if (byId["reply-textarea"].value.indexOf("## 评审回执（需 AI 修订并重新生成 HTML）") === -1 ||
-    byId["reply-textarea"].value.indexOf("要求从覆盖项补卡") === -1 ||
-    byId["reply-textarea"].value.indexOf("cov-2") === -1) {{
-  throw new Error("promote reply mismatch: " + byId["reply-textarea"].value);
-}}
-byId["coverage-list"].children[1]._promoteBtn.dispatch("click");
 byId["btn-preview-reply"].dispatch("click");
 if (byId["reply-textarea"].value !== "采用默认") {{
   throw new Error("preview reply mismatch: " + byId["reply-textarea"].value);
@@ -1254,6 +1490,288 @@ print("JSC_RUNTIME_OK");
         self.assertEqual(receipt["revision"], 2)
         self.assertEqual(receipt["groupCount"], 1)
         self.assertEqual(receipt["unmatchedQuotes"], [])
+
+    def test_render_warns_on_paper_local_numbering(self):
+        draft = {
+            "sourceNoteId": "STANDALONE-LOCAL-REF",
+            "excerpts": [{"index": 0, "text": "位置约束 (2) 隐含无间隙排布。"}],
+            "cards": [
+                {
+                    "id": "A",
+                    "type": "qa",
+                    "question": "目标函数 (1) 的含义是什么？",
+                    "body": "位置约束 (2) 隐含**无间隙排布**。",
+                    "sources": [{"excerptIndex": 0, "quote": "位置约束 (2) 隐含无间隙排布"}],
+                }
+            ],
+        }
+        receipt, _ = self._run_render(draft, preflight_obj=None)
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt["mechanicIssues"], [])
+        self.assertTrue(any("paper-local numbering reference" in w and "位置约束 (2)" in w for w in receipt["mechanicWarnings"]))
+        self.assertTrue(any("paper-local numbering reference" in w and "目标函数 (1)" in w for w in receipt["mechanicWarnings"]))
+
+    def test_audit_and_render_mechanic_parity(self):
+        cases = [
+            {
+                "name": "valid_qa",
+                "type": "qa",
+                "question": "分类任务的目标是什么？",
+                "body": "分类任务用于预测**离散类别**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": None,
+            },
+            {
+                "name": "valid_cloze",
+                "type": "cloze",
+                "body": "回归任务预测 **连续数值**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": None,
+            },
+            {
+                "name": "choice_front_leak",
+                "type": "choice",
+                "question": "Q: 哪个正确？（**B**）\n\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n\n解析：泄密",
+                "body": "正确结论是**乙**。",
+                "expect_ok": False,
+                "issue_kw": "解析",
+                "warn_kw": None,
+            },
+            {
+                "name": "paren_math",
+                "type": "cloze",
+                "body": "公式为 \\(x+1\\) 的**核心项**。",
+                "expect_ok": False,
+                "issue_kw": "math delimiters",
+                "warn_kw": None,
+            },
+            {
+                "name": "cloze_c1_syntax",
+                "type": "cloze",
+                "body": "使用了 {{c1::不支持语法}}。",
+                "expect_ok": False,
+                "issue_kw": "{{cN::",
+                "warn_kw": None,
+            },
+            {
+                "name": "paper_local_numbering",
+                "type": "cloze",
+                "body": "位置约束 (2) 隐含**无间隙排布**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "paper-local numbering reference",
+            },
+            {
+                "name": "unexplained_author_label",
+                "type": "cloze",
+                "body": "在模型 M1 中，系统**消去了横坐标**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "author-coined local label",
+            },
+            {
+                "name": "explained_author_label",
+                "type": "cloze",
+                "body": "在模型 M1 中，系统**消去了横坐标**。[^1]\n\n[^1]: M1 为 Amaral (2012) 简称。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": None,
+            },
+        ]
+
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                ir_card = {"body": case["body"]}
+                draft_card = {"id": "A", "type": case["type"], "body": case["body"]}
+                if "question" in case:
+                    ir_card["question"] = case["question"]
+                    draft_card["question"] = case["question"]
+
+                ir_path = self._write_json(f"ir_{case['name']}.json", {"sourceNoteId": SOURCE_NOTE_ID, "cards": [ir_card]})
+                proc = subprocess.run(["ruby", AUDIT_RB, "--ir", ir_path], capture_output=True, text=True)
+                audit_res = json.loads(proc.stdout)
+
+                draft = {
+                    "sourceNoteId": "PARITY-1",
+                    "excerpts": [{"index": 0, "text": "测试摘录"}],
+                    "cards": [draft_card],
+                }
+                render_res, _ = self._run_render(draft, preflight_obj=None)
+
+                self.assertEqual(audit_res["ok"], case["expect_ok"])
+                self.assertEqual(len(render_res["mechanicIssues"]) == 0, case["expect_ok"])
+
+                if case["issue_kw"]:
+                    self.assertTrue(any(case["issue_kw"] in x for x in audit_res["issues"]))
+                    self.assertTrue(any(case["issue_kw"] in x for x in render_res["mechanicIssues"]))
+                else:
+                    self.assertEqual(audit_res["issues"], [])
+                    self.assertEqual(render_res["mechanicIssues"], [])
+
+                if case["warn_kw"]:
+                    self.assertTrue(any(case["warn_kw"] in x for x in audit_res["warnings"]))
+                    self.assertTrue(any(case["warn_kw"] in x for x in render_res["mechanicWarnings"]))
+                else:
+                    self.assertEqual(audit_res["warnings"], [])
+                    self.assertEqual(render_res["mechanicWarnings"], [])
+
+    def test_multi_group_space_navigation_state_machine(self):
+        import shutil
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+
+        draft = {
+            "title": "多组跳转测试",
+            "groups": [
+                {
+                    "sourceNoteId": "G1",
+                    "excerpts": [{"index": 0, "text": "组1原文。"}],
+                    "cards": [{"id": "A", "type": "cloze", "body": "组1 **卡A**。"}],
+                },
+                {
+                    "sourceNoteId": "G2",
+                    "excerpts": [{"index": 0, "text": "组2原文。"}],
+                    "cards": [
+                        {"id": "A", "type": "cloze", "body": "组2 **卡A**。"},
+                        {"id": "B", "type": "cloze", "body": "组2 **卡B**。"},
+                    ],
+                },
+                {
+                    "sourceNoteId": "G3",
+                    "excerpts": [{"index": 0, "text": "组3原文。"}],
+                    "cards": [{"id": "A", "type": "cloze", "body": "组3 **卡A**。"}],
+                },
+            ],
+        }
+        receipt, html_text = self._run_render(draft, preflight_obj=None)
+        self.assertTrue(receipt["ok"])
+        payload = self._extract_payload(html_text)
+
+        # Extract navigation functions from the rendered HTML script
+        start_marker = "    function activeGroup() {"
+        end_marker = "    function renderHeader() {"
+        self.assertIn(start_marker, html_text)
+        self.assertIn(end_marker, html_text)
+        block1 = html_text.split(start_marker, 1)[1].split(end_marker, 1)[0]
+
+        nav_start = "    function nextUnreviewedInGroup(g, fromIdx) {"
+        nav_end = "    function markReviseCurrent() {"
+        self.assertIn(nav_start, html_text)
+        self.assertIn(nav_end, html_text)
+        block2 = html_text.split(nav_start, 1)[1].split(nav_end, 1)[0]
+
+        js_test = f"""
+const assert = require('assert');
+const PAYLOAD = {json.dumps(payload, ensure_ascii=False)};
+const state = {{
+  activeGroupIdx: 0,
+  activeCardIdx: 0,
+  stage: 1,
+  stage2Flipped: false,
+  reviewCompleted: false,
+  reviseReasonMissing: false,
+  cardStates: {{}}
+}};
+PAYLOAD.groups.forEach((g) => {{
+  g.cards.forEach((c) => {{
+    state.cardStates[g.index + "::" + c.id] = {{ status: "keep", reviewed: false, propPassed: false, editing: false }};
+  }});
+}});
+let renderAllCalls = 0;
+function renderAll() {{ renderAllCalls++; }}
+function renderHeader() {{}}
+function renderStagePane() {{}}
+function renderReviewConsole() {{}}
+function updateSourceHighlights() {{}}
+function renderBottomStatus() {{}}
+function scrollSourceToCard() {{}}
+let submitted = false;
+function finishAndSubmitReview() {{ submitted = true; }}
+
+{start_marker}
+{block1}
+{nav_start}
+{block2}
+
+// Step through Group 0 (1 card): stage 1 -> stage 2 -> jump to Group 1 card 0
+confirmCurrentAndAdvance();
+assert.strictEqual(state.activeGroupIdx, 0);
+assert.strictEqual(state.stage, 2);
+
+confirmCurrentAndAdvance();
+assert.strictEqual(state.activeGroupIdx, 1, "Space should jump from Group 0 to Group 1");
+assert.strictEqual(state.activeCardIdx, 0);
+assert.strictEqual(state.stage, 1);
+assert.strictEqual(renderAllCalls, 1);
+
+// Step through Group 1 card 0 -> card 1
+confirmCurrentAndAdvance();
+confirmCurrentAndAdvance();
+assert.strictEqual(state.activeGroupIdx, 1);
+assert.strictEqual(state.activeCardIdx, 1);
+
+// Step through Group 1 card 1 -> jump to Group 2 card 0
+confirmCurrentAndAdvance();
+confirmCurrentAndAdvance();
+assert.strictEqual(state.activeGroupIdx, 2, "Space should jump from Group 1 to Group 2");
+assert.strictEqual(state.activeCardIdx, 0);
+assert.strictEqual(renderAllCalls, 2);
+
+// Step through Group 2 card 0 -> reviewCompleted
+confirmCurrentAndAdvance();
+confirmCurrentAndAdvance();
+assert.strictEqual(state.reviewCompleted, true);
+confirmCurrentAndAdvance();
+assert.strictEqual(submitted, true);
+
+// Test stepBackward / stepForward across group boundary
+state.reviewCompleted = false;
+state.activeGroupIdx = 1;
+state.activeCardIdx = 0;
+state.stage = 1;
+stepBackward();
+assert.strictEqual(state.activeGroupIdx, 0);
+assert.strictEqual(state.activeCardIdx, 0);
+stepForward();
+assert.strictEqual(state.activeGroupIdx, 1);
+assert.strictEqual(state.activeCardIdx, 0);
+console.log("JS_NAV_OK");
+"""
+        proc = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=f"stderr: {proc.stderr}\nstdout: {proc.stdout}")
+        self.assertIn("JS_NAV_OK", proc.stdout)
+
+    def test_batch_groups_audit_ir(self):
+        batch_ir = {
+            "groups": [
+                {
+                    "sourceNoteId": "11111111-1111-4111-8111-111111111111",
+                    "cards": [{"body": "在测试场景中，第一组卡片覆盖 **核心事实一**。"}],
+                },
+                {
+                    "sourceNoteId": "22222222-2222-4222-8222-222222222222",
+                    "cards": [
+                        {
+                            "question": "在测试场景中，第二组问答考查什么？",
+                            "body": "在测试场景中，第二组问答考查 **核心事实二**。",
+                        }
+                    ],
+                },
+            ]
+        }
+        ir_path = self._write_json("batch_ir.json", batch_ir)
+        proc = subprocess.run(["ruby", AUDIT_RB, "--ir", ir_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        res = json.loads(proc.stdout)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["batch"])
+        self.assertEqual(res["groupCount"], 2)
+        self.assertEqual(res["cardCount"], 2)
+        self.assertEqual(res["deckSyncCount"], 2)
+        self.assertEqual(res["frontSyncCount"], 1)
 
 
 if __name__ == "__main__":

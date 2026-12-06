@@ -42,15 +42,16 @@ Anki 导出是**可选**能力，默认不执行（见 `references/anki-export-n
 
 ```sh
 # 0) 先读运行时规程（Bridge 要求），确认 /status authorized:true
+#    注意：分开获取 /status、/capabilities、/guide，避免单次合并输出被截断
 # 1) 预演：验证 processing / progress-ledger，模拟转深灰后的颜色，再统计两个归集通道；零写入
-python3 scripts/mn_review_collect.py --dry-run
+python3 ~/.gemini/config/skills/mn-review-collect/scripts/mn_review_collect.py --dry-run
 
 # 2) 正式运行：前置检查 → 版本点 → 非终态完成卡转深灰 14 并回读 → 浅绿 → 共享卡组
 #    橙色复习卡默认清出共享卡组；--confirm-remove-done 另外允许清出已完成卡
-python3 scripts/mn_review_collect.py --only 2024
+python3 ~/.gemini/config/skills/mn-review-collect/scripts/mn_review_collect.py --only 2024
 
 # 3) 集合级校验：done 卡均为终态 8/14；浅绿同名卡组缺 0、非浅绿 0；共享卡组与 0/4/13/15 并集相等
-python3 scripts/verify_collection.py
+python3 ~/.gemini/config/skills/mn-review-collect/scripts/verify_collection.py
 ```
 
 ## 纪律
@@ -125,6 +126,7 @@ python3 scripts/verify_collection.py
 --confirm-remove-done    # 允许清出共享卡组中的已完成卡
 --no-green-same-name     # 临时关闭浅绿同名卡组通道
 --force-colors           # 跳过普通色板核对；不能绕过 c14 深灰校验
+--verbose                # 输出全部已完成卡明细（默认省略 alreadyDone 行以精简输出）
 --with-anki              # 可选 Anki 导出
 ```
 
@@ -143,7 +145,7 @@ python3 scripts/verify_collection.py
 ## 可选：Anki 导出
 
 ```sh
-python3 scripts/mn_review_collect.py --with-anki
+python3 ~/.gemini/config/skills/mn-review-collect/scripts/mn_review_collect.py --with-anki
 ```
 
 会额外做：按 `渐进学习` 卡组导出 apkg → 剥离笔记 Back 里的 `<nav class="mn-outline">` 大纲块 → 导入 Anki。

@@ -73,6 +73,6 @@ _Avoid_: {同义词、旧称或易混淆禁用词}
 2. **登记总图 `07_Resource/术语/GLOSSARY-MAP.md`**：
    - 在 `### Areas（领域）` 或 `### Projects（项目）` 下追加 `- [<ID> <名称>](./<areas|projects>/<ID>/GLOSSARY.md): <一句话语境说明>`；
    - 若为项目且挂有 `Area/*` 标签，在 `## Relationships` 追加 `- **<领域ID> <领域名> → <项目ID> <项目名>**: ...` 说明继承或细化关系。
-3. **回填目标文件（`03_Area/<ID>.md` 或 `04_Project/<ID>.md`）**：
+3. **回填目标文件（`03_Area/<ID>/<ID>.md`（兼容 `03_Area/<ID>.md`）或 `04_Project/<ID>.md`）**：
    - frontmatter 补写或更新 `glossary: "[[07_Resource/术语/<areas|projects>/<ID>/GLOSSARY|<ID> 术语库]]"`；
    - 若 `# 资料`（或 `# 领域资料`）存在 ````tabs```` 块，在其中新增或更新 `tab: 术语库` 为 `![[07_Resource/术语/<areas|projects>/<ID>/GLOSSARY|<ID> 术语库]]`（保留全部已有 tab 与内容）；若原文件没有 ````tabs```` 块，则在 `# 资料` 下按现有约定新增嵌入预览或双链，不破坏原结构。

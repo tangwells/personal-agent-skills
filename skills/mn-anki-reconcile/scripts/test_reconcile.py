@@ -139,28 +139,69 @@ class ReconcileSyncTest(unittest.TestCase):
     def test_render_four_types_and_single_body_choice_strip(self):
         notes = self.sample_notes()
         docs = {"B1": "TestBook"}
-        ct1, f1, _ = sync_missing.render_fields(notes["C1"], notes["S1"], docs)
+        ct1, f1, _, _ = sync_missing.render_fields(notes["C1"], notes["S1"], docs)
         self.assertEqual("cloze", ct1)
         self.assertIn("<strong>{{c1::head()}}</strong>", f1[1])
         self.assertIn("marginnote4app://note/S1", f1[4])
         self.assertIn("&lt;TestBook&gt; - 70", f1[4])
 
-        ct2, f2, _ = sync_missing.render_fields(notes["C2"], notes["S2"], docs)
+        ct2, f2, _, _ = sync_missing.render_fields(notes["C2"], notes["S2"], docs)
         self.assertEqual("qa", ct2)
         self.assertEqual("", f2[1])
         self.assertIn("info() 返回什么？", f2[0])
         self.assertIn("<strong>{{c1::总行数}}</strong>", f2[3])
 
-        ct3, f3, has_math = sync_missing.render_fields(notes["C3"], notes["S3"], docs)
+        ct3, f3, has_math, _ = sync_missing.render_fields(notes["C3"], notes["S3"], docs)
         self.assertEqual("choice", ct3)
         self.assertTrue(has_math)
         self.assertIn("（<strong>{{c1::B}}</strong>）", f3[1])
         self.assertIn("<strong>{{c1::结论正确}}</strong>", f3[3])
 
-        ct4, f4, _ = sync_missing.render_fields(notes["C4"], notes["S4"], docs)
+        ct4, f4, _, _ = sync_missing.render_fields(notes["C4"], notes["S4"], docs)
         self.assertEqual("choice", ct4)
         self.assertNotIn("解析", f4[1])
         self.assertIn("解析：这是背面解析", f4[3])
+
+    def test_excerpt_image_filters_ocr_and_routes_by_type(self):
+        docs = {"B1": "TestBook"}
+        src = {
+            "noteid": "S_IMG",
+            "found": True,
+            "topicid": "T1",
+            "sourceAnchor": {"bookmd5": "B1", "page": 2},
+            "parts": [
+                {"index": 0, "kind": "text", "excerpt": True, "text": "主命题 **核心概念**。"},
+                {"index": 1, "kind": "excerpt_image", "contentId": "sub-1-excerpt", "contentPath": "/notes/S_IMG/content/sub-1-excerpt", "mimeType": "image/png"},
+                {"index": 2, "kind": "text", "excerpt": False, "text": "- *Reference*：Paper"},
+            ],
+            "texts": [
+                {"index": 0, "excerpt": True, "text": "主命题 **核心概念**。"},
+                {"index": 1, "excerpt": True, "text": "OCR NOISY TEXT SHOULD BE STRIPPED"},
+                {"index": 2, "excerpt": False, "text": "- *Reference*：Paper"},
+            ],
+        }
+        c_cloze = {"noteid": "C_CLOZE", "found": True, "texts": [{"excerpt": True, "text": "主命题 **核心概念**。"}]}
+        ct, f_cloze, _, refs = sync_missing.render_fields(c_cloze, src, docs)
+        self.assertEqual("cloze", ct)
+        self.assertEqual(1, len(refs))
+        self.assertEqual("mn_S_IMG_sub-1-excerpt.png", refs[0]["filename"])
+        self.assertNotIn("OCR NOISY TEXT", f_cloze[1])
+        self.assertNotIn("OCR NOISY TEXT", f_cloze[3])
+        self.assertIn('<img src="mn_S_IMG_sub-1-excerpt.png"/>', f_cloze[1])
+        self.assertIn('<img src="mn_S_IMG_sub-1-excerpt.png"/>', f_cloze[3])
+
+        c_qa = {"noteid": "C_QA", "found": True, "texts": [{"excerpt": False, "text": "什么是核心概念？"}]}
+        ct_qa, f_qa, _, _ = sync_missing.render_fields(c_qa, src, docs)
+        self.assertEqual("qa", ct_qa)
+        self.assertNotIn("<img", f_qa[0])
+        self.assertEqual("", f_qa[1])
+        self.assertIn('<img src="mn_S_IMG_sub-1-excerpt.png"/>', f_qa[3])
+
+        c_choice = {"noteid": "C_CH", "found": True, "texts": [{"excerpt": False, "text": "选哪个（**A**）？\nA. 1\nB. 2"}]}
+        ct_ch, f_ch, _, _ = sync_missing.render_fields(c_choice, src, docs)
+        self.assertEqual("choice", ct_ch)
+        self.assertNotIn("<img", f_ch[1])
+        self.assertIn('<img src="mn_S_IMG_sub-1-excerpt.png"/>', f_ch[3])
 
     def test_fail_closed_media_and_pilot_selection(self):
         notes = self.sample_notes()
@@ -213,6 +254,46 @@ class ReconcileSyncTest(unittest.TestCase):
             rows = con.execute("SELECT guid, mid, tags FROM notes").fetchall()
             self.assertEqual([("C1", 20181791030036, " ml ")], rows)
             con.close()
+
+    def test_unknown_part_kind_fails_closed(self):
+        notes = self.sample_notes()
+        notes["C_UNK"] = {"noteid": "C_UNK", "found": True, "texts": [{"excerpt": True, "text": "未知类型"}]}
+        notes["S_UNK"] = {
+            "noteid": "S_UNK", "found": True, "topicid": "T1",
+            "parts": [{"kind": "formula_image", "index": 0}],
+            "texts": [{"excerpt": True, "text": "未知类型"}],
+        }
+        mn = FakeMN(notes, {"T1": [{"bookmd5": "B1", "title": "TestBook"}]})
+        plan = {
+            "mapping": {"2026": "2026"},
+            "scopes": {"2026": {"ankiTitle": "2026", "missing": [{"cardNoteId": "c_unk", "sourceNoteId": "s_unk"}]}},
+        }
+        dp = sync_missing.prepare_deck_sync(mn, plan, "2026")
+        self.assertEqual(0, len(dp["ready"]))
+        self.assertEqual(1, len(dp["skippedUnsupported"]))
+        self.assertEqual(["source:part:formula_image"], dp["skippedUnsupported"][0]["reasons"])
+
+    def test_build_apkg_packs_media_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            tpl = Path(td) / "tpl.apkg"
+            out = Path(td) / "out-media.apkg"
+            make_template_apkg(tpl, model_mod=1794144157)
+            notes = self.sample_notes()
+            mn = FakeMN(notes, {"T1": [{"bookmd5": "B1", "title": "TestBook"}]})
+            plan = {
+                "mapping": {"2026": "2026"},
+                "scopes": {"2026": {"ankiTitle": "2026", "missing": [{"cardNoteId": "c1", "sourceNoteId": "s1"}]}},
+            }
+            dp = sync_missing.prepare_deck_sync(mn, plan, "2026")
+            png_bytes = b"\x89PNG\r\n\x1a\nfake"
+            sync_missing.build_apkg(
+                str(tpl), "2026", dp["ready"], str(out),
+                expected_model_id=20181791030036,
+                media_files={"mn_S_IMG_sub-1-excerpt.png": png_bytes},
+            )
+            with zipfile.ZipFile(out) as zf:
+                self.assertEqual(png_bytes, zf.read("0"))
+                self.assertEqual({"0": "mn_S_IMG_sub-1-excerpt.png"}, json.loads(zf.read("media").decode("utf-8")))
 
     def test_model_hash_gate(self):
         anki = FakeAnki("h1")

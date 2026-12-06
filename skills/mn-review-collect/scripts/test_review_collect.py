@@ -1,6 +1,7 @@
 """Offline tests for completed-card dark-gray routing (8/14 terminal) and deck collection."""
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -278,6 +279,27 @@ class ReviewCollectTest(unittest.TestCase):
                 set(), m.DEFAULT_COLORS, m.DEFAULT_DECK, False, True,
                 plugin_dir=self.make_plugin_dir())
         self.assertEqual(1, result)
+
+    def test_verify_omits_already_done_rows_unless_verbose(self):
+        fake = FakeMN()
+        m.bridge = fake.call
+        pdir = self.make_plugin_dir()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            verify_collection.main(set(), m.DEFAULT_COLORS, m.DEFAULT_DECK, False, True, plugin_dir=pdir)
+        raw_c = buf.getvalue()
+        out_compact = json.loads(raw_c[raw_c.index("\n{") + 1:])
+        omitted = out_compact["summary"]["orange"].get("alreadyDoneRowsOmitted", 0)
+        self.assertGreater(omitted, 0)
+        self.assertTrue(all(not r.get("alreadyDone") for r in out_compact["summary"]["orange"]["rows"]))
+
+        buf_v = io.StringIO()
+        with contextlib.redirect_stdout(buf_v):
+            verify_collection.main(set(), m.DEFAULT_COLORS, m.DEFAULT_DECK, False, True, plugin_dir=pdir, verbose=True)
+        raw_v = buf_v.getvalue()
+        out_verbose = json.loads(raw_v[raw_v.index("\n{") + 1:])
+        self.assertEqual(len(out_compact["summary"]["orange"]["rows"]) + omitted, len(out_verbose["summary"]["orange"]["rows"]))
+        self.assertNotIn("alreadyDoneRowsOmitted", out_verbose["summary"]["orange"])
 
 
 if __name__ == "__main__":

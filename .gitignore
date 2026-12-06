@@ -7,7 +7,12 @@ credentials.json
 node_modules/
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
+outputs/
+*.apkg
 
 # Runtime state and generated outputs
+mn-review-collect-state.json
 skills/mn-review-collect/mn-review-collect-state.json
 skills/mn-zettelkasten/work/

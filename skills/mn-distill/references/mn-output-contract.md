@@ -17,7 +17,8 @@
   "cards": [
     {
       "body": "含 **核心信息** 的完整陈述性命题（背面 / 脑图卡正文）",
-      "question": "可选，自定义闪卡正面；正背面分离 QA 与 Choice 填写此项，Cloze / 单正文兼容卡省略"
+      "question": "可选，自定义闪卡正面；正背面分离 QA 与 Choice 填写此项，Cloze / 单正文兼容卡省略",
+      "imageNoteIds": ["可选，源卡示例图子笔记 noteId 列表"]
     }
   ]
 }
@@ -27,6 +28,7 @@
 - 正背面分离 QA：`"body"` 写入脑图卡背面（完整陈述性命题，含 `**核心信息**`），`"question"` 同步写入复习卡正面（独立提问句）。
 - 正背面分离 Choice（默认）：`"question"` 同步写入复习卡正面（`Q: 题干（**B**）` + 空行 + `A.`–`D.` 四选项，保留粗体挖空提示，**严禁包含 `解析：`**）；`"body"` 写入脑图卡背面（含 `**核心信息**` 的完整陈述性命题，作为答案核对与知识树正文，不含 `Q:` 或 `A.–D.` 选项）。
 - Cloze / 单正文兼容格式（单正文 QA、单正文 Choice）：仅填写 `"body"`，省略 `"question"`（或为 `null`）；其中单正文 Choice 保留 `Q:`、四个选项和 `解析：`。
+- `imageNoteIds`（可选）：当源卡包含示例图子笔记（`preflight.json` 的 `excerptImages`）且有助于直观理解该原子卡时填入其 `noteid`（支持裸 ID 或 `marginnote4app://note/<id>`）。脚本会在同一原子 `edits` 请求中，将每条 `marginnote4app://note/<id>` 作为独立评论追加在父卡元数据评论**之前**（MarginNote 会将其内联渲染为图片并排在 `*Reference*` 上方）。
 - 控制项默认值：`skipReviewDeck: false`、`skipInbox: false`、`markSourceOrange: true`（均为可选，按默认执行时可省略；当存在非空 `"question"` 时禁止设置 `skipReviewDeck: true`）。
 
 ## 确定性处理、全量入组、Inbox 挂载与转橙
@@ -46,7 +48,7 @@
 - 固定使用浅绿色：`colorIndex=1`、`fillIndex=1`，即当前默认色板的界面第 2 色。若色板已自定义且第 2 色不是默认 `#BEFFBE`，脚本停止写入并报告色板冲突。
 - 父卡元数据评论原样复制到每张原子卡，保留空格、换行、标点和缺失项。找不到包含 `Reference` 的元数据评论时停止写入；脚本不自行生成 Reference、Section 或 Topic。
 - 卡片标题最终为空字符串，完整正文只进入卡内正文；每张原子卡直接作为来源摘录卡的子节点，相对深度为 1，多张卡为直接兄弟，不创建包装节点或额外子卡。
-- 当前 bundle importer 会先由 Markdown 标题生成临时标题；脚本随后在同一个原子 edits 请求中清空标题并追加元数据评论。
+- 当前 bundle importer 会先由 Markdown 标题生成临时标题；脚本随后在同一个原子 edits 请求中清空标题、按序追加 `imageNoteIds` 图片双链评论（若有），并在最末追加元数据评论。
 
 ### 2. 复习卡组全量同步（默认全部卡片均入组）
 
@@ -73,7 +75,7 @@
 
 脚本按阶段写入并集中回读，回执包含四组验收结果：
 
-- **脑图卡 8 项验收（`verification`）**：`found`、正文与 IR `body` 一致、`title` 为空、`colorIndex=1` 且 `fillIndex=1`、含唯一一份与父卡一致的元数据评论、在脑图中 `parent == sourceNoteId` 且 `depth == 1`、`childCount == 0`。
+- **脑图卡验收（`verification`）**：`found`、正文与 IR `body` 一致、`title` 为空、`colorIndex=1` 且 `fillIndex=1`、含唯一一份与父卡一致的元数据评论（无 `imageNoteIds` 时仅此 1 条评论；有 `imageNoteIds` 时另校验 `imagesAboveMetadata: true`，即全部图片评论均位于元数据评论之前）、在脑图中 `parent == sourceNoteId` 且 `depth == 1`、`childCount == 0`。
 - **复习入组验收（`deckVerification`）**：回读 `GET /decks/{deckId}/cards` 与 `POST /notes/batch-get`（针对 `cardNoteId`），全量卡片校验 `inDeck`、`sourceAlive`、`frontFound`；`mode == "custom_text"` 时追加校验 `questionMatch`（去除末尾换行与 `{{`/`}}`/`**` 后一致）。
 - **Inbox 引用卡 4 项验收（`inboxVerification`）**：拉取挂载后 Inbox 子树并计算新增直接子卡差集，结合 `POST /notes/batch-get` 为每张原子卡校验 `inInbox`（`parent == inboxNoteId && depth == 1`）、`isReference`、`sourceMatch` 及 `lightGreen`（`colorIndex == 1`）。
 - **来源卡转橙验收（`sourceColorTransition`）**：当 `action == "marked_orange"` 时，通过 `POST /notes/batch-get` 回读确认 `metadata.colorIndex == 8`（`valid: true`）。

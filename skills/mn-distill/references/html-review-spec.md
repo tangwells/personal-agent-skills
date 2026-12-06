@@ -100,6 +100,7 @@
   - `"qa"`：正背面分离默认同时填写 `"question"` 与 `"body"`；若为单正文兼容卡可省略 `"question"`。
   - `"choice"`：正背面分离默认同时填写 `"question"`（`Q: 题干（**B**）` + 空行 + `A.–D.` 四选项，**严禁含 `解析：`**）与 `"body"`（陈述性命题，含 `**核心信息**`）。
   - `"cloze"`：仅填写 `"body"`（含 `**挖空**`），省略 `"question"`。
+  - `"imageNoteIds"`（可选）：当源卡 `excerptImages` 中存在有助于理解该卡的示例图子笔记时填写其 `noteid` 列表；写入阶段会自动将其双链评论排在 `*Reference*` 元信息上方。
 - **前置阻塞项 `blockers`（不再呈现 Q1–Q3 评审决策）**：HTML 评审页已通过顶栏可展开的「预检」状态入口与逐卡操作按钮覆盖常规确认，不再在底部渲染 `评审决策（Q1–Q3）`；`blockers`（或兼容旧版 `decisions.blockers`）可留空由 `--preflight` 自动合成 Q4+ 阻塞项，仅当存在未解决阻塞项时在底部渲染「前置阻塞处理」卡片。如需补充额外选项，可按 `{id, sourceNoteId?, title, detail, options, recommended}` 显式传入。
 
 ## 3. 渲染脚本调用与回执校验

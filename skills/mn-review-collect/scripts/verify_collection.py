@@ -13,7 +13,7 @@ import mn_review_collect as collector
 
 
 def main(targets, colors, deck_title, force_colors, green_same_name=True,
-         extra_exclude=None, plugin_dir=None):
+         extra_exclude=None, plugin_dir=None, verbose=False):
     extra_exclude = list(extra_exclude or [])
     collector._COLOR_OVERRIDES.clear()
 
@@ -119,11 +119,20 @@ def main(targets, colors, deck_title, force_colors, green_same_name=True,
                for nid in sorted(unknown - dead)}
     if spurious_all or foreign:
         ok = False
+    orange_out = orange
+    if not verbose and isinstance(orange, dict) and "rows" in orange:
+        orange_out = dict(orange)
+        all_rows = orange_out["rows"]
+        kept_rows = [r for r in all_rows if not r.get("alreadyDone")]
+        omitted = len(all_rows) - len(kept_rows)
+        orange_out["rows"] = kept_rows
+        if omitted:
+            orange_out["alreadyDoneRowsOmitted"] = omitted
     summary = {"deck": deck_title, "colors": colors,
                "doneTargetColor": DONE_TARGET_COLOR,
                "doneTerminalColors": list(DONE_TERMINAL_COLORS),
                "orangeColor": ORANGE_COLOR, "greenColors": GREEN_COLORS,
-               "orange": orange,
+               "orange": orange_out,
                "greenSameName": bool(green_same_name),
                "deckId": deck_id, "deckCards": count,
                "targetUnion": len(wanted_all), "missing": len(wanted_all - have),
@@ -151,8 +160,10 @@ if __name__ == "__main__":
     ap.add_argument("--no-green-same-name", action="store_true",
                     help="不校验浅绿同名卡组")
     ap.add_argument("--force-colors", action="store_true", help="不核对色板，按索引直接比")
+    ap.add_argument("--verbose", action="store_true",
+                    help="输出全部已完成卡明细（默认省略 alreadyDone 行以精简输出）")
     ns = ap.parse_args()
     log("核对目标索引：%s" % ns.colors)
     raise SystemExit(main(set(ns.only), parse_colors(ns.colors), ns.deck,
                           ns.force_colors, not ns.no_green_same_name,
-                          ns.exclude, ns.plugin_dir))
+                          ns.exclude, ns.plugin_dir, verbose=ns.verbose))

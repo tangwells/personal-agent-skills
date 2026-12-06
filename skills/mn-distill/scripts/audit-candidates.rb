@@ -2,8 +2,10 @@
 # frozen_string_literal: true
 
 require "json"
+require "open3"
 require "optparse"
 require "set"
+require "tempfile"
 
 MAX_CARDS = 20
 OPTION_RE = /\A([A-D])\.\s+(.+)\z/u
@@ -17,6 +19,9 @@ ANSWER_LINE_RE = /^\s*Answer\s*[：:]/iu
 EXPLANATION_LINE_RE = /^\s*解析\s*[：:]/u
 OPTION_MARK_RE = /(?:[✓✔]|\[[xX]\])/u
 FRONT_HINT_RE = /[?？]|\{\{.+?\}\}/u
+PAPER_LOCAL_REF_RE = /(?:(?:目标函数|位置约束|约束|不等式|公式|方程|(?<![方模形格])式|\b(?i:Constraint|Equation|Eq\.?|Inequality|Objective))\s*[（(]\s*\d{1,3}[a-z]?\s*[）)]|(?:定理|命题|引理|推论|位置约束|约束|不等式|公式|目标函数)\s*\d{1,3}[a-z]?(?![\d.%个项类种条步维行列层组次倍分秒年月日页])|\b(?i:Constraint|Equation|Eq\.?|Proposition|Theorem|Lemma|Corollary)\s+\d{1,3}[a-z]?\b)/u
+AUTHOR_LOCAL_LABEL_RE = /(?:(?:模型|算法|方法|方案)\s*(?<zh_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|[一二三四五六七八九十])(?![\d.%个项类种条步维行列层组次倍])|\b(?i:Model|Formulation|Algorithm|Method|Heuristic|Procedure)\s+(?<en_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|\d{1,2})\b)/u
+FOOTNOTE_DEF_RE = /^\[\^\d+\]:.*$/u
 
 options = {}
 OptionParser.new do |parser|
@@ -31,6 +36,7 @@ warnings = []
 type_counts = Hash.new(0)
 answer_positions = Hash.new(0)
 front_sync_count = 0
+image_card_count = 0
 
 begin
   data = JSON.parse(File.read(options[:ir], encoding: "UTF-8"))
@@ -44,6 +50,67 @@ rescue StandardError => error
 end
 
 issues << "IR root must be an object" unless data.is_a?(Hash)
+if data.is_a?(Hash) && data["groups"].is_a?(Array)
+  groups = data["groups"]
+  if groups.empty?
+    puts JSON.pretty_generate(ok: false, batch: true, groupCount: 0, issues: ["groups must be a non-empty array"], warnings: [])
+    exit 1
+  end
+  agg_issues = []
+  agg_warnings = []
+  agg_types = Hash.new(0)
+  agg_pos = Hash.new(0)
+  total_cards = 0
+  total_deck = 0
+  total_front = 0
+  total_img = 0
+  group_results = []
+  groups.each_with_index do |grp, idx|
+    unless grp.is_a?(Hash)
+      agg_issues << "group[#{idx}] must be an object"
+      next
+    end
+    merged = {}
+    %w[reviewDeckId skipReviewDeck inboxNoteId skipInbox markSourceOrange].each do |k|
+      merged[k] = data[k] if data.key?(k) && !grp.key?(k)
+    end
+    merged.merge!(grp)
+    Tempfile.create(["audit-group-#{idx}", ".json"]) do |tf|
+      tf.write(JSON.generate(merged))
+      tf.flush
+      out, _st = Open3.capture2(RbConfig.ruby, __FILE__, "--ir", tf.path)
+      res = JSON.parse(out)
+      group_results << res
+      total_cards += res["cardCount"].to_i
+      total_deck += res["deckSyncCount"].to_i
+      total_front += res["frontSyncCount"].to_i
+      total_img += res["imageCardCount"].to_i
+      (res["typeCounts"] || {}).each { |k, v| agg_types[k] += v.to_i }
+      (res["answerPositions"] || {}).each { |k, v| agg_pos[k] += v.to_i }
+      (res["issues"] || []).each { |m| agg_issues << "[group #{idx + 1}] #{m}" }
+      (res["warnings"] || []).each { |m| agg_warnings << "[group #{idx + 1}] #{m}" }
+    end
+  end
+  if total_cards > MAX_CARDS
+    agg_issues << "total cards across groups (#{total_cards}) exceeds MAX_CARDS (#{MAX_CARDS})"
+  end
+  puts JSON.pretty_generate(
+    ok: agg_issues.empty?,
+    batch: true,
+    groupCount: groups.length,
+    cardCount: total_cards,
+    deckSyncCount: total_deck,
+    frontSyncCount: total_front,
+    imageCardCount: total_img,
+    typeCounts: agg_types,
+    answerPositions: agg_pos,
+    issues: agg_issues,
+    warnings: agg_warnings,
+    groups: group_results
+  )
+  exit(agg_issues.empty? ? 0 : 1)
+end
+
 unless data.is_a?(Hash) && data["sourceNoteId"].is_a?(String) &&
        !data["sourceNoteId"].empty?
   issues << "sourceNoteId must be a non-empty string"
@@ -96,7 +163,7 @@ def bigram_similarity(left, right)
   (left_pairs & right_pairs).length.fdiv(union.length)
 end
 
-def check_common_mechanics(text, label, field_name, issues)
+def check_common_mechanics(text, label, field_name, issues, warnings, footnote_defs = "")
   if text.match?(/^#\s/u)
     issues << "#{label}: #{field_name} must not contain Markdown heading lines"
   end
@@ -108,6 +175,27 @@ def check_common_mechanics(text, label, field_name, issues)
   end
   if CLOZE_SYNTAX_RE.match?(text)
     issues << "#{label}: #{field_name} uses unsupported '{{cN::…}}' syntax"
+  end
+  local_refs = text.scan(PAPER_LOCAL_REF_RE).map(&:strip).uniq
+  unless local_refs.empty?
+    warnings << "#{label}: #{field_name} contains paper-local numbering reference (#{local_refs.join(', ')}); consider replacing with self-contained formula or description"
+  end
+
+  main_text = text.gsub(FOOTNOTE_DEF_RE, "")
+  unexplained = []
+  main_text.scan(AUTHOR_LOCAL_LABEL_RE) do
+    m = Regexp.last_match
+    full = m[0].strip
+    code = (m[:zh_code] || m[:en_code]).to_s.strip
+    explained = if code.match?(/\A[A-Z]\d{1,2}\z/)
+                  footnote_defs.match?(/(?<![A-Za-z0-9])#{Regexp.escape(code)}(?![A-Za-z0-9])/)
+                else
+                  footnote_defs.downcase.include?(full.downcase)
+                end
+    unexplained << full unless explained || unexplained.include?(full)
+  end
+  unless unexplained.empty?
+    warnings << "#{label}: #{field_name} contains unexplained author-coined local label (#{unexplained.join(', ')}); prefer generic domain phrasing or explain its source in a footnote"
   end
 end
 
@@ -277,7 +365,8 @@ cards.each_with_index do |card, zero_index|
     issues << "#{label}: body is empty"
     next
   end
-  check_common_mechanics(body, label, "body", issues)
+  footnote_defs = body.scan(FOOTNOTE_DEF_RE).join("\n")
+  check_common_mechanics(body, label, "body", issues, warnings, footnote_defs)
 
   has_question = false
   question_text = nil
@@ -287,8 +376,33 @@ cards.each_with_index do |card, zero_index|
     else
       has_question = true
       question_text = card["question"].strip
-      check_common_mechanics(question_text, label, "question", issues)
+      check_common_mechanics(question_text, label, "question", issues, warnings, footnote_defs)
       normalized_questions << [index, normalize_for_duplicate(question_text)]
+    end
+  end
+
+  if card.key?("imageNoteIds") && !card["imageNoteIds"].nil?
+    raw_imgs = card["imageNoteIds"]
+    if !raw_imgs.is_a?(Array) || raw_imgs.empty?
+      issues << "#{label}: imageNoteIds must be a non-empty array when provided"
+    else
+      cleaned_imgs = []
+      raw_imgs.each do |img_entry|
+        if !img_entry.is_a?(String) || img_entry.strip.empty?
+          issues << "#{label}: imageNoteIds entries must be non-empty strings"
+          next
+        end
+        cleaned = img_entry.strip.sub(/\Amarginnote4app:\/\/note\//, "").split(/[?#\/]/, 2).first.to_s.strip
+        if cleaned.empty?
+          issues << "#{label}: invalid imageNoteIds entry '#{img_entry}'"
+        else
+          cleaned_imgs << cleaned
+        end
+      end
+      if cleaned_imgs.uniq.length != cleaned_imgs.length
+        issues << "#{label}: imageNoteIds contains duplicate note IDs"
+      end
+      image_card_count += 1 if cleaned_imgs.any?
     end
   end
 
@@ -368,6 +482,7 @@ result = {
   cardCount: cards.length,
   deckSyncCount: deck_sync_count,
   frontSyncCount: front_sync_count,
+  imageCardCount: image_card_count,
   typeCounts: type_counts,
   answerPositions: answer_positions,
   issues: issues,

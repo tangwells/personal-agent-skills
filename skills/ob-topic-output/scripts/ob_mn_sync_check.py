@@ -88,11 +88,25 @@ def root_title_tokens(title):
     return tokens
 
 
+def normalize_mn_root_value(raw):
+    """Extract an uppercase 36-char MN root UUID from a scalar or marginnote4app:// link."""
+    cleaned = strip_quotes(raw)
+    if not cleaned:
+        return ""
+    m = MN_LINK_RE.search(cleaned)
+    if m:
+        return m.group(1).upper()
+    upper = cleaned.upper()
+    if re.match(r"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$", upper):
+        return upper
+    return ""
+
+
 def parse_frontmatter(text):
-    """Parse YAML frontmatter tags, aliases, and body using stdlib only."""
+    """Parse YAML frontmatter tags, aliases, mn_roots, status, and body using stdlib only."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
-        return {"tags": [], "aliases": [], "body": text}
+        return {"tags": [], "aliases": [], "mn_roots": [], "status": "", "body": text}
 
     end_idx = None
     for idx in range(1, len(lines)):
@@ -100,22 +114,27 @@ def parse_frontmatter(text):
             end_idx = idx
             break
     if end_idx is None:
-        return {"tags": [], "aliases": [], "body": text}
+        return {"tags": [], "aliases": [], "mn_roots": [], "status": "", "body": text}
 
     fm_lines = lines[1:end_idx]
     body = "\n".join(lines[end_idx + 1 :])
-    data = {"tags": [], "aliases": [], "body": body}
+    data = {"tags": [], "aliases": [], "mn_roots": [], "status": "", "body": body}
 
     current_key = None
+    has_cn_status = False
     for raw in fm_lines:
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
 
-        if re.match(r"^-\s*", raw.lstrip()) and current_key in ("tags", "aliases"):
+        if re.match(r"^-\s*", raw.lstrip()) and current_key in ("tags", "aliases", "mn_roots"):
             item = raw.lstrip()[1:].strip()
-            cleaned = strip_quotes(item)
-            if cleaned:
+            cleaned = (
+                normalize_mn_root_value(item)
+                if current_key == "mn_roots"
+                else strip_quotes(item)
+            )
+            if cleaned and (current_key != "mn_roots" or cleaned not in data["mn_roots"]):
                 data[current_key].append(cleaned)
             continue
 
@@ -126,7 +145,16 @@ def parse_frontmatter(text):
 
         key = m.group(1).strip().lower()
         val = m.group(2).strip()
-        if key not in ("tags", "aliases"):
+        if key in ("状态", "status"):
+            cleaned = strip_quotes(val)
+            if key == "状态":
+                data["status"] = cleaned
+                has_cn_status = True
+            elif not has_cn_status and not data["status"]:
+                data["status"] = cleaned
+            current_key = None
+            continue
+        if key not in ("tags", "aliases", "mn_roots"):
             current_key = None
             continue
 
@@ -137,13 +165,21 @@ def parse_frontmatter(text):
             inner = val[1:-1].strip()
             if inner:
                 for piece in inner.split(","):
-                    cleaned = strip_quotes(piece)
-                    if cleaned:
+                    cleaned = (
+                        normalize_mn_root_value(piece)
+                        if key == "mn_roots"
+                        else strip_quotes(piece)
+                    )
+                    if cleaned and (key != "mn_roots" or cleaned not in data["mn_roots"]):
                         data[key].append(cleaned)
             current_key = None
         else:
-            cleaned = strip_quotes(val)
-            if cleaned:
+            cleaned = (
+                normalize_mn_root_value(val)
+                if key == "mn_roots"
+                else strip_quotes(val)
+            )
+            if cleaned and (key != "mn_roots" or cleaned not in data["mn_roots"]):
                 data[key].append(cleaned)
             current_key = None
 
@@ -200,71 +236,14 @@ def bridge_credentials_exist():
     return (Path.home() / ".config" / "mn-bridge" / "token").is_file()
 
 
-def read_snapshot_meta(snapshot_dir, moc_data=None):
-    meta = {}
-    if snapshot_dir:
-        meta_path = Path(snapshot_dir) / "snapshot-meta.json"
-        if meta_path.is_file():
-            try:
-                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    meta = loaded
-            except (OSError, json.JSONDecodeError):
-                meta = {}
-    exported_at = meta.get("exportedAt") or (moc_data or {}).get("generatedAt") or ""
-    age_days = None
-    if exported_at:
-        try:
-            parsed = datetime.datetime.fromisoformat(exported_at.replace("Z", "+00:00"))
-            now = datetime.datetime.now(parsed.tzinfo) if parsed.tzinfo is not None else datetime.datetime.now()
-            age_days = max(0, (now - parsed).days)
-        except ValueError:
-            age_days = None
-    return {
-        "exported_at": exported_at,
-        "age_days": age_days,
-        "study_set": meta.get("studySet") or (moc_data or {}).get("studySet") or "",
-        "schema_version": meta.get("schemaVersion"),
-        "node_count": meta.get("nodeCount"),
-        "top_root_count": meta.get("topRootCount"),
-        "relation_count": meta.get("relationCount"),
-    }
-
-
-def resolve_data_source(vault, moc_json_arg, rel_json_arg, snapshot_dir_arg=None, offline=False):
+def resolve_data_source(moc_json_arg, rel_json_arg):
     if moc_json_arg and rel_json_arg:
-        return moc_json_arg, rel_json_arg, {"mode": "explicit-json"}
+        return moc_json_arg, rel_json_arg, {"mode": "session-json"}
 
-    snap_dir = (
-        Path(snapshot_dir_arg).expanduser().resolve()
-        if snapshot_dir_arg
-        else (vault / ".mn-snapshot")
-    )
-    snap_moc = snap_dir / "moc-index.json"
-    snap_rel = snap_dir / "relations.json"
-
-    if offline or snapshot_dir_arg:
-        target_moc = moc_json_arg or str(snap_moc)
-        target_rel = rel_json_arg or str(snap_rel)
-        missing = [p for p in (target_moc, target_rel) if not Path(p).is_file()]
-        if missing:
-            raise SystemExit(
-                f"离线快照模式缺少必需文件（{', '.join(missing)}）；"
-                f"请在个人电脑运行 mn_export_snapshot.py 生成 {snap_dir} 后同步。"
-            )
-        return target_moc, target_rel, {
-            "mode": "offline-snapshot",
-            "snapshot_dir": str(snap_dir),
-        }
-
-    if not bridge_credentials_exist() and snap_moc.is_file() and snap_rel.is_file():
-        return (
-            moc_json_arg or str(snap_moc),
-            rel_json_arg or str(snap_rel),
-            {
-                "mode": "offline-snapshot-auto",
-                "snapshot_dir": str(snap_dir),
-            },
+    if not bridge_credentials_exist():
+        raise SystemExit(
+            "未检测到 MarginNote Bridge 凭据（~/.config/mn-bridge/token）；"
+            "本脚本严格读取 MarginNote 知识库实时数据，请先确认 MarginNote 已运行并完成 mn-bridge 连接。"
         )
 
     return moc_json_arg, rel_json_arg, {"mode": "live-bridge"}
@@ -458,15 +437,20 @@ def scan_study_notes(vault, top_roots_by_id, tag_filter=None):
         if norm_filter and norm_filter not in tags_lower:
             continue
 
-        headings, top_entry_uuids, cited_uuids, has_explicit_entry = extract_body_structure(
+        headings, top_entry_uuids, cited_uuids, has_legacy_entry = extract_body_structure(
             fm["body"]
         )
-        subscribed_roots = list(top_entry_uuids)
-        seen_subs = set(subscribed_roots)
+        subscribed_roots = []
+        seen_subs = set()
+        for uid in fm["mn_roots"] + top_entry_uuids:
+            if uid not in seen_subs:
+                seen_subs.add(uid)
+                subscribed_roots.append(uid)
         for uid in cited_uuids:
             if uid in top_roots_by_id and uid not in seen_subs:
                 seen_subs.add(uid)
                 subscribed_roots.append(uid)
+        has_explicit_entry = bool(fm["mn_roots"]) or has_legacy_entry
 
         h1_title = next((h["text"] for h in headings if h["level"] == 1), "")
         display_title = h1_title or (fm["aliases"][0] if fm["aliases"] else "") or md_path.stem
@@ -477,6 +461,7 @@ def scan_study_notes(vault, top_roots_by_id, tag_filter=None):
                 "rel_path": str(md_path.relative_to(vault)),
                 "abs_path": str(md_path),
                 "title": display_title,
+                "status": fm["status"],
                 "tags": tags_norm,
                 "tags_lower": tags_lower,
                 "project_tags": {t for t in tags_norm if t.lower().startswith("project/")},
@@ -703,6 +688,7 @@ def evaluate_sync(graph, studies, target_roots):
                 "study_stem": study["stem"],
                 "rel_path": study["rel_path"],
                 "title": study["title"],
+                "status": study["status"],
                 "tags": study["tags"],
                 "is_doing": is_doing,
                 "subscribed_roots": subscribed_meta,
@@ -801,6 +787,7 @@ def evaluate_sync(graph, studies, target_roots):
                     "study_stem": study["stem"],
                     "rel_path": study["rel_path"],
                     "title": study["title"],
+                    "status": study["status"],
                     "is_doing": "doing" in study["tags_lower"],
                     "match_type": match_type,
                     "reason": reason,
@@ -914,16 +901,8 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
         f"- Vault：`{vault}`",
         f"- 模式：{'增量检查（--roots ' + ', '.join(report['target_roots']) + '）' if report['mode'] == 'incremental' else '全库巡检'}",
     ]
-    if source_info and str(source_info.get("mode", "")).startswith("offline-snapshot"):
-        exported_at = source_info.get("exported_at") or "未知时间"
-        snap_dir = source_info.get("snapshot_dir") or ""
-        age_days = source_info.get("age_days")
-        stale_note = (
-            f"（提示：快照已超过 {age_days} 天，建议在个人电脑刷新导出）"
-            if age_days is not None and age_days > 14
-            else ""
-        )
-        lines.append(f"- 数据源：离线快照（`{snap_dir}`，导出于 {exported_at}）{stale_note}")
+    if source_info and source_info.get("mode") == "live-bridge":
+        lines.append(f"- 数据源：MarginNote 实时数据（`{study_set}`）")
     if tag_filter:
         lines.append(f"- 课题标签过滤：`{tag_filter}`")
     if report["missing_target_roots"]:
@@ -959,8 +938,9 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
                 if item["projects"]
                 else ""
             )
+            status_badge = f" `{item['status']}`" if item.get("status") else ""
             lines.append(
-                f"- **[{item['priority']}]** `{item['rel_path']}` · **{item['title']}**"
+                f"- **[{item['priority']}]**{status_badge} `{item['rel_path']}` · **{item['title']}**"
                 f"（订阅根：{roots_desc}{proj_desc}）"
             )
             if item["priority"] == "up-to-date":
@@ -1012,8 +992,9 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
                 else ""
             )
             doing_tag = " `doing`" if cand["is_doing"] else ""
+            status_tag = f" `{cand['status']}`" if cand.get("status") else ""
             lines.append(
-                f"- **{cand['match_type']}**{doing_tag} `{cand['rel_path']}` · **{cand['title']}**"
+                f"- **{cand['match_type']}**{doing_tag}{status_tag} `{cand['rel_path']}` · **{cand['title']}**"
                 f" ↔ MN 根「{cand['root_title']}」（`{cand['root_id']}`，子树 {cand['root_card_count']} 卡{proj_desc}）"
             )
     lines.append("")
@@ -1038,12 +1019,10 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
 
 def main(argv=None):
     configure_utf8_stdio()
-    ap = argparse.ArgumentParser(description="MarginNote -> Obsidian 知识树增量影响面只读检查")
+    ap = argparse.ArgumentParser(description="MarginNote -> Obsidian 知识树增量影响面只读检查（实时数据源）")
     ap.add_argument("--vault", help="Obsidian vault 根目录路径")
-    ap.add_argument("--moc-json", help="预先生成的 moc-index.json 路径")
-    ap.add_argument("--rel-json", help="预先生成的 relations.json 路径")
-    ap.add_argument("--snapshot-dir", help="离线快照目录路径（默认：<vault>/.mn-snapshot）")
-    ap.add_argument("--offline", action="store_true", help="强制使用本地离线快照，不调用 MarginNote Bridge")
+    ap.add_argument("--moc-json", help="同一次在线会话中刚生成的 moc-index.json 路径（可选）")
+    ap.add_argument("--rel-json", help="同一次在线会话中刚生成的 relations.json 路径（可选）")
     ap.add_argument("--study-set", default="知识树", help="MarginNote 学习集名称（默认：知识树）")
     ap.add_argument("--roots", nargs="*", help="本次变动的 MN 顶层根 UUID（空格或逗号分隔）")
     ap.add_argument("--all", action="store_true", help="显式指定全库巡检模式（默认未传 --roots 即全库巡检）")
@@ -1053,17 +1032,10 @@ def main(argv=None):
 
     vault = resolve_vault(args.vault)
     moc_path, rel_path, source_info = resolve_data_source(
-        vault,
         args.moc_json,
         args.rel_json,
-        snapshot_dir_arg=args.snapshot_dir,
-        offline=args.offline,
     )
     moc_data, rel_data = load_indices(moc_path, rel_path, args.study_set)
-    if str(source_info.get("mode", "")).startswith("offline-snapshot"):
-        meta = read_snapshot_meta(source_info.get("snapshot_dir"), moc_data)
-        source_info["exported_at"] = meta["exported_at"]
-        source_info["age_days"] = meta["age_days"]
 
     graph = build_mn_graph(moc_data, rel_data)
     studies = scan_study_notes(vault, graph["top_roots_by_id"], tag_filter=args.tag)

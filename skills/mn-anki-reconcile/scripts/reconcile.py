@@ -109,6 +109,25 @@ class MarginNoteClient:
             timeout=timeout,
         )
 
+    def get_bytes(self, path, timeout=90):
+        req = urllib.request.Request(
+            self.base + path,
+            headers={"Authorization": "Bearer " + self.token},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise ReconcileError(
+                "HTTP %s %s -> %s" % (exc.code, self.base + path, body[:400])
+            )
+        except Exception as exc:
+            raise ReconcileError(
+                "Request failed for %s: %s" % (self.base + path, exc)
+            )
+
 
 class AnkiClient:
     def __init__(self, url):

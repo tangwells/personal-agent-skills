@@ -133,6 +133,72 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if jq -e '(.groups | type) == "array"' "$ir_file" >/dev/null 2>&1; then
+  group_count=$(jq '.groups | length' "$ir_file")
+  (( group_count > 0 )) || {
+    jq -n '{ok:false,batch:true,failedStep:"validate-batch",message:"groups array must not be empty"}'
+    exit 1
+  }
+  declare -a fwd_args=()
+  [[ -n "$deck_id_arg" ]] && fwd_args+=(--deck-id "$deck_id_arg")
+  (( skip_review_deck_arg == 1 )) && fwd_args+=(--skip-review-deck)
+  [[ -n "$inbox_note_arg" ]] && fwd_args+=(--inbox-note "$inbox_note_arg")
+  [[ "$inbox_study_set" != "知识树" ]] && fwd_args+=(--inbox-study-set "$inbox_study_set")
+  [[ "$inbox_title" != "inbox" ]] && fwd_args+=(--inbox-title "$inbox_title")
+  (( skip_inbox_arg == 1 )) && fwd_args+=(--skip-inbox)
+  (( skip_mark_orange_arg == 1 )) && fwd_args+=(--skip-mark-orange)
+  (( dry_run == 1 )) && fwd_args+=(--dry-run)
+
+  batch_results_file="$tmp_dir/batch-results.ndjson"
+  : > "$batch_results_file"
+  for ((g_idx = 0; g_idx < group_count; g_idx++)); do
+    g_ir="$tmp_dir/group-$g_idx.json"
+    g_out="$tmp_dir/group-$g_idx-out.json"
+    jq --argjson idx "$g_idx" '
+      . as $root
+      | ($root.groups[$idx]) as $g
+      | ({}
+          + (if ($root | has("reviewDeckId")) and (($g | has("reviewDeckId")) | not) then {reviewDeckId: $root.reviewDeckId} else {} end)
+          + (if ($root | has("skipReviewDeck")) and (($g | has("skipReviewDeck")) | not) then {skipReviewDeck: $root.skipReviewDeck} else {} end)
+          + (if ($root | has("inboxNoteId")) and (($g | has("inboxNoteId")) | not) then {inboxNoteId: $root.inboxNoteId} else {} end)
+          + (if ($root | has("skipInbox")) and (($g | has("skipInbox")) | not) then {skipInbox: $root.skipInbox} else {} end)
+          + (if ($root | has("markSourceOrange")) and (($g | has("markSourceOrange")) | not) then {markSourceOrange: $root.markSourceOrange} else {} end)
+        ) * $g
+    ' "$ir_file" > "$g_ir"
+    if ! bash "$0" --ir "$g_ir" ${fwd_args[@]+"${fwd_args[@]}"} > "$g_out"; then
+      g_src=$(jq -r '.sourceNoteId // ""' "$g_ir" 2>/dev/null || true)
+      jq -n \
+        --argjson failedGroupIndex "$g_idx" \
+        --arg failedSourceNoteId "$g_src" \
+        --slurpfile completed "$batch_results_file" \
+        --slurpfile failed "$g_out" \
+        '{
+          ok: false,
+          verified: false,
+          batch: true,
+          failedGroupIndex: $failedGroupIndex,
+          failedSourceNoteId: $failedSourceNoteId,
+          completedGroups: $completed,
+          failedReceipt: ($failed[0] // null)
+        }'
+      exit 1
+    fi
+    cat "$g_out" >> "$batch_results_file"
+    printf '\n' >> "$batch_results_file"
+  done
+
+  jq -s \
+    --argjson groupCount "$group_count" \
+    '{
+      ok: true,
+      verified: true,
+      batch: true,
+      groupCount: $groupCount,
+      results: .
+    }' "$batch_results_file"
+  exit 0
+fi
+
 compact_json() {
   jq -s '.' "$results_file"
 }
@@ -275,6 +341,10 @@ jq -e '
     and ((has("question") | not) or .question == null or (
       (.question | type == "string" and length > 0)
       and (.question | test("(?m)^#\\s") | not)
+    ))
+    and ((has("imageNoteIds") | not) or .imageNoteIds == null or (
+      (.imageNoteIds | type == "array")
+      and all(.imageNoteIds[]; type == "string" and length > 0)
     ))
   )
 ' "$ir_file" >/dev/null || fail_json "IR must contain sourceNoteId, optional reviewDeckId/skipReviewDeck/inboxNoteId/skipInbox/markSourceOrange, and 1–20 cards with non-empty bodies (and optional non-empty question); lines must not start with Markdown headings."
@@ -556,15 +626,31 @@ while IFS= read -r card_json; do
   [[ -n "$snapshot_id" ]] && printf '%s\n' "$(jq -cn --arg id "$snapshot_id" '$id')" >> "$snapshots_file"
 
   title_prefix=$(jq -nr --arg value "$actual_temp_title" '$value[0:32]')
+  image_urls_json=$(jq -c '
+    [
+      (.imageNoteIds // [])[]
+      | sub("^marginnote4app://note/"; "")
+      | split("?")[0]
+      | split("#")[0]
+      | split("/")[0]
+      | select(length > 0)
+      | "marginnote4app://note/" + .
+    ]
+    | reduce .[] as $u ([]; if index($u) == null then . + [$u] else . end)
+  ' <<<"$card_json")
+  image_count=$(jq 'length' <<<"$image_urls_json")
+
   active_step="finalize-card-$index"
   jq -n \
     --arg expectedPrefix "$title_prefix" \
     --arg comment "$metadata_text" \
+    --argjson imageUrls "$image_urls_json" \
     '{
-      ops:[
-        {op:"setTitle",text:"",expectedPrefix:$expectedPrefix},
-        {op:"appendComment",text:$comment}
-      ],
+      ops: (
+        [{op:"setTitle",text:"",expectedPrefix:$expectedPrefix}]
+        + ($imageUrls | map({op:"appendComment",text:.}))
+        + [{op:"appendComment",text:$comment}]
+      ),
       confirm:true
     }' > "$tmp_dir/edit-request.json"
   http_call POST "/notes/$note_id/edits" "$tmp_dir/edit-response.json" "$tmp_dir/edit-request.json"
@@ -573,7 +659,8 @@ while IFS= read -r card_json; do
     --arg noteid "$note_id" \
     --arg body "$(jq -j '.body' <<<"$card_json")" \
     --arg question "$(jq -j '.question // ""' <<<"$card_json")" \
-    '{noteid:$noteid,body:$body,question:$question}' >> "$expected_file"
+    --argjson imageCount "$image_count" \
+    '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount}' >> "$expected_file"
   jq -cn \
     --arg noteid "$note_id" \
     --argjson index "$index" \
@@ -597,6 +684,9 @@ if ! verification=$(jq -nc \
     $expected[] as $e
     | ($actual[0].items[]? | select(.noteid == $e.noteid)) as $a
     | ($tree[0].nodes[]? | select(.noteid == $e.noteid)) as $t
+    | [$a.texts[]? | select(.index != 0)] as $non_body
+    | ([$non_body[] | select(.text == $metadata) | .index][0] // -1) as $meta_idx
+    | ($e.imageCount // 0) as $img_cnt
     | {
         noteid:$e.noteid,
         checks:{
@@ -605,7 +695,8 @@ if ! verification=$(jq -nc \
           titleEmpty:($a.title == ""),
           lightGreen:($a.metadata.colorIndex == 1 and $a.metadata.fillIndex == 1),
           metadataComment:any($a.texts[]?; .text == $metadata),
-          onlyMetadataComment:(([$a.texts[]? | select(.index != 0)] | length) == 1),
+          onlyMetadataComment:(if $img_cnt == 0 then (($non_body | length) == 1) else (($non_body | length) == (1 + $img_cnt)) end),
+          imagesAboveMetadata:(if $img_cnt == 0 then true else ($meta_idx > 0 and (($non_body | length) == (1 + $img_cnt)) and all($non_body[] | select(.text != $metadata); .index < $meta_idx)) end),
           directChild:($t.parent == $sourceNoteId and $t.depth == 1),
           leaf:($t.childCount == 0)
         }

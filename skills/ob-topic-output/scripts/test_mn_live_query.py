@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for mn_snapshot_query.py offline snapshot lookup & evidence bundle extractor."""
+"""Unit tests for mn_live_query.py live lookup & evidence bundle extractor."""
 
 import io
 import json
@@ -8,9 +8,12 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import mn_snapshot_query as query  # noqa: E402
+import mn_card_images as card_images  # noqa: E402
+import mn_live_query as query  # noqa: E402
+import ob_mn_sync_check as sync_check  # noqa: E402
 
 
 ROOT_A = "11111111-1111-1111-1111-111111111111"
@@ -23,11 +26,11 @@ ROOT_INBOX = "99999999-9999-9999-9999-999999999991"
 CARD_INBOX = "99999999-9999-9999-9999-999999999992"
 
 
-def make_snapshot_moc():
+def make_live_moc():
     return {
         "studySet": "知识树",
         "topicid": "TOPIC-1",
-        "generatedAt": "2026-11-23T12:00:00",
+        "generatedAt": "2026-12-04T19:00:00",
         "nodes": [
             {
                 "noteid": ROOT_A,
@@ -145,13 +148,13 @@ def make_snapshot_moc():
                 "bodyPreview": "草稿不应出现在默认搜索中",
                 "bodyText": "草稿不应出现在默认搜索中",
                 "parts": [{"index": 0, "kind": "text", "text": "草稿不应出现在默认搜索中"}],
-                "origin": "",
+                "hashtags": [],
             },
         ],
     }
 
 
-def make_snapshot_rel():
+def make_live_rel():
     return {
         "studySet": "知识树",
         "topicid": "TOPIC-1",
@@ -180,45 +183,45 @@ def make_snapshot_rel():
     }
 
 
-class TestMnSnapshotQuery(unittest.TestCase):
+class TestMnLiveQuery(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tmpdir.name)
-        self.vault = self.root / "vault"
-        self.snap_dir = self.vault / ".mn-snapshot"
-        self.snap_dir.mkdir(parents=True)
-        (self.snap_dir / "moc-index.json").write_text(
-            json.dumps(make_snapshot_moc(), ensure_ascii=False), encoding="utf-8"
-        )
-        (self.snap_dir / "relations.json").write_text(
-            json.dumps(make_snapshot_rel(), ensure_ascii=False), encoding="utf-8"
-        )
-        (self.snap_dir / "snapshot-meta.json").write_text(
-            json.dumps(
-                {
-                    "schemaVersion": 1,
-                    "studySet": "知识树",
-                    "exportedAt": "2026-11-23T12:00:00+08:00",
-                    "nodeCount": 8,
-                    "topRootCount": 3,
-                    "relationCount": 2,
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
+        self.moc_path = self.root / "moc-index.json"
+        self.rel_path = self.root / "relations.json"
+        self.moc_path.write_text(json.dumps(make_live_moc(), ensure_ascii=False), encoding="utf-8")
+        self.rel_path.write_text(json.dumps(make_live_rel(), ensure_ascii=False), encoding="utf-8")
+        self.base_args = ["--moc-json", str(self.moc_path), "--rel-json", str(self.rel_path)]
 
     def tearDown(self):
         self.tmpdir.cleanup()
+
+    def test_live_bridge_mode_uses_live_loader_and_fails_fast_without_credentials(self):
+        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=False):
+            with self.assertRaises(SystemExit) as ctx:
+                query.main(["--list-roots"])
+        self.assertIn("MarginNote Bridge 凭据", str(ctx.exception))
+
+        buf = io.StringIO()
+        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=True), \
+             mock.patch.object(sync_check, "load_indices", return_value=(make_live_moc(), make_live_rel())) as mocked_load, \
+             redirect_stdout(buf):
+            rc = query.main(["--list-roots"])
+        self.assertEqual(rc, 0)
+        mocked_load.assert_called_once_with(None, None, "知识树")
+        self.assertIn("MarginNote 实时数据", buf.getvalue())
+        self.assertNotIn("离线", buf.getvalue())
+        self.assertNotIn("快照", buf.getvalue())
 
     def test_list_roots_excludes_inbox(self):
         out_json = self.root / "roots.json"
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = query.main(["--vault", str(self.vault), "--list-roots", "--json-out", str(out_json)])
+            rc = query.main([*self.base_args, "--list-roots", "--json-out", str(out_json)])
         self.assertEqual(rc, 0)
         data = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(data["totalRoots"], 3)
+        self.assertEqual(data["source"]["mode"], "session-json")
         root_ids = {r["noteid"] for r in data["roots"]}
         self.assertEqual(root_ids, {ROOT_A, ROOT_B, ROOT_C})
         self.assertNotIn(ROOT_INBOX, root_ids)
@@ -228,9 +231,7 @@ class TestMnSnapshotQuery(unittest.TestCase):
         out_json = self.root / "root-a.json"
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = query.main(
-                ["--vault", str(self.vault), "--root", "Overfitting", "--json-out", str(out_json)]
-            )
+            rc = query.main([*self.base_args, "--root", "Overfitting", "--json-out", str(out_json)])
         self.assertEqual(rc, 0)
         bundle = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(bundle["root"]["noteid"], ROOT_A)
@@ -247,14 +248,14 @@ class TestMnSnapshotQuery(unittest.TestCase):
         # By 8-char prefix
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc_prefix = query.main(["--vault", str(self.vault), "--root", "11111111"])
+            rc_prefix = query.main([*self.base_args, "--root", "11111111"])
         self.assertEqual(rc_prefix, 0)
         self.assertIn("过拟合；Overfitting", buf.getvalue())
 
         # Ambiguous prefix hitting both ROOT_B and ROOT_C (22222222)
         err = io.StringIO()
         with redirect_stderr(err):
-            rc_amb = query.main(["--vault", str(self.vault), "--root", "22222222"])
+            rc_amb = query.main([*self.base_args, "--root", "22222222"])
         self.assertEqual(rc_amb, 1)
         self.assertIn(ROOT_B, err.getvalue())
         self.assertIn(ROOT_C, err.getvalue())
@@ -262,7 +263,7 @@ class TestMnSnapshotQuery(unittest.TestCase):
         # Exact title disambiguates ROOT_B from ROOT_C
         out_b = self.root / "root-b.json"
         with redirect_stdout(io.StringIO()):
-            rc_b = query.main(["--vault", str(self.vault), "--root", "正则化", "--json-out", str(out_b)])
+            rc_b = query.main([*self.base_args, "--root", "正则化", "--json-out", str(out_b)])
         self.assertEqual(rc_b, 0)
         self.assertEqual(json.loads(out_b.read_text(encoding="utf-8"))["root"]["noteid"], ROOT_B)
 
@@ -270,9 +271,7 @@ class TestMnSnapshotQuery(unittest.TestCase):
         # Unique 8-char prefix lookup
         out_json = self.root / "note.json"
         with redirect_stdout(io.StringIO()):
-            rc = query.main(
-                ["--vault", str(self.vault), "--note", CARD_A1[:8], "--json-out", str(out_json)]
-            )
+            rc = query.main([*self.base_args, "--note", CARD_A1[:8], "--json-out", str(out_json)])
         self.assertEqual(rc, 0)
         data = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(data["note"]["noteid"], CARD_A1)
@@ -285,29 +284,58 @@ class TestMnSnapshotQuery(unittest.TestCase):
         # Full 36-char UUID lookup (even when prefix 22222222 is shared with ROOT_B/ROOT_C)
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc_full = query.main(["--vault", str(self.vault), "--note", CARD_B1])
+            rc_full = query.main([*self.base_args, "--note", CARD_B1])
         self.assertEqual(rc_full, 0)
         self.assertIn("L2惩罚项", buf.getvalue())
 
         # Ambiguous prefix returns exit code 1 with candidates
         err = io.StringIO()
         with redirect_stderr(err):
-            rc_amb = query.main(["--vault", str(self.vault), "--note", "22222222"])
+            rc_amb = query.main([*self.base_args, "--note", "22222222"])
         self.assertEqual(rc_amb, 1)
         self.assertIn(CARD_B1, err.getvalue())
 
     def test_search_excludes_inbox_by_default(self):
         out_json = self.root / "search.json"
         with redirect_stdout(io.StringIO()):
-            rc = query.main(
-                ["--vault", str(self.vault), "--search", "过拟合", "--json-out", str(out_json)]
-            )
+            rc = query.main([*self.base_args, "--search", "过拟合", "--json-out", str(out_json)])
         self.assertEqual(rc, 0)
         data = json.loads(out_json.read_text(encoding="utf-8"))
         hit_ids = {r["noteid"] for r in data["results"]}
         self.assertIn(ROOT_A, hit_ids)
         self.assertIn(CARD_A1, hit_ids)
         self.assertNotIn(CARD_INBOX, hit_ids)
+
+    def test_root_with_images_flag_attaches_and_renders_candidates(self):
+        out_json = self.root / "root-with-images.json"
+        batch_map = {
+            ROOT_A: {"noteid": ROOT_A, "parts": []},
+            CARD_A1: {
+                "noteid": CARD_A1,
+                "parts": [
+                    {
+                        "index": 1,
+                        "kind": "excerpt_image",
+                        "contentId": "fig1",
+                        "mimeType": "image/png",
+                        "ocrText": "复杂度曲线",
+                        "contentPath": f"/notes/{CARD_A1}/content/fig1",
+                    }
+                ],
+            },
+            CARD_A2: {"noteid": CARD_A2, "parts": []},
+        }
+        buf = io.StringIO()
+        with mock.patch.object(card_images, "load_bridge_config", return_value=("http://127.0.0.1:42340/bridge/v1", "tok")), \
+             mock.patch.object(card_images, "fetch_notes_batch", return_value=batch_map):
+            with redirect_stdout(buf):
+                rc = query.main([*self.base_args, "--root", "Overfitting", "--with-images", "--json-out", str(out_json)])
+        self.assertEqual(rc, 0)
+        bundle = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(bundle["imageCount"], 1)
+        self.assertEqual(bundle["imageCandidates"][0]["obsidianFilename"], "mn_a1111111_fig1.png")
+        self.assertIn("### 原子卡关联图片候选", buf.getvalue())
+        self.assertIn("IMG-01", buf.getvalue())
 
 
 if __name__ == "__main__":
