@@ -382,8 +382,13 @@ topic_id=$(jq -r '.items[0].topicid // empty' "$tmp_dir/source-response.json")
 book_id=$(jq -r '.items[0].sourceAnchor.bookmd5 // empty' "$tmp_dir/source-response.json")
 source_page=$(jq -r '.items[0].sourceAnchor.page // empty' "$tmp_dir/source-response.json")
 source_color_index=$(jq -r '.items[0].metadata.colorIndex // -1' "$tmp_dir/source-response.json")
-[[ -n "$topic_id" && -n "$book_id" && -n "$source_page" ]] \
-  || fail_json "Source card needs topicid and a page-backed source anchor" "" "$tmp_dir/source-response.json"
+[[ -n "$topic_id" ]] \
+  || fail_json "Source card needs topicid" "" "$tmp_dir/source-response.json"
+if [[ -n "$book_id" && -n "$source_page" ]]; then
+  create_mode="bundle"
+else
+  create_mode="note_create"
+fi
 
 active_step="read-parent-metadata"
 http_call GET "/notes/$source_note/comments" "$tmp_dir/source-comments.json"
@@ -532,7 +537,8 @@ if ((dry_run)); then
     --arg topicId "$topic_id" \
     --arg studySetTitle "$study_set_title" \
     --arg bookmd5 "$book_id" \
-    --argjson page "$source_page" \
+    --arg page "$source_page" \
+    --arg createMode "$create_mode" \
     --argjson cardCount "$card_count" \
     --argjson deckSyncCount "$deck_sync_count" \
     --argjson frontCount "$front_count" \
@@ -557,8 +563,9 @@ if ((dry_run)); then
       sourceNoteId:$sourceNoteId,
       topicId:$topicId,
       studySetTitle:$studySetTitle,
-      bookmd5:$bookmd5,
-      page:$page,
+      bookmd5:(if $bookmd5 == "" then null else $bookmd5 end),
+      page:(if $page == "" then null else ($page | tonumber) end),
+      createMode:$createMode,
       cardCount:$cardCount,
       deckSyncCount:$deckSyncCount,
       frontCount:$frontCount,
@@ -571,101 +578,185 @@ if ((dry_run)); then
   exit 0
 fi
 
-index=0
-while IFS= read -r card_json; do
-  index=$((index + 1))
-  active_step="create-card-$index"
+if [[ "$create_mode" == "bundle" ]]; then
+  index=0
+  while IFS= read -r card_json; do
+    index=$((index + 1))
+    active_step="create-card-$index"
+    active_note=""
+    active_bundle=""
+
+    jq -j '.body' <<<"$card_json" > "$tmp_dir/body.md"
+    temp_title="原子卡临时标题-$index-$(date +%s)"
+    bundle_title="当前摘录原子卡-$index"
+
+    jq -n \
+      --arg topicid "$topic_id" \
+      --arg bookmd5 "$book_id" \
+      --argjson page "$source_page" \
+      --arg title "$bundle_title" \
+      '{
+        topicid:$topicid,
+        bookmd5:$bookmd5,
+        segments:[{startPage:$page,endPage:$page,title:$title}],
+        preset:"exam-general",
+        anchorMode:"page_text",
+        title:$title,
+        cardStyle:{defaultFillIndex:1},
+        async:false
+      }' > "$tmp_dir/prepare-request.json"
+
+    http_call POST "/bundles/prepare" "$tmp_dir/prepare-response.json" "$tmp_dir/prepare-request.json"
+    active_bundle=$(jq -r '.bundleId // empty' "$tmp_dir/prepare-response.json")
+    [[ -n "$active_bundle" ]] || fail_json "prepare returned no bundleId" "" "$tmp_dir/prepare-response.json"
+
+    {
+      printf '# %s\n' "$temp_title"
+      printf '[style: colorIndex=1 fillIndex=1]\n\n'
+      cat "$tmp_dir/body.md"
+      printf '\n'
+    } > "$tmp_dir/result.md"
+
+    jq -n \
+      --arg targetParentNoteId "$source_note" \
+      --rawfile resultMarkdown "$tmp_dir/result.md" \
+      '{targetParentNoteId:$targetParentNoteId,resultMarkdown:$resultMarkdown}' \
+      > "$tmp_dir/submit-request.json"
+
+    active_step="import-card-$index"
+    http_call POST "/bundles/$active_bundle/submit" "$tmp_dir/submit-response.json" "$tmp_dir/submit-request.json"
+    note_id=$(jq -r '.rootNoteId // empty' "$tmp_dir/submit-response.json")
+    actual_temp_title=$(jq -r '.receipt[0].title // empty' "$tmp_dir/submit-response.json")
+    snapshot_id=$(jq -r '.preImportSnapshotId // empty' "$tmp_dir/submit-response.json")
+    [[ -n "$note_id" ]] || fail_json "submit returned no rootNoteId" "" "$tmp_dir/submit-response.json"
+    active_note=$note_id
+    [[ -n "$actual_temp_title" ]] || fail_json "Imported card has no temporary title to clear" "" "$tmp_dir/submit-response.json"
+    [[ -n "$snapshot_id" ]] && printf '%s\n' "$(jq -cn --arg id "$snapshot_id" '$id')" >> "$snapshots_file"
+
+    title_prefix=$(jq -nr --arg value "$actual_temp_title" '$value[0:32]')
+    image_urls_json=$(jq -c '
+      [
+        (.imageNoteIds // [])[]
+        | sub("^marginnote4app://note/"; "")
+        | split("?")[0]
+        | split("#")[0]
+        | split("/")[0]
+        | select(length > 0)
+        | "marginnote4app://note/" + .
+      ]
+      | reduce .[] as $u ([]; if index($u) == null then . + [$u] else . end)
+    ' <<<"$card_json")
+    image_count=$(jq 'length' <<<"$image_urls_json")
+
+    active_step="finalize-card-$index"
+    jq -n \
+      --arg expectedPrefix "$title_prefix" \
+      --arg comment "$metadata_text" \
+      --argjson imageUrls "$image_urls_json" \
+      '{
+        ops: (
+          [{op:"setTitle",text:"",expectedPrefix:$expectedPrefix}]
+          + ($imageUrls | map({op:"appendComment",text:.}))
+          + [{op:"appendComment",text:$comment}]
+        ),
+        confirm:true
+      }' > "$tmp_dir/edit-request.json"
+    http_call POST "/notes/$note_id/edits" "$tmp_dir/edit-response.json" "$tmp_dir/edit-request.json"
+
+    jq -cn \
+      --arg noteid "$note_id" \
+      --arg body "$(jq -j '.body' <<<"$card_json")" \
+      --arg question "$(jq -j '.question // ""' <<<"$card_json")" \
+      --argjson imageCount "$image_count" \
+      '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount}' >> "$expected_file"
+    jq -cn \
+      --arg noteid "$note_id" \
+      --argjson index "$index" \
+      '{index:$index,noteid:$noteid,status:"created"}' >> "$results_file"
+  done < <(jq -c '.cards[]' "$ir_file")
+else
+  active_step="snapshot-source-study-set"
   active_note=""
   active_bundle=""
+  create_snapshot "$topic_id" "mn-distill 创建无页码原子卡前"
 
-  jq -j '.body' <<<"$card_json" > "$tmp_dir/body.md"
-  temp_title="原子卡临时标题-$index-$(date +%s)"
-  bundle_title="当前摘录原子卡-$index"
-
-  jq -n \
+  active_step="create-cards-batch"
+  jq \
     --arg topicid "$topic_id" \
-    --arg bookmd5 "$book_id" \
-    --argjson page "$source_page" \
-    --arg title "$bundle_title" \
+    --arg parentNoteId "$source_note" \
     '{
       topicid:$topicid,
-      bookmd5:$bookmd5,
-      segments:[{startPage:$page,endPage:$page,title:$title}],
-      preset:"exam-general",
-      anchorMode:"page_text",
-      title:$title,
-      cardStyle:{defaultFillIndex:1},
-      async:false
-    }' > "$tmp_dir/prepare-request.json"
-
-  http_call POST "/bundles/prepare" "$tmp_dir/prepare-response.json" "$tmp_dir/prepare-request.json"
-  active_bundle=$(jq -r '.bundleId // empty' "$tmp_dir/prepare-response.json")
-  [[ -n "$active_bundle" ]] || fail_json "prepare returned no bundleId" "" "$tmp_dir/prepare-response.json"
-
-  {
-    printf '# %s\n' "$temp_title"
-    printf '[style: colorIndex=1 fillIndex=1]\n\n'
-    cat "$tmp_dir/body.md"
-    printf '\n'
-  } > "$tmp_dir/result.md"
-
-  jq -n \
-    --arg targetParentNoteId "$source_note" \
-    --rawfile resultMarkdown "$tmp_dir/result.md" \
-    '{targetParentNoteId:$targetParentNoteId,resultMarkdown:$resultMarkdown}' \
-    > "$tmp_dir/submit-request.json"
-
-  active_step="import-card-$index"
-  http_call POST "/bundles/$active_bundle/submit" "$tmp_dir/submit-response.json" "$tmp_dir/submit-request.json"
-  note_id=$(jq -r '.rootNoteId // empty' "$tmp_dir/submit-response.json")
-  actual_temp_title=$(jq -r '.receipt[0].title // empty' "$tmp_dir/submit-response.json")
-  snapshot_id=$(jq -r '.preImportSnapshotId // empty' "$tmp_dir/submit-response.json")
-  [[ -n "$note_id" ]] || fail_json "submit returned no rootNoteId" "" "$tmp_dir/submit-response.json"
-  active_note=$note_id
-  [[ -n "$actual_temp_title" ]] || fail_json "Imported card has no temporary title to clear" "" "$tmp_dir/submit-response.json"
-  [[ -n "$snapshot_id" ]] && printf '%s\n' "$(jq -cn --arg id "$snapshot_id" '$id')" >> "$snapshots_file"
-
-  title_prefix=$(jq -nr --arg value "$actual_temp_title" '$value[0:32]')
-  image_urls_json=$(jq -c '
-    [
-      (.imageNoteIds // [])[]
-      | sub("^marginnote4app://note/"; "")
-      | split("?")[0]
-      | split("#")[0]
-      | split("/")[0]
-      | select(length > 0)
-      | "marginnote4app://note/" + .
-    ]
-    | reduce .[] as $u ([]; if index($u) == null then . + [$u] else . end)
-  ' <<<"$card_json")
-  image_count=$(jq 'length' <<<"$image_urls_json")
-
-  active_step="finalize-card-$index"
-  jq -n \
-    --arg expectedPrefix "$title_prefix" \
-    --arg comment "$metadata_text" \
-    --argjson imageUrls "$image_urls_json" \
-    '{
-      ops: (
-        [{op:"setTitle",text:"",expectedPrefix:$expectedPrefix}]
-        + ($imageUrls | map({op:"appendComment",text:.}))
-        + [{op:"appendComment",text:$comment}]
-      ),
+      cards:[
+        .cards[]
+        | {
+            parentNoteId:$parentNoteId,
+            text:.body,
+            colorIndex:1,
+            fillIndex:1
+          }
+      ],
       confirm:true
-    }' > "$tmp_dir/edit-request.json"
-  http_call POST "/notes/$note_id/edits" "$tmp_dir/edit-response.json" "$tmp_dir/edit-request.json"
+    }' "$ir_file" > "$tmp_dir/create-batch-request.json"
+  http_call POST "/notes/create" "$tmp_dir/create-batch-response.json" "$tmp_dir/create-batch-request.json"
 
-  jq -cn \
-    --arg noteid "$note_id" \
-    --arg body "$(jq -j '.body' <<<"$card_json")" \
-    --arg question "$(jq -j '.question // ""' <<<"$card_json")" \
-    --argjson imageCount "$image_count" \
-    '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount}' >> "$expected_file"
-  jq -cn \
-    --arg noteid "$note_id" \
-    --argjson index "$index" \
-    '{index:$index,noteid:$noteid,status:"created"}' >> "$results_file"
-done < <(jq -c '.cards[]' "$ir_file")
+  created_count=$(jq '.created | length' "$tmp_dir/create-batch-response.json")
+  [[ "$created_count" -eq "$card_count" ]] \
+    || fail_json "notes/create returned $created_count cards, expected $card_count" "" "$tmp_dir/create-batch-response.json"
+
+  index=0
+  while IFS= read -r card_json; do
+    index=$((index + 1))
+    note_id=$(jq -r --argjson i "$((index - 1))" '.created[$i].noteid // empty' "$tmp_dir/create-batch-response.json")
+    [[ -n "$note_id" ]] || fail_json "notes/create missing noteid for card $index" "" "$tmp_dir/create-batch-response.json"
+    active_note=$note_id
+
+    card_body=$(jq -j '.body' <<<"$card_json")
+    body_prefix=$(jq -nr --arg value "$card_body" '$value[0:32]')
+
+    active_step="format-card-$index"
+    jq -n \
+      --arg text "$card_body" \
+      --arg expectedPrefix "$body_prefix" \
+      '{text:$text, expectedPrefix:$expectedPrefix, markdown:true, confirm:true}' \
+      > "$tmp_dir/text-format-request.json"
+    http_call POST "/notes/$note_id/text" "$tmp_dir/text-format-response.json" "$tmp_dir/text-format-request.json"
+
+    image_urls_json=$(jq -c '
+      [
+        (.imageNoteIds // [])[]
+        | sub("^marginnote4app://note/"; "")
+        | split("?")[0]
+        | split("#")[0]
+        | split("/")[0]
+        | select(length > 0)
+        | "marginnote4app://note/" + .
+      ]
+      | reduce .[] as $u ([]; if index($u) == null then . + [$u] else . end)
+    ' <<<"$card_json")
+    image_count=$(jq 'length' <<<"$image_urls_json")
+
+    active_step="finalize-card-$index"
+    while IFS= read -r img_url; do
+      [[ -n "$img_url" ]] || continue
+      jq -n --arg text "$img_url" '{text:$text, confirm:true}' > "$tmp_dir/comment-img-request.json"
+      http_call POST "/notes/$note_id/comments" "$tmp_dir/comment-img-response.json" "$tmp_dir/comment-img-request.json"
+    done < <(jq -r '.[]' <<<"$image_urls_json")
+
+    jq -n --arg text "$metadata_text" '{text:$text, format:"markdown", confirm:true}' > "$tmp_dir/comment-meta-request.json"
+    http_call POST "/notes/$note_id/comments" "$tmp_dir/comment-meta-response.json" "$tmp_dir/comment-meta-request.json"
+
+    jq -cn \
+      --arg noteid "$note_id" \
+      --arg body "$card_body" \
+      --arg question "$(jq -j '.question // ""' <<<"$card_json")" \
+      --argjson imageCount "$image_count" \
+      '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount}' >> "$expected_file"
+    jq -cn \
+      --arg noteid "$note_id" \
+      --argjson index "$index" \
+      '{index:$index,noteid:$noteid,status:"created"}' >> "$results_file"
+  done < <(jq -c '.cards[]' "$ir_file")
+fi
 
 active_step="verify"
 active_note=""
@@ -977,6 +1068,7 @@ active_note=""
 
 jq -n \
   --arg sourceNoteId "$source_note" \
+  --arg createMode "$create_mode" \
   --argjson skipReviewDeck "$skip_review_deck" \
   --arg deckId "$deck_id" \
   --arg deckTitle "$deck_title" \
@@ -995,6 +1087,7 @@ jq -n \
     ok:true,
     verified:true,
     sourceNoteId:$sourceNoteId,
+    createMode:$createMode,
     reviewDeck:(if $skipReviewDeck == 1 then null else {deckId:$deckId,title:$deckTitle} end),
     inboxTarget:(if $skipInbox == 1 then null else {noteid:$inboxNoteId,topicid:$inboxTopicId,studySetTitle:$inboxStudySetTitle,title:$inboxTitle} end),
     cards:$cards,

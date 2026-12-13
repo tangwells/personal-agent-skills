@@ -108,7 +108,7 @@
 生成 `review-draft.json` 后，推荐以一次性回传模式运行（也可省略 `--serve --reply-out` 仅生成静态 HTML）：
 
 ```sh
-python3 scripts/render-review-html.py \
+python3 ~/.gemini/config/skills/mn-distill/scripts/render-review-html.py \
   --preflight <work_dir>/preflight.json \
   --draft <work_dir>/review-draft.json \
   --out "${TMPDIR:-/tmp}/mn-distill-review-$(date +%Y%m%d-%H%M%S).html" \
@@ -159,11 +159,11 @@ python3 scripts/render-review-html.py \
 
 收到用户粘贴的 HTML 回执或文本回复后，按以下规则分流：
 
-1. **直接批准（`采用默认`）**：
-   - 使用推荐保留集与默认预检/阻塞处理方案生成最小 IR，运行 `ruby scripts/audit-candidates.rb --ir <cards.json>`，通过后执行 `write-atomic-cards.sh`。
-2. **定稿直写（`## 评审回执（定稿，可直接校验写入）`）**：
-   - 用户仅调整了保留/舍弃勾选、阻塞项选项，或直接在页面内亲自修改了卡片 `question` / `body` 终稿，且**没有任何 AI 改写/扩写/重新拆分要求**。
-   - 主对话按回执中保留卡片的最新正文与阻塞项决议直接组装最小 IR，运行 `audit-candidates.rb`；机械校验通过后直接执行 `write-atomic-cards.sh`，无需再出第二版 HTML。若 `audit-candidates.rb` 报错，向用户指出具体格式问题或协助修正后确认。
-3. **修订二审（`## 评审回执（需 AI 修订并重新生成 HTML）` 或用户在对话提出改写/增删意见）**：
+1. **直接批准（`采用默认`）或定稿直写（`## 评审回执（定稿，可直接校验写入）`）**：
+   - 运行 `python3 ~/.gemini/config/skills/mn-distill/scripts/apply-review-reply.py --draft <work_dir>/review-draft.json --reply <work_dir>/review-reply.md --out <work_dir>/cards.json` 确定性生成最小 IR：
+     - 返回 `0`：直接运行 `ruby ~/.gemini/config/skills/mn-distill/scripts/audit-candidates.rb --ir <cards.json>`，通过后执行 `bash ~/.gemini/config/skills/mn-distill/scripts/write-atomic-cards.sh`，无需再出第二版 HTML。若 `audit-candidates.rb` 报错，向用户指出具体格式问题或协助修正后确认。
+     - 返回 `3`：保留集为空，停止写入。
+     - 返回 `10`：阻塞项选择要求暂停或手动补充参数，先按提示向用户确认。
+2. **修订二审（`## 评审回执（需 AI 修订并重新生成 HTML）` 或用户在对话提出改写/增删意见）**：
    - 在覆盖摘要抽屉中勾选「＋ 要求补卡」的非保留项也会在回执中生成 `要求从覆盖项补卡：` 列表，触发本分支。
    - 重新评估整组候选，更新 `review-draft.json`，使用 `--revision <N+1>` 重新运行 `render-review-html.py`，校验回执无误后再次 `open` 新版 HTML 请用户确认。

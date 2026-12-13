@@ -11,7 +11,7 @@ argument-hint: "要蒸馏的材料、摘录范围或学习目标"
 
 ## 开始前
 
-日常读取、写入与写后微调优先直接运行内置脚本（`scripts/preflight-note.sh`、`scripts/write-atomic-cards.sh` 与 `scripts/patch-atomic-card.py`）连接本地 Bridge，**无需预先加载 `mn-bridge/SKILL.md` 或拉取 `GET /guide`、`GET /capabilities`**（避免灌入无关拆书/导出文档）。需检索原书页文本时直接查 `GET /documents/{md5}/pages?start=&end=`（不要猜测 `/search`）；仅当脚本报错、需要回退手工调 HTTP 接口，或需读取页面图片/额外树上下文时，再按 `mn-bridge` 读取所需运行时规程。完整读取本 skill 的
+日常读取、写入与写后微调优先直接运行内置脚本（`scripts/preflight-note.sh`、`scripts/fetch-pages.sh`、`scripts/apply-review-reply.py`、`scripts/write-atomic-cards.sh` 与 `scripts/patch-atomic-card.py`）连接本地 Bridge，**无需预先加载 `mn-bridge/SKILL.md` 或拉取 `GET /guide`、`GET /capabilities`**（避免灌入无关拆书/导出文档）。需检索原书页文本时直接运行 `bash ~/.gemini/config/skills/mn-distill/scripts/fetch-pages.sh --note <noteId> --before 1 --after 1`（不要猜测 `/search`）；仅当脚本报错、需要回退手工调 HTTP 接口，或需读取页面图片/额外树上下文时，再按 `mn-bridge` 读取所需运行时规程。完整读取本 skill 的
 [references/cognitive-card-prompt.md](references/cognitive-card-prompt.md)，把它作为当前唯一认知制卡规范。该文件不可读时停止制卡，不凭记忆重写 prompt。
 
 生成候选前读取
@@ -22,14 +22,14 @@ argument-hint: "要蒸馏的材料、摘录范围或学习目标"
 确定一个材料范围：一章、一节、若干页、一个完整摘录分支或用户指定的一组节点。优先运行只读预检脚本收集材料正文、锚点、树上下文与元数据状态：
 
 ```sh
-bash scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...] > <work_dir>/preflight.json
+bash ~/.gemini/config/skills/mn-distill/scripts/preflight-note.sh --note <noteId> [--note <noteId2> ...] --out <work_dir>/preflight.json
 # 若要直接收集某父节点下所有未蒸馏（浅黄色 colorIndex=0）子摘录卡：
-bash scripts/preflight-note.sh --parent <parentNoteId> > <work_dir>/preflight.json
+bash ~/.gemini/config/skills/mn-distill/scripts/preflight-note.sh --parent <parentNoteId> --out <work_dir>/preflight.json
 ```
 
-将预检结果保存为 `<work_dir>/preflight.json`（位于临时目录或会话目录，不落入知识库或技能目录），供第 3 步 HTML 评审视图直接合并原文摘录与 7 项预检状态。范围跨度过大时先拆成批次；**同章多卡批处理**：若同一学习集、同一章节或同一父分支下连续有多张未蒸馏（浅黄色 `colorIndex=0`）摘录卡需要蒸馏（`sameSectionBatchable: true`），优先合并传入 `preflight-note.sh --note <id1> --note <id2> ...` 统一收集上下文，并在后续按来源卡分组评审，通过后再按各卡 `sourceNoteId` 逐组写入，均摊规范读取、渲染与评审开销，避免逐卡重复派发子代理。单卡预检若在 `treeContext.siblings` 中发现相邻未蒸馏浅黄兄弟卡（`colorIndex == 0`），可主动提示用户是否合并批处理。
+将预检结果保存为 `<work_dir>/preflight.json`（位于临时目录或会话目录，不落入知识库或技能目录），供第 3 步 HTML 评审视图直接合并原文摘录与 7 项预检状态。范围跨度过大时先拆成批次；**同章多卡批处理**：若同一学习集、同一章节或同一父分支下连续有多张未蒸馏（浅黄色 `colorIndex=0`）摘录卡需要蒸馏（`sameSectionBatchable: true`），优先合并传入 `preflight-note.sh --note <id1> --note <id2> ...` 统一收集上下文，并在后续按来源卡分组评审，通过后再按各卡 `sourceNoteId` 逐组写入，均摊规范读取、渲染与评审开销，避免逐卡重复派发子代理。单卡预检若在 `treeContext.siblings` 中发现相邻未蒸馏浅黄兄弟卡（`colorIndex == 0`），暂不打断当前评审摘要，记入上下文并在第 5 步交接的「下一步可选」中作为继续蒸馏选项提示。
 
-读取上下文时，若当前摘录来自扫描件且文字层可靠性存疑，或 `suspiciousChars` 检出疑似 PDF 编码/OCR 误识字符（如 `昀`、替换符或私用区字符），或用户说明同一父节点下的相邻卡片已人工复核，可读取直接父卡与相邻兄弟/子卡；核对精确措辞和扫描误识时，以页面图片优先。兄弟卡属于人工蒸馏结果，不是原书直接陈述，凡判断只能由其支持时，先扩大材料边界。证据角色的完整盘点见 [references/candidate-coverage.md](references/candidate-coverage.md)。
+读取上下文时，若当前摘录来自扫描件且文字层可靠性存疑，或 `suspiciousChars` 检出疑似 PDF 编码/OCR 误识字符（如 `昀`、替换符或私用区字符），或 `formulaWarnings` 检出疑似 PDF 公式提取乱序（如 `∑∈=`、`) S (`），或用户说明同一父节点下的相邻卡片已人工复核，可运行 `fetch-pages.sh` 核对相邻原书页文本，并读取直接父卡与相邻兄弟/子卡；核对精确措辞和扫描误识时，以页面图片优先。兄弟卡属于人工蒸馏结果，不是原书直接陈述，凡判断只能由其支持时，先扩大材料边界。证据角色的完整盘点见 [references/candidate-coverage.md](references/candidate-coverage.md)。
 
 把需要保留但暂不制卡的背景问题列出来，不能为了把范围一次做完而遗漏关键限定。
 
@@ -47,7 +47,7 @@ bash scripts/preflight-note.sh --parent <parentNoteId> > <work_dir>/preflight.js
 
 默认采用**交互式三栏 HTML 评审视图**（左栏「原文摘录」→ 中栏「陈述性命题 / 脑图正文 / 闪卡背面」→ 右栏「复习出题面 / 闪卡正面」），完整结构与回执规范见 [references/html-review-spec.md](references/html-review-spec.md)。仅当环境无法打开 HTML 或用户明确要求纯文本输出时，才回退使用 [references/candidate-review-template.md](references/candidate-review-template.md)。
 
-**正背面分离约定（不影响题型路由）**：按认知目标路由为 **QA** 与 **Choice** 的卡片，默认均采用**正面出题、背面陈述性命题**双字段输出——QA 复习卡正面保留独立、无歧义的问题；Choice 复习卡正面保留带 `（**字母**）` 粗体挖空答案提示的选择题干与 `A.–D.` 四选项且**严禁包含 `解析：`**（避免正面泄密）；两者的脑图卡背面均保留可独立阅读的完整陈述性命题（含 `**核心信息**` 标记），作为答案核对与知识树浏览正文，避免问答体或选择题结构混入知识树影响阅读；路由为 **Cloze** 的卡片天然是带 `**挖空**` 的陈述句，无需拆分正背面。
+**正背面分离约定（不影响题型路由）**：QA 与 Choice 默认正背面分离、Cloze 单正文，具体正背面格式与约束见 [references/cognitive-card-prompt.md](references/cognitive-card-prompt.md) C 节与 [references/mn-output-contract.md](references/mn-output-contract.md)。
 
 先按 cognitive prompt 和 candidate-coverage 理解材料。生成候选前，盘点每个真值判断的认知作用及其检索方向，明确记录纳入、作为补充或排除的理由。压缩候选时必须复核定义、比较、误解、边界和应用是否仍可分别判断；关系本身若有独立学习价值，不能只藏在另一张卡的答案或解析里。
 
@@ -63,7 +63,7 @@ bash scripts/preflight-note.sh --parent <parentNoteId> > <work_dir>/preflight.js
 - 目标 Inbox 节点是否可唯一解析（`inboxTarget.status == "unique"`，默认 `知识树 / inbox`；不可唯一解析时需用户指定 `--inbox-note`/`inboxNoteId` 或显式跳过）；
 - 色板 `colorIndex=8` 是否仍为默认橙色 `#FF8000`，以及来源卡当前颜色（`sourceColor`：浅黄色 `0` 将在全部写入与验收通过后切换为橙色 `8`，非浅黄且非橙则按 `sourceColorWarning` 提示并在写入时跳过改色）。
 
-预检只读。若 `suspiciousChars` 命中疑似编码误识字符，在输入包中注明修正建议并按需核对页面图片。生成 `review-draft.json` 后优先以本地一次性回传服务模式启动评审页（`WaitMsBeforeAsync: 2000`、`IsDaemon: false`，让脚本在后台等待用户完成全部卡片评审后按 `Space` 自动回传并唤醒本会话）：
+预检只读。若 `suspiciousChars` 或 `formulaWarnings` 命中疑似编码误识字符/公式乱序，在输入包中注明修正建议并按需用 `fetch-pages.sh` 或页面图片核对。生成 `review-draft.json` 后优先以本地一次性回传服务模式启动评审页（`WaitMsBeforeAsync: 2000`、`IsDaemon: false`，让脚本在后台等待用户完成全部卡片评审后按 `Space` 自动回传并唤醒本会话）：
 
 ```sh
 python3 ~/.gemini/config/skills/mn-distill/scripts/render-review-html.py \
@@ -77,9 +77,11 @@ python3 ~/.gemini/config/skills/mn-distill/scripts/render-review-html.py \
 核对回执确保 `unmatchedQuotes == []` 且 `mechanicIssues == []`（若有未匹配引用或格式问题，先修正 `review-draft.json` 并重新渲染）。`--open` 会自动打开浏览器；若环境不支持本地回环服务，可省略 `--serve` 与 `--reply-out` 回退为静态打开 `open <html_path>`。对话中**只输出极简摘要**（材料范围、候选数量与题型分布、7 项预检/阻塞提示、HTML 可点击路径、`本轮没有写入卡片。` 及操作引导），不重复输出长正文。此阶段不修复元数据、不生成 IR、不调用写入脚本，也不修改 MarginNote。
 
 **回执智能分流**（支持用户在页面全部审完后按 `Space` 自动回传唤醒，或手工回复/粘贴；若用户已在对话直接回复而 `--serve` 任务仍在运行，先 `manage_task` `kill` 该后台任务）：
-- 用户回复 **“采用默认”**：接受推荐保留集与默认预检/阻塞处理，直接进入第 4 步；
-- 用户粘贴 HTML **「定稿，可直接校验写入」** 回执（仅含保留/舍弃、阻塞选择或用户在页内亲自改好的最终文案，无 AI 改写意见）：直接以回执中最新文案组装最小 IR，运行 `audit-candidates.rb` 通过后进入第 4 步写入，不再出第二版 HTML；
-- 用户粘贴 **「需 AI 修订并重新生成 HTML」** 回执或在对话提出改写/扩写/重新拆并意见：重新评估整组候选，更新 `review-draft.json` 并使用 `--revision <N+1>` 重新渲染 HTML 打开二审。
+- 收到 **“采用默认”** 或 HTML **「定稿，可直接校验写入」** 回执时，优先直接运行确定性脚本组装最小 IR（免去手工拼装 `cards.json`）：
+  `python3 ~/.gemini/config/skills/mn-distill/scripts/apply-review-reply.py --draft <work_dir>/review-draft.json --reply <work_dir>/review-reply.md --out <work_dir>/cards.json`
+  - 返回 `0`：直接进入第 4 步运行 `audit-candidates.rb` 与 `write-atomic-cards.sh`（不再出第二版 HTML）；
+  - 返回 `3`：保留集为空，停止写入；
+  - 返回 `10`（或用户在对话提出改写/扩写/重新拆并意见）：转入 AI 修订二审——重新评估整组候选，更新 `review-draft.json` 并使用 `--revision <N+1>` 重新渲染 HTML 打开二审（若为阻塞项需暂停/补参，先向用户确认）。
 
 ### 算力分流
 
@@ -109,12 +111,12 @@ python3 ~/.gemini/config/skills/mn-distill/scripts/render-review-html.py \
 用户确认只授权按本规范执行：将接受项写入当前来源摘录的直接子卡、同步全量新卡至目标复习卡组（QA 与 Choice 同步自定义正面，Cloze 与单正文兼容卡自动模式入组）、将新卡以引用卡挂载至目标 Inbox 节点，以及在全部验收通过后将浅黄来源摘录卡切换为橙色；不授权在知识树中自行重排主题关系，也不授权额外归集其他历史卡片。
 
 写入前运行
-`ruby scripts/audit-candidates.rb --ir <cards.json>`，检查题型格式、正背面标签残留、公式语法、明显重复、选项结构及控制字段合法性。该脚本只做机械校验，不能替代命题覆盖判断；`ok:false` 时修正 IR 后再继续。
+`ruby ~/.gemini/config/skills/mn-distill/scripts/audit-candidates.rb --ir <cards.json>`，检查题型格式、正背面标签残留、公式语法、明显重复、选项结构及控制字段合法性。该脚本只做机械校验，不能替代命题覆盖判断；`ok:false` 时修正 IR 后再继续。
 
 优先使用 `bash` 运行（脚本使用进程替换，勿用 `sh`）：
 
 ```sh
-bash scripts/write-atomic-cards.sh --ir <cards.json> [--deck-id <deckId>] [--inbox-note <noteId>] [--skip-review-deck] [--skip-inbox] [--skip-mark-orange]
+bash ~/.gemini/config/skills/mn-distill/scripts/write-atomic-cards.sh --ir <cards.json> [--deck-id <deckId>] [--inbox-note <noteId>] [--skip-review-deck] [--skip-inbox] [--skip-mark-orange]
 ```
 
 脚本按序完成：导入脑图卡、清空临时标题、复制父卡元数据评论、设置浅绿色、验证 8 项直接父子关系；打版本点并同步全量新卡至目标复习卡组及回读校验；打版本点并以引用卡挂载至目标 Inbox 及回读校验；最后在全部验收通过后将浅黄来源卡切换为橙色并回读校验，最终只返回紧凑回执。脚本或依赖不可用时，才按输出契约手工执行。
@@ -125,11 +127,14 @@ bash scripts/write-atomic-cards.sh --ir <cards.json> [--deck-id <deckId>] [--inb
 
 ## 5. 交接
 
-向用户报告材料范围、实际使用的 prompt、候选数量、保留项、舍弃项、待补材料、脑图卡 ID、复习卡组同步验收结果（`deckVerification`）、Inbox 引用卡 ID 与验收结果（`inboxVerification`）、来源卡转橙状态（`sourceColorTransition`）以及所有导入前/卡组/Inbox 版本点快照 ID。读取脚本回执即可，不重复转述中间 HTTP 响应或完整卡片正文。
+按验收结果分层汇报（读取脚本回执即可，不重复转述中间 HTTP 响应或完整卡片正文）：
+- **全部通过时（`ok:true` 且 `verified:true`）**：仅输出紧凑计数汇总——材料范围、实际使用的 prompt 版本、候选/保留/舍弃/待补数量、脑图卡与题型统计、复习卡组同步计数（`custom_text` / `automatic`）、Inbox 引用卡挂载计数、来源卡转橙结果及版本点快照总数，**不在对话中逐条罗列脑图卡/复习卡/引用卡/快照 UUID**（完整回执已保留在脚本输出日志中，按需查用）。
+- **存在失败或异常时（`ok:false` 或任一校验 `valid:false`）**：完整列出 `failedStep`、失败与已成功卡片 ID、对应校验明细及版本点快照 ID，便于定位或回滚。
 
-随后给出两条并行下一站，不自动执行：
+随后给出并行下一站，不自动执行：
 
-- 要组织知识与关系：用 `mn-zettelkasten` 审查并把候选组织进知识树；
-- 要开始单卡间隔复习：确认卡片已进入约定颜色和目标学习集后，用 `mn-review-collect` 归集复习卡组。
+- **要继续蒸馏同支路**（当 `preflight.json` 的 `treeContext.siblings` 中存在未蒸馏浅黄兄弟卡 `colorIndex == 0` 时展示）：列出剩余未蒸馏兄弟卡预览与 `noteid`，询问是否继续单卡蒸馏或合并批处理；
+- **要组织知识与关系**：用 `mn-zettelkasten` 审查并把候选组织进知识树；
+- **要开始单卡间隔复习**：确认卡片已进入约定颜色和目标学习集后，用 `mn-review-collect` 归集复习卡组。
 
 原子复习（Anki）不要求所有卡片先完成知识树连接；主题思辨与跨课题涌现（`ob-theme-review`）则待知识连接并沉淀出常青课题主张后再进入。

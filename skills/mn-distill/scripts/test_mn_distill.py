@@ -20,6 +20,8 @@ WRITE_SH = os.path.join(SCRIPT_DIR, "write-atomic-cards.sh")
 AUDIT_RB = os.path.join(SCRIPT_DIR, "audit-candidates.rb")
 RENDER_HTML_PY = os.path.join(SCRIPT_DIR, "render-review-html.py")
 PATCH_PY = os.path.join(SCRIPT_DIR, "patch-atomic-card.py")
+FETCH_PAGES_SH = os.path.join(SCRIPT_DIR, "fetch-pages.sh")
+APPLY_REPLY_PY = os.path.join(SCRIPT_DIR, "apply-review-reply.py")
 
 SOURCE_TOPIC_ID = "TOPIC-2026"
 SOURCE_STUDY_SET_TITLE = "2026"
@@ -91,6 +93,7 @@ class MockBridgeState:
         self.deck_cards = {DECK_ID: []}
         self.bundles = {}
         self.snapshots = []
+        self.document_pages = {}
 
     def children_of(self, topic_id, parent_id):
         return [
@@ -114,7 +117,6 @@ class MockBridgeState:
                     "title": note["title"],
                     "preview": note["preview"],
                     "childCount": len(kids),
-                    "metadata": note["metadata"],
                     "isReference": note.get("reference", {}).get("isReference", False),
                 }
             )
@@ -184,6 +186,13 @@ def make_handler(state: MockBridgeState):
                 return self._send_json(200, {"comments": comments})
             if path.startswith("/bridge/v1/study-sets/") and path.endswith("/snapshots"):
                 return self._send_json(200, {"items": state.snapshots})
+            if path.startswith("/bridge/v1/documents/") and path.endswith("/pages"):
+                md5 = path.split("/")[4]
+                start = int(qs.get("start", ["1"])[0])
+                end = int(qs.get("end", [str(start)])[0])
+                all_pages = state.document_pages.get(md5, [])
+                matched = [p for p in all_pages if start <= int(p.get("page", 0)) <= end]
+                return self._send_json(200, {"bookmd5": md5, "bridgeApiVersion": "test", "pages": matched})
             return self._send_json(404, {"error": {"code": "NOT_FOUND", "path": path}})
 
         def do_POST(self):
@@ -239,6 +248,54 @@ def make_handler(state: MockBridgeState):
                         "preImportSnapshotId": snap_id,
                     },
                 )
+
+            if path == "/bridge/v1/notes/create":
+                if not body.get("confirm"):
+                    return self._send_json(422, {"error": {"code": "CONFIRM_REQUIRED"}})
+                tid = body["topicid"]
+                raw_cards = body.get("cards")
+                if raw_cards is None:
+                    raw_cards = [body]
+                created = []
+                for c in raw_cards:
+                    nid = f"CARD-{uuid.uuid4().hex[:8].upper()}"
+                    title = c.get("title", "")
+                    text = c.get("text", "")
+                    ci = c.get("colorIndex", 0)
+                    fi = c.get("fillIndex", 1)
+                    pid = c.get("parentNoteId")
+                    state.notes[nid] = {
+                        "noteid": nid,
+                        "found": True,
+                        "topicid": tid,
+                        "title": title,
+                        "preview": text[:40],
+                        "hidden": False,
+                        "flashcard": False,
+                        "metadata": {"colorIndex": ci, "fillIndex": fi},
+                        "sourceAnchor": {"bookmd5": None, "page": None, "hasExcerpt": False},
+                        "texts": [{"noteid": nid, "index": 0, "excerpt": False, "text": text}],
+                        "reference": {"isReference": False},
+                    }
+                    state.tree_parents[nid] = (tid, pid, title)
+                    created.append({"noteid": nid, "parentNoteId": pid, "topicid": tid, "index": len(created)})
+                return self._send_json(200, {"created": created, "persisted": True})
+
+            if path.startswith("/bridge/v1/notes/") and path.endswith("/comments"):
+                nid = path.split("/")[4]
+                if not body.get("confirm"):
+                    return self._send_json(422, {"error": {"code": "CONFIRM_REQUIRED"}})
+                note = state.notes[nid]
+                idx = len(note["texts"])
+                note["texts"].append(
+                    {
+                        "index": idx,
+                        "excerpt": False,
+                        "text": body["text"],
+                        "format": body.get("format", "text"),
+                    }
+                )
+                return self._send_json(200, {"noteid": nid, "index": idx, "persisted": True})
 
             if path.startswith("/bridge/v1/notes/") and path.endswith("/edits"):
                 nid = path.split("/")[4]
@@ -435,6 +492,91 @@ class MnDistillTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["deckSyncCount"], 2)
         self.assertEqual(res["frontSyncCount"], 1)
+
+    def test_preflight_out_flag_and_formula_warnings(self):
+        self.state.notes[SOURCE_NOTE_ID]["texts"] = [
+            {
+                "noteid": SOURCE_NOTE_ID,
+                "index": 0,
+                "excerpt": True,
+                "text": "目标函数写为 ∑∈= k S j j k t ) S ( t 并在第 5 页给出。",
+            },
+            {
+                "noteid": "IMG-OCR-1",
+                "index": 1,
+                "excerpt": True,
+                "text": "图注 OCR 文本 ∑∈= ) S ( 不应触发公式乱序告警。",
+            },
+            {"index": 2, "excerpt": False, "text": META_COMMENT},
+        ]
+        self.state.notes[SOURCE_NOTE_ID]["parts"] = [
+            {"kind": "excerpt_image", "noteid": "IMG-OCR-1", "index": 1, "contentId": "c1", "width": 100, "height": 100}
+        ]
+        out_path = os.path.join(self.tmp_root, "sub", "preflight.json")
+        proc = subprocess.run(
+            ["bash", PREFLIGHT_SH, "--note", SOURCE_NOTE_ID, "--out", out_path],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        stdout_obj = json.loads(proc.stdout)
+        file_obj = json.loads(open(out_path, encoding="utf-8").read())
+        self.assertEqual(stdout_obj, file_obj)
+        fw = stdout_obj["notes"][0]["formulaWarnings"]
+        kinds = {item["kind"] for item in fw}
+        self.assertIn("reordered_math_ops", kinds)
+        self.assertIn("reversed_parens_token", kinds)
+        self.assertTrue(all(item["excerptIndex"] == 0 for item in fw))
+
+        draft_path = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [{"id": "A", "type": "cloze", "body": "目标函数定义了 **核心变量关系**。"}],
+            },
+            "fw_draft.json",
+        )
+        html_out = os.path.join(self.tmp_root, "fw_review.html")
+        r_proc = subprocess.run(
+            ["python3", RENDER_HTML_PY, "--preflight", out_path, "--draft", draft_path, "--out", html_out],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r_proc.returncode, 0, msg=r_proc.stderr or r_proc.stdout)
+        render_res = json.loads(r_proc.stdout)
+        self.assertTrue(render_res["ok"])
+        self.assertIn("公式提取疑似错乱", open(html_out, encoding="utf-8").read())
+
+    def test_fetch_pages_by_note_and_book(self):
+        self.state.document_pages[BOOK_MD5] = [
+            {"page": 41, "text": "Page 41 content."},
+            {"page": 42, "text": "Page 42 anchor content."},
+            {"page": 43, "text": "Page 43 next content."},
+        ]
+        proc = subprocess.run(
+            ["bash", FETCH_PAGES_SH, "--note", f"marginnote4app://note/{SOURCE_NOTE_ID}", "--before", "1", "--after", "1"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        res = json.loads(proc.stdout)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["noteid"], SOURCE_NOTE_ID)
+        self.assertEqual(res["anchorPage"], 42)
+        self.assertEqual(res["startPage"], 41)
+        self.assertEqual(res["endPage"], 43)
+        self.assertEqual(res["pageCount"], 3)
+
+        proc_text = subprocess.run(
+            ["bash", FETCH_PAGES_SH, "--book", BOOK_MD5, "--start", "42", "--end", "43", "--text"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_text.returncode, 0, msg=proc_text.stderr or proc_text.stdout)
+        self.assertIn("=== Page 42 ===", proc_text.stdout)
+        self.assertIn("Page 43 next content.", proc_text.stdout)
 
         ir_conflict = self._write_ir(
             {
@@ -922,6 +1064,118 @@ class MnDistillTests(unittest.TestCase):
         self.assertEqual(self.state.notes[qa_id]["texts"][0]["text"], "新背面包含**更平实的核心信息**。")
         self.assertEqual(self.state.notes[qa_front_id]["texts"][0]["text"], "新问题？")
         self.assertEqual(self.state.notes[cloze_id]["texts"][0]["text"], "新挖空包含 **更平实的表述**。")
+
+    def test_pure_mindmap_note_preflight_render_and_write(self):
+        pure_id = "NOTE-PURE-MINDMAP"
+        self.state.notes[pure_id] = {
+            "noteid": pure_id,
+            "found": True,
+            "topicid": SOURCE_TOPIC_ID,
+            "title": "",
+            "preview": "Pandas plot() 是内置绘图方法。",
+            "hidden": False,
+            "flashcard": False,
+            "metadata": {"colorIndex": 0, "fillIndex": 1},
+            "sourceAnchor": {"bookmd5": BOOK_MD5, "page": None, "hasExcerpt": False},
+            "texts": [
+                {"noteid": pure_id, "index": 0, "excerpt": False, "text": "Pandas plot() 是内置绘图方法，底层封装 Matplotlib。"},
+                {"index": 1, "excerpt": False, "text": META_COMMENT},
+            ],
+            "reference": {"isReference": False},
+        }
+        self.state.tree_parents[pure_id] = (SOURCE_TOPIC_ID, None, "")
+
+        # 1. preflight recognizes pure mindmap note without spurious anchor blocker
+        pf_path = os.path.join(self.tmp_root, f"{uuid.uuid4().hex[:6]}-pf-pure.json")
+        _, pf = self._run(["bash", PREFLIGHT_SH, "--note", pure_id, "--out", pf_path])
+        self.assertTrue(pf["ok"])
+        note_pf = pf["notes"][0]
+        self.assertFalse(note_pf["anchorOk"])
+        self.assertTrue(note_pf["isPureMindmapNote"])
+        self.assertEqual(note_pf["writeMode"], "note_create")
+        self.assertEqual(note_pf["blockers"], [])
+
+        # 2. render-review-html auto-populates left pane from non-metadata comments
+        draft_path = self._write_ir(
+            {
+                "title": "纯脑图卡测试",
+                "scope": "2026 > 纯脑图",
+                "promptVersion": "5.5",
+                "sourceNoteId": pure_id,
+                "coverage": [
+                    {
+                        "id": "cov-1",
+                        "judgement": "plot() 底层封装 Matplotlib",
+                        "evidenceRole": "当前摘录",
+                        "cognitiveRole": "定义",
+                        "disposition": "keep",
+                        "targetCardIds": ["A"],
+                        "reason": "核心定位",
+                        "sources": [{"excerptIndex": 0, "quote": "底层封装 Matplotlib"}],
+                    }
+                ],
+                "cards": [
+                    {
+                        "id": "A",
+                        "title": "plot() 底层库",
+                        "type": "qa",
+                        "question": "Pandas 的 plot() 底层封装了哪个库？",
+                        "body": "Pandas 的 `plot()` 底层默认封装了 **Matplotlib**。",
+                        "evaluation": {"status": "通过", "reason": "清晰自足"},
+                        "recommended": True,
+                        "sources": [{"excerptIndex": 0, "quote": "底层封装 Matplotlib", "role": "当前摘录"}],
+                    }
+                ],
+            },
+            name="draft-pure.json",
+        )
+        html_path = os.path.join(self.tmp_root, f"{uuid.uuid4().hex[:6]}-review-pure.html")
+        _, ren = self._run(["python3", RENDER_HTML_PY, "--preflight", pf_path, "--draft", draft_path, "--out", html_path])
+        self.assertTrue(ren["ok"])
+        self.assertEqual(ren["unmatchedQuotes"], [])
+        self.assertEqual(ren["mechanicIssues"], [])
+        self.assertEqual(ren["blockerCount"], 0)
+
+        # 3. dry-run write-atomic-cards.sh succeeds with createMode == note_create
+        ir_path = self._write_ir(
+            {
+                "sourceNoteId": pure_id,
+                "cards": [
+                    {
+                        "question": "Pandas 的 `plot()` 底层封装了哪个库？",
+                        "body": "Pandas 的 `plot()` 底层默认封装了 **Matplotlib**。",
+                    },
+                    {
+                        "body": "Pandas 的 `plot()` 是内置 **绘图方法**。",
+                    },
+                ],
+            },
+            name="ir-pure.json",
+        )
+        _, dry = self._run(["bash", WRITE_SH, "--ir", ir_path, "--dry-run"])
+        self.assertTrue(dry["ok"])
+        self.assertEqual(dry["createMode"], "note_create")
+        self.assertIsNone(dry["page"])
+
+        # 4. real write via POST /notes/create + /text(markdown:true) + /comments + deck + inbox + orange
+        _, res = self._run(["bash", WRITE_SH, "--ir", ir_path])
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["createMode"], "note_create")
+        self.assertEqual(len(res["cards"]), 2)
+        self.assertEqual(res["sourceColorTransition"]["action"], "marked_orange")
+        self.assertTrue(res["sourceColorTransition"]["valid"])
+        self.assertEqual(self.state.notes[pure_id]["metadata"]["colorIndex"], 8)
+
+        post_paths = [p for m, p, _ in self.state.requests if m == "POST"]
+        self.assertIn("/bridge/v1/notes/create", post_paths)
+        self.assertNotIn("/bridge/v1/bundles/prepare", post_paths)
+        text_reqs = [b for m, p, b in self.state.requests if m == "POST" and p.endswith("/text")]
+        self.assertEqual(len(text_reqs), 2)
+        self.assertTrue(all(r.get("markdown") is True for r in text_reqs))
+        comment_reqs = [b for m, p, b in self.state.requests if m == "POST" and p.endswith("/comments")]
+        self.assertEqual(len(comment_reqs), 2)
+        self.assertTrue(all(r.get("format") == "markdown" for r in comment_reqs))
 
 
 class TestRenderReviewHtml(unittest.TestCase):
@@ -1579,6 +1833,51 @@ print("JSC_RUNTIME_OK");
                 "issue_kw": None,
                 "warn_kw": None,
             },
+            {
+                "name": "inverted_tail_cause",
+                "type": "cloze",
+                "body": "模型引入了**高维空间映射**，这也是求解时间显著增加的原因。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "inverted tail-cause phrasing",
+            },
+            {
+                "name": "long_prose_sentence",
+                "type": "cloze",
+                "body": (
+                    "在传统离散模型中由于求解器必须同时枚举所有设施的二维坐标变量并反复检查任意两个设施在水平和垂直方向上是否满足不重叠的整数规划线性化约束，"
+                    "因此当设施规模超过十个之后其分支定界搜索树的节点数呈指数级膨胀并最终导致**精确求解时间急剧恶化与内存占用超出常规硬件上限**。"
+                ),
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "long single prose sentence",
+            },
+            {
+                "name": "numbered_causal_steps",
+                "type": "qa",
+                "question": "为什么传统离散模型在设施规模增大时求解变慢？",
+                "body": (
+                    "传统离散模型在大规模场景下会因**分支定界树指数膨胀**而求解变慢：\n"
+                    "1. 模型需枚举全部设施的二维坐标变量；\n"
+                    "2. 任意两设施均需附加水平与垂直防重叠约束，引入大量松弛对称解；\n"
+                    "3. 整数松弛下界变松，导致搜索树剪枝效率大幅下降。"
+                ),
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": None,
+            },
+            {
+                "name": "long_math_not_flagged",
+                "type": "cloze",
+                "body": (
+                    "该线性不等式通过 "
+                    "$\\sum_{i \\in F} \\sum_{j \\in F} (x_{ij}^+ + x_{ij}^- + y_{ij}^+ + y_{ij}^-) \\le M \\cdot (1 - z_{ijk} + w_{ijk}) + \\alpha_{ijk}$ "
+                    "约束了**设施间距上界**。"
+                ),
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": None,
+            },
         ]
 
         for case in cases:
@@ -1772,6 +2071,136 @@ console.log("JS_NAV_OK");
         self.assertEqual(res["cardCount"], 2)
         self.assertEqual(res["deckSyncCount"], 2)
         self.assertEqual(res["frontSyncCount"], 1)
+
+    def test_apply_review_reply_modes(self):
+        draft_single = {
+            "sourceNoteId": f"marginnote4app://note/{SOURCE_NOTE_ID}",
+            "cards": [
+                {
+                    "id": "A",
+                    "type": "qa",
+                    "question": "原问题？",
+                    "body": "原答案包含 **核心信息A**。",
+                    "imageNoteIds": ["IMG-1"],
+                    "recommended": True,
+                },
+                {
+                    "id": "B",
+                    "type": "cloze",
+                    "question": "不应进入 IR 的字段",
+                    "body": "挖空卡包含 **核心信息B**。",
+                    "recommended": True,
+                },
+                {
+                    "id": "C",
+                    "type": "cloze",
+                    "body": "默认不推荐的 **候选C**。",
+                    "recommended": False,
+                },
+            ],
+        }
+        draft_path = self._write_json("reply_draft.json", draft_single)
+
+        # 1. 采用默认 -> keeps A & B, drops C, preserves imageNoteIds, omits cloze question, passes audit
+        out_default = os.path.join(self.tmp_dir, "cards_default.json")
+        p1 = subprocess.run(
+            ["python3", APPLY_REPLY_PY, "--draft", draft_path, "--reply-text", "采用默认", "--out", out_default],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p1.returncode, 0, msg=p1.stderr or p1.stdout)
+        ir1 = json.loads(open(out_default, encoding="utf-8").read())
+        self.assertEqual(ir1["sourceNoteId"], SOURCE_NOTE_ID)
+        self.assertEqual(len(ir1["cards"]), 2)
+        self.assertEqual(ir1["cards"][0]["imageNoteIds"], ["IMG-1"])
+        self.assertNotIn("question", ir1["cards"][1])
+        audit1 = subprocess.run(["ruby", AUDIT_RB, "--ir", out_default], capture_output=True, text=True)
+        self.assertEqual(audit1.returncode, 0, msg=audit1.stdout)
+
+        # 2. Finalized reply with inline edit + blocker skip flags
+        finalized_reply = f"""## 评审回执（定稿，可直接校验写入）
+
+- **来源卡**：`{SOURCE_NOTE_ID}`
+  - 保留：A, C
+  - 舍弃：B
+
+### 候选 A（人工定稿）
+question:
+```text
+修订后的问题？
+```
+body:
+```text
+修订后的答案包含 **最新核心信息**。
+```
+
+### 阻塞项决议
+- **Q4（缺少同名复习卡组）**：显式跳过复习卡组同步（--skip-review-deck，仅 Cloze/单正文卡适用）
+- **Q5（Inbox 挂载目标缺失）**：显式跳过 Inbox 挂载（--skip-inbox）
+"""
+        out_final = os.path.join(self.tmp_dir, "cards_final.json")
+        p2 = subprocess.run(
+            ["python3", APPLY_REPLY_PY, "--draft", draft_path, "--reply-text", finalized_reply, "--out", out_final],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p2.returncode, 0, msg=p2.stderr or p2.stdout)
+        ir2 = json.loads(open(out_final, encoding="utf-8").read())
+        self.assertEqual(ir2["cards"][0]["question"], "修订后的问题？")
+        self.assertEqual(ir2["cards"][0]["body"], "修订后的答案包含 **最新核心信息**。")
+        self.assertTrue(ir2["skipReviewDeck"])
+        self.assertTrue(ir2["skipInbox"])
+
+        # 3. Blocker resolution requiring pause -> exit 10, no file written
+        paused_reply = f"""## 评审回执（定稿，可直接校验写入）
+
+- **来源卡**：`{SOURCE_NOTE_ID}`
+  - 保留：A
+
+### 阻塞项决议
+- **Q4（放错子脑图）**：暂停写入，先将源卡迁移至正确子脑图并整改 Reference / Section
+"""
+        out_paused = os.path.join(self.tmp_dir, "cards_paused.json")
+        p3 = subprocess.run(
+            ["python3", APPLY_REPLY_PY, "--draft", draft_path, "--reply-text", paused_reply, "--out", out_paused],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p3.returncode, 10)
+        self.assertFalse(os.path.exists(out_paused))
+
+        # 4. Needs AI revision -> exit 10, no file written
+        rev_reply = f"""## 评审回执（需 AI 修订并重新生成 HTML）
+
+- **来源卡**：`{SOURCE_NOTE_ID}`
+  - 保留：A
+  - 需 AI 改写：
+    - B（改命题）：请拆成两步说明
+"""
+        out_rev = os.path.join(self.tmp_dir, "cards_rev.json")
+        p4 = subprocess.run(
+            ["python3", APPLY_REPLY_PY, "--draft", draft_path, "--reply-text", rev_reply, "--out", out_rev],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p4.returncode, 10)
+        self.assertFalse(os.path.exists(out_rev))
+
+        # 5. Empty keep -> exit 3, no file written
+        empty_reply = f"""## 评审回执（定稿，可直接校验写入）
+
+- **来源卡**：`{SOURCE_NOTE_ID}`
+  - 保留：无
+  - 舍弃：A, B, C
+"""
+        out_empty = os.path.join(self.tmp_dir, "cards_empty.json")
+        p5 = subprocess.run(
+            ["python3", APPLY_REPLY_PY, "--draft", draft_path, "--reply-text", empty_reply, "--out", out_empty],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p5.returncode, 3)
+        self.assertFalse(os.path.exists(out_empty))
 
 
 if __name__ == "__main__":

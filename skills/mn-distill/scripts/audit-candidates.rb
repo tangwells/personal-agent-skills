@@ -22,6 +22,9 @@ FRONT_HINT_RE = /[?？]|\{\{.+?\}\}/u
 PAPER_LOCAL_REF_RE = /(?:(?:目标函数|位置约束|约束|不等式|公式|方程|(?<![方模形格])式|\b(?i:Constraint|Equation|Eq\.?|Inequality|Objective))\s*[（(]\s*\d{1,3}[a-z]?\s*[）)]|(?:定理|命题|引理|推论|位置约束|约束|不等式|公式|目标函数)\s*\d{1,3}[a-z]?(?![\d.%个项类种条步维行列层组次倍分秒年月日页])|\b(?i:Constraint|Equation|Eq\.?|Proposition|Theorem|Lemma|Corollary)\s+\d{1,3}[a-z]?\b)/u
 AUTHOR_LOCAL_LABEL_RE = /(?:(?:模型|算法|方法|方案)\s*(?<zh_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|[一二三四五六七八九十])(?![\d.%个项类种条步维行列层组次倍])|\b(?i:Model|Formulation|Algorithm|Method|Heuristic|Procedure)\s+(?<en_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|\d{1,2})\b)/u
 FOOTNOTE_DEF_RE = /^\[\^\d+\]:.*$/u
+INVERTED_CAUSE_RE = /(?:这也|这正是|这就是)[^。\n]{2,40}的原因/u
+LIST_OR_OPTION_LINE_RE = /\A\s*(?:[-*+]\s|\d+[.)、]\s|[A-D]\.\s|Q:\s|\$\$)/u
+MAX_PROSE_SENTENCE_CHARS = 120
 
 options = {}
 OptionParser.new do |parser|
@@ -196,6 +199,27 @@ def check_common_mechanics(text, label, field_name, issues, warnings, footnote_d
   end
   unless unexplained.empty?
     warnings << "#{label}: #{field_name} contains unexplained author-coined local label (#{unexplained.join(', ')}); prefer generic domain phrasing or explain its source in a footnote"
+  end
+
+  if field_name == "body"
+    if (inv = INVERTED_CAUSE_RE.match(main_text))
+      warnings << "#{label}: #{field_name} uses inverted tail-cause phrasing ('#{inv[0]}'); prefer cause-first or claim-first phrasing"
+    end
+
+    max_sent_len = 0
+    main_text.each_line do |raw_line|
+      stripped = raw_line.strip
+      next if stripped.empty? || LIST_OR_OPTION_LINE_RE.match?(stripped)
+
+      cleaned = stripped.gsub(/\$\$[^$]*?\$\$|\$[^$\n]+\$|\[\^\d+\]|\*\*/u, "")
+      cleaned.split(/[。！？!?]/u).each do |sent|
+        slen = sent.strip.length
+        max_sent_len = slen if slen > max_sent_len
+      end
+    end
+    if max_sent_len > MAX_PROSE_SENTENCE_CHARS
+      warnings << "#{label}: #{field_name} contains a long single prose sentence (#{max_sent_len} chars > #{MAX_PROSE_SENTENCE_CHARS}); consider splitting multi-step causal chains into a claim-first sentence plus numbered steps"
+    end
   end
 end
 

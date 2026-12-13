@@ -49,6 +49,9 @@ AUTHOR_LOCAL_LABEL_RE = re.compile(
     r"(?:(?:模型|算法|方法|方案)\s*(?P<zh_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|[一二三四五六七八九十])(?![\d.%个项类种条步维行列层组次倍])|\b(?i:Model|Formulation|Algorithm|Method|Heuristic|Procedure)\s+(?P<en_code>[A-Z]\d{1,2}|[A-Z](?![a-zA-Z*+])|\d{1,2})\b)"
 )
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^\d+\]:.*$", re.MULTILINE)
+INVERTED_CAUSE_RE = re.compile(r"(?:这也|这正是|这就是)[^。\n]{2,40}的原因")
+LIST_OR_OPTION_LINE_RE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)、]\s|[A-D]\.\s|Q:\s|\$\$)")
+MAX_PROSE_SENTENCE_CHARS = 120
 
 
 def clean_note_id(raw: str) -> str:
@@ -159,6 +162,30 @@ def _check_common_mechanics(
             f"{label}: {field_name} contains unexplained author-coined local label ({', '.join(unexplained)}); "
             "prefer generic domain phrasing or explain its source in a footnote"
         )
+
+    if field_name == "body":
+        inv = INVERTED_CAUSE_RE.search(main_text)
+        if inv:
+            warnings.append(
+                f"{label}: {field_name} uses inverted tail-cause phrasing ('{inv.group(0)}'); "
+                "prefer cause-first or claim-first phrasing"
+            )
+
+        max_sent_len = 0
+        for raw_line in main_text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or LIST_OR_OPTION_LINE_RE.match(stripped):
+                continue
+            cleaned = re.sub(r"\$\$[^$]*?\$\$|\$[^$\n]+\$|\[\^\d+\]|\*\*", "", stripped)
+            for sent in re.split(r"[。！？!?]", cleaned):
+                slen = len(sent.strip())
+                if slen > max_sent_len:
+                    max_sent_len = slen
+        if max_sent_len > MAX_PROSE_SENTENCE_CHARS:
+            warnings.append(
+                f"{label}: {field_name} contains a long single prose sentence ({max_sent_len} chars > {MAX_PROSE_SENTENCE_CHARS}); "
+                "consider splitting multi-step causal chains into a claim-first sentence plus numbered steps"
+            )
 
 
 def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], list[str]]:
@@ -380,6 +407,7 @@ def _build_preflight_summary(note: dict[str, Any] | None) -> dict[str, Any]:
         }
 
     anchor_ok = bool(note.get("anchorOk"))
+    is_pure_mindmap = bool(note.get("isPureMindmapNote"))
     anchor = note.get("sourceAnchor") or {}
     meta = note.get("metadata") or {}
     meta_ok = bool(meta.get("complete"))
@@ -411,14 +439,14 @@ def _build_preflight_summary(note: dict[str, Any] | None) -> dict[str, Any]:
         sc_status = "warn"
         sc_detail = note.get("sourceColorWarning") or f"当前 colorIndex={sc.get('colorIndex')}，写入时跳过改色"
 
-    return {
-        "available": True,
-        "items": [
+    items = [
             {
                 "key": "anchor",
                 "label": "页面锚点",
-                "status": "ok" if anchor_ok else "block",
-                "detail": f"page={anchor.get('page')}" if anchor_ok else "缺少可用文档页面锚点",
+                "status": "ok" if (anchor_ok or is_pure_mindmap) else "block",
+                "detail": f"page={anchor.get('page')}"
+                if anchor_ok
+                else ("纯脑图笔记（无文档页码，将走 notes/create）" if is_pure_mindmap else "缺少可用文档页面锚点"),
             },
             {
                 "key": "metadata",
@@ -460,7 +488,20 @@ def _build_preflight_summary(note: dict[str, Any] | None) -> dict[str, Any]:
                 "status": sc_status,
                 "detail": sc_detail,
             },
-        ],
+        ]
+    formula_warnings = note.get("formulaWarnings") or []
+    if formula_warnings:
+        items.append(
+            {
+                "key": "formulaWarnings",
+                "label": "公式提取疑似错乱",
+                "status": "warn",
+                "detail": f"检出 {len(formula_warnings)} 处疑似 PDF 公式乱序，建议用 fetch-pages.sh 核对原书页或页图",
+            }
+        )
+    return {
+        "available": True,
+        "items": items,
     }
 
 
@@ -564,6 +605,16 @@ def prepare_payload(
             excerpts = [
                 {"index": ex.get("index", idx), "text": ex.get("text", "")}
                 for idx, ex in enumerate(g["excerpts"])
+            ]
+        elif pf_note and isinstance(pf_note.get("comments"), list):
+            meta_txt = (pf_note.get("metadata") or {}).get("text") or ""
+            body_comments = [
+                c for c in pf_note["comments"]
+                if (c.get("text") or "").strip() and c.get("text") != meta_txt
+            ]
+            excerpts = [
+                {"index": idx, "text": c.get("text", "")}
+                for idx, c in enumerate(body_comments)
             ]
         else:
             excerpts = []
@@ -760,6 +811,7 @@ def prepare_payload(
                 "sourceAnchor": (pf_note or {}).get("sourceAnchor") or {},
                 "preflightSummary": _build_preflight_summary(pf_note),
                 "suspiciousChars": suspicious_list,
+                "formulaWarnings": (pf_note or {}).get("formulaWarnings") or [],
                 "excerpts": excerpts_segmented,
                 "excerptImages": (pf_note or {}).get("excerptImages") or [],
                 "extraContext": contexts_segmented,

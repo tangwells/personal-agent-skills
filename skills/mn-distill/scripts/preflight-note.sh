@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: preflight-note.sh [--note <noteId_or_url> ...] [--parent <parentNoteId_or_url> ...] [--inbox-note <noteId_or_url>] [--inbox-study-set <title>] [--inbox-title <title>]
+Usage: preflight-note.sh [--note <noteId_or_url> ...] [--parent <parentNoteId_or_url> ...] [--inbox-note <noteId_or_url>] [--inbox-study-set <title>] [--inbox-title <title>] [--out <path>]
 
 Reads existing mn-bridge base/token and performs a read-only preflight check for
 one or more MarginNote source cards (anchor, tree context & siblings, excerpts,
@@ -27,6 +27,7 @@ declare -a raw_parents=()
 inbox_note_arg=""
 inbox_study_set="知识树"
 inbox_title="inbox"
+out_path=""
 while (($#)); do
   case "$1" in
     --note)
@@ -53,6 +54,11 @@ while (($#)); do
     --inbox-title)
       [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       inbox_title=$2
+      shift 2
+      ;;
+    --out)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      out_path=$2
       shift 2
       ;;
     -h|--help)
@@ -333,7 +339,7 @@ else
   fi
 fi
 
-# Gather up to 2 before / 2 after siblings for notes that lack complete metadata
+# Gather up to 2 before / 2 after siblings for all found notes (hydrates colorIndex & adjacent metadata)
 jq -nc \
   --slurpfile ids "$tmp_dir/note-ids.json" \
   --slurpfile batch "$tmp_dir/batch-res.json" \
@@ -343,11 +349,6 @@ jq -nc \
     $ids[0][] as $nid
     | ($batch[0].items[]? | select(.noteid == $nid)) as $item
     | select($item != null and $item.found == true)
-    | ([ $item.texts[]? | select(.excerpt == false) | .text ] | join("\n")) as $all_comments
-    | ((($all_comments | test("- \\*Reference\\*(：|:)"))
-       and ($all_comments | test("- \\*Section\\*(：|:)"))
-       and ($all_comments | test("- \\*Topic\\*(：|:)"))) | not) as $missing_meta
-    | select($missing_meta)
     | ($trees[0][$item.topicid] // []) as $nodes
     | ($nodes | map(select(.noteid == $nid))[0]) as $self
     | select($self != null)
@@ -400,6 +401,28 @@ jq -nc \
           snippet: ($t | capture("(?<s>.{0,12}" + $ch + ".{0,12})").s // $ch)
         }
     ];
+  def scan_formula_warnings($texts):
+    [
+      $texts[]
+      | select((.isImageOcr // false) | not)
+      | .index as $ex_idx
+      | (.text // "") as $t
+      | (
+          [
+            {kind: "reordered_math_ops", re: "(?<m>[∑∏∫∀∃][∈∉⊂⊃⊆⊇=≤≥≠]{2,}|[∈∉][=≤≥≠])"},
+            {kind: "reversed_parens_token", re: "(?<m>\\)\\s*[A-Za-z]\\s*\\()"},
+            {kind: "scattered_single_vars", re: "(?:^|[\\s=∈∑(])(?<m>(?:[b-hj-zB-HJ-Z]\\s+){3,}[A-Za-z])(?:$|[\\s),.;:])"}
+          ][] as $pat
+          | ($t | [match($pat.re; "g")] | .[0]?) as $hit
+          | select($hit != null)
+          | ($t[([($hit.offset - 8), 0] | max):($hit.offset + $hit.length + 8)]) as $snip
+          | {
+              excerptIndex: $ex_idx,
+              kind: $pat.kind,
+              snippet: $snip
+            }
+        )
+    ];
 
   ($decks[0].items // $decks[0].decks // []) as $deck_list
   | ($sibs[0].items // []) as $sib_items
@@ -447,8 +470,8 @@ jq -nc \
                 [ $nodes[] | select((.parent // null) == ($self.parent // null)) ] as $peers
                 | ($peers | map(.noteid) | index($nid)) as $idx
                 | if $idx != null then
-                    ($peers[(if $idx - 2 > 0 then $idx - 2 else 0 end):$idx] | map({noteid, title, preview, colorIndex: (.metadata.colorIndex // null), position: "before"}))
-                    + ($peers[($idx + 1):($idx + 3)] | map({noteid, title, preview, colorIndex: (.metadata.colorIndex // null), position: "after"}))
+                    ($peers[(if $idx - 2 > 0 then $idx - 2 else 0 end):$idx] | map(. as $s | {noteid: $s.noteid, title: $s.title, preview: $s.preview, colorIndex: (($sib_items | map(select(.noteid == $s.noteid))[0].metadata.colorIndex) // $s.metadata.colorIndex // null), position: "before"}))
+                    + ($peers[($idx + 1):($idx + 3)] | map(. as $s | {noteid: $s.noteid, title: $s.title, preview: $s.preview, colorIndex: (($sib_items | map(select(.noteid == $s.noteid))[0].metadata.colorIndex) // $s.metadata.colorIndex // null), position: "after"}))
                   else [] end
               else [] end
             ) as $siblings
@@ -486,6 +509,7 @@ jq -nc \
             ) end) as $adj_meta
           | ($item.sourceAnchor // {}) as $anchor
           | ((($anchor.bookmd5 // "") != "") and ($anchor.page != null)) as $anchor_ok
+          | (($anchor_ok | not) and (($anchor.hasExcerpt // false) | not) and (($excerpts | length) == 0) and ([$comments[] | select((.text | has_ref) | not)] | length > 0)) as $is_pure_mindmap
           | [ $deck_list[] | select($ss_title != "" and .title == $ss_title) ] as $matched_decks
           | ($matched_decks | length) as $deck_matches
           | (
@@ -498,8 +522,9 @@ jq -nc \
               end
             ) as $review_deck
           | scan_suspicious($excerpts) as $suspicious
+          | scan_formula_warnings($excerpts) as $formula_warnings
           | ([
-              (if ($anchor_ok | not) then "缺少可用文档页面锚点（bookmd5 或 page 缺失）" else empty end),
+              (if (($anchor_ok | not) and ($is_pure_mindmap | not)) then "缺少可用文档页面锚点（bookmd5 或 page 缺失）" else empty end),
               (if ($meta_complete | not) then "缺少完整 Reference / Section / Topic 元数据评论" else empty end),
               (if $ref_matches_source == false then "*Reference*（\($ref_val)）与源文档笔记本（\($src_nb)）明显不一致，疑似放错子脑图，建议先核对/迁移源卡并更正元数据" else empty end),
               (if ($light_green_ok | not) then "色板 colorIndex=1 不是默认浅绿色 #BEFFBE（当前为 \($c1_hex)）" else empty end),
@@ -524,6 +549,8 @@ jq -nc \
                 hasExcerpt: ($anchor.hasExcerpt // false)
               },
               anchorOk: $anchor_ok,
+              isPureMindmapNote: $is_pure_mindmap,
+              writeMode: (if $anchor_ok then "bundle" else "note_create" end),
               treeContext: {
                 parentId: ($self.parent // null),
                 parentTitle: (if $parent_node then ($parent_node.title // $parent_node.preview // "") else null end),
@@ -546,6 +573,7 @@ jq -nc \
                 adjacentCandidate: $adj_meta
               },
               suspiciousChars: $suspicious,
+              formulaWarnings: $formula_warnings,
               palette: {
                 colorIndex1Hex: $c1_hex,
                 colorIndex8Hex: $c8_hex,
@@ -586,4 +614,10 @@ jq -nc \
         )
       )
     }
-'
+' > "$tmp_dir/preflight-out.json"
+
+if [[ -n "$out_path" ]]; then
+  mkdir -p "$(dirname "$out_path")"
+  cp "$tmp_dir/preflight-out.json" "$out_path"
+fi
+cat "$tmp_dir/preflight-out.json"

@@ -48,7 +48,8 @@
 - 固定使用浅绿色：`colorIndex=1`、`fillIndex=1`，即当前默认色板的界面第 2 色。若色板已自定义且第 2 色不是默认 `#BEFFBE`，脚本停止写入并报告色板冲突。
 - 父卡元数据评论原样复制到每张原子卡，保留空格、换行、标点和缺失项。找不到包含 `Reference` 的元数据评论时停止写入；脚本不自行生成 Reference、Section 或 Topic。
 - 卡片标题最终为空字符串，完整正文只进入卡内正文；每张原子卡直接作为来源摘录卡的子节点，相对深度为 1，多张卡为直接兄弟，不创建包装节点或额外子卡。
-- 当前 bundle importer 会先由 Markdown 标题生成临时标题；脚本随后在同一个原子 edits 请求中清空标题、按序追加 `imageNoteIds` 图片双链评论（若有），并在最末追加元数据评论。
+- 当来源卡带文档页面锚点（`bookmd5` 与 `page` 非空）时，脚本走 `bundle` 导入链路（`createMode: "bundle"`）：bundle importer 先由 Markdown 标题生成临时标题，随后在同一原子 `edits` 请求中清空标题、按序追加 `imageNoteIds` 图片双链评论（若有），并在最末追加元数据评论。
+- 当来源卡为无文档页码的纯脑图笔记（`page: null`、`hasExcerpt: false`，如 AI 知识简答卡）时，脚本自动切换为 `note_create` 链路（`createMode: "note_create"`）：先为当前学习集打版本点，再通过 `POST /notes/create` 批量创建空标题浅绿子卡（`colorIndex=1`、`fillIndex=1`），随后通过 `POST /notes/{id}/text`（`markdown: true`）开启正文 Markdown 渲染，并经 `POST /notes/{id}/comments` 按序追加图片双链评论（若有）与 `format: "markdown"` 的父卡元数据评论；其余 8 项验收、复习卡组同步、Inbox 挂载与来源卡转橙流程完全一致。
 
 ### 2. 复习卡组全量同步（默认全部卡片均入组）
 
