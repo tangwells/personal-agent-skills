@@ -47,7 +47,7 @@ def check_symlinks(filter_kw: str = "") -> Tuple[List[str], List[str]]:
     return broken, missing
 
 
-BAD_SCRIPT_PATH_RE = re.compile(r"python3\s+(?:\.\./[a-z0-9_-]+/)?scripts/")
+BAD_SCRIPT_PATH_RE = re.compile(r"\b(?:python3|bash|sh|ruby)\s+(?:\.\./[a-z0-9_-]+/)?scripts/")
 
 
 def check_skill_paths(filter_kw: str = "") -> List[str]:
@@ -187,7 +187,7 @@ def main() -> int:
     if missing:
         print("Missing ob-*/mn-* symlinks in ~/.gemini/config/skills:", ", ".join(missing))
     if bad_paths:
-        print("Relative python3 scripts/ paths in SKILL.md:", ", ".join(bad_paths))
+        print("Relative script path ('python3|bash|sh|ruby scripts/...') in SKILL.md:", ", ".join(bad_paths))
     if syntax_errors:
         print("Python syntax errors:")
         for err in syntax_errors:
