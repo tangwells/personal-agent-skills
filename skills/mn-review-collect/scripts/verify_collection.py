@@ -3,9 +3,10 @@
 import argparse
 import json
 
-from mn_review_collect import (DEFAULT_COLORS, DEFAULT_DECK, DEFAULT_EXCLUDE,
-                               DONE_TARGET_COLOR, DONE_TERMINAL_COLORS,
-                               GREEN_COLORS, GREEN_EXCLUDE, ORANGE_COLOR,
+from mn_review_collect import (DARK_GRAY_COLOR, DEFAULT_COLORS, DEFAULT_DECK,
+                               DEFAULT_EXCLUDE, DONE_TARGET_COLOR,
+                               DONE_TERMINAL_COLORS, GREEN_COLORS,
+                               GREEN_EXCLUDE, ORANGE_COLOR,
                                collect, deck_cards, deck_groups, discover,
                                list_decks, log, parse_colors,
                                plan_completed_cards, same_named_deck)
@@ -131,7 +132,8 @@ def main(targets, colors, deck_title, force_colors, green_same_name=True,
     summary = {"deck": deck_title, "colors": colors,
                "doneTargetColor": DONE_TARGET_COLOR,
                "doneTerminalColors": list(DONE_TERMINAL_COLORS),
-               "orangeColor": ORANGE_COLOR, "greenColors": GREEN_COLORS,
+               "orangeColor": ORANGE_COLOR, "darkGrayColor": DARK_GRAY_COLOR,
+               "greenColors": GREEN_COLORS,
                "orange": orange_out,
                "greenSameName": bool(green_same_name),
                "deckId": deck_id, "deckCards": count,

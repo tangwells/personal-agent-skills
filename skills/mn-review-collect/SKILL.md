@@ -1,11 +1,11 @@
 ---
 name: mn-review-collect
-description: "先把 Obsidian mn-deck-jump 中 state=done 的完成卡（非终态 8/14）在 MarginNote 里转为深灰 14（同时保护已蒸馏的橙色 8 与已为深灰 14 的完成卡），再把浅绿卡归集到与学习集同名的复习卡组，把浅黄 0 / 黄 4 / 浅灰 13 / 紫 15 归集到共享「渐进学习」卡组，并默认把橙色 8 复习卡清出共享卡组。用于「完成卡转深灰」「按颜色归集复习卡」「浅绿卡按学习集分流」「清理橙色卡」「整理渐进学习队列」；不用于修改 MarginNote 源码。"
+description: "先把 Obsidian mn-deck-jump 中 state=done 的完成卡（非终态 8/14）在 MarginNote 里转为深灰 14（同时保护已蒸馏的橙色 8 与已为深灰 14 的完成卡），再把浅绿卡归集到与学习集同名的复习卡组，把浅黄 0 / 黄 4 / 浅灰 13 / 紫 15 归集到共享「渐进学习」卡组，并默认把橙色 8 与深灰 14 完成态复习卡清出共享卡组。用于「完成卡转深灰」「按颜色归集复习卡」「浅绿卡按学习集分流」「清理橙色/深灰完成态卡」「整理渐进学习队列」；不用于修改 MarginNote 源码。"
 ---
 
 # MN 完成卡转深灰与分色归集
 
-入口版本：8。每次会话先按 `mn-bridge` 规程连接并读取运行时 `/guide`，再执行本流程。
+入口版本：9。每次会话先按 `mn-bridge` 规程连接并读取运行时 `/guide`，再执行本流程。
 
 ## 做什么
 
@@ -13,7 +13,7 @@ description: "先把 Obsidian mn-deck-jump 中 state=done 的完成卡（非终�
 
 | colorIndex | 颜色 | 去向 | 默认纳入 |
 |---|---|---|---|
-| 14 | 深灰 | Obsidian `state=done` 的完成卡目标色（章节/归档完成态）；不再作为待复习目标 | 默认扫描全部学习集 |
+| 14 | 深灰 | Obsidian `state=done` 的完成卡目标色（章节/归档完成态）；与 `8` 同为已完成终态 | 默认扫描全部学习集转灰；源卡保留不覆盖，共享卡组里的深灰 14 复习卡默认清出（含手动改灰卡） |
 | 8 | 橙 | `mn-distill` 蒸馏过的摘录卡终态；与 `14` 同为已完成终态 | 源卡保留不覆盖；共享卡组里的橙色复习卡默认清出 |
 | 1 | 浅绿 | 该学习集的**同名复习卡组** | 除 `知识树`、`卡片盒` 外的学习集，含 `词典` |
 | 0 | 浅黄 | 共享 `渐进学习` | 除 `知识树`、`卡片盒`、`词典` 外的学习集 |
@@ -25,7 +25,7 @@ description: "先把 Obsidian mn-deck-jump 中 state=done 的完成卡（非终�
 `<vault>/.obsidian/plugins/mn-deck-jump/processing.json` 的
 `items[sourceNoteId].state == "done"`；`processing` 状态不改色。只读 `seen.json`
 不能判断完成状态。摘录卡转橙由 `mn-distill` 自动完成；本流程把 `8`（橙）与 `14`（深灰）均视为已完成终态，仅把既非 `8` 也非 `14` 的 `state=done` 卡片转为深灰 `14`。
-共享卡组中的橙色复习卡默认清出；这只删除卡组侧的复习卡副本，不改也不删源卡。
+共享卡组中的橙色 `8` 与深灰 `14` 完成态复习卡（含未记入 `processing.json` 的手动改灰卡）均默认清出；这只删除卡组侧的复习卡副本，不改也不删源卡。
 
 脚本默认从 Obsidian 配置定位插件目录；多 vault 或非默认位置用 `--plugin-dir`。
 完成卡扫描默认覆盖 MarginNote 当前可读的全部学习集，包括 `知识树`、`卡片盒`；
@@ -47,7 +47,7 @@ Anki 导出是**可选**能力，默认不执行（见 `references/anki-export-n
 python3 ~/.gemini/config/skills/mn-review-collect/scripts/mn_review_collect.py --dry-run
 
 # 2) 正式运行：前置检查 → 版本点 → 非终态完成卡转深灰 14 并回读 → 浅绿 → 共享卡组
-#    橙色复习卡默认清出共享卡组；--confirm-remove-done 另外允许清出已完成卡
+#    橙色 8 与深灰 14 复习卡默认清出共享卡组；--confirm-remove-done 另用于清出其余未覆盖的已完成卡
 python3 ~/.gemini/config/skills/mn-review-collect/scripts/mn_review_collect.py --only 2024
 
 # 3) 集合级校验：done 卡均为终态 8/14；浅绿同名卡组缺 0、非浅绿 0；共享卡组与 0/4/13/15 并集相等
@@ -84,20 +84,21 @@ python3 ~/.gemini/config/skills/mn-review-collect/scripts/verify_collection.py
   学习集后，只删卡组侧的 `cardNoteId`。移除后回读，必须“浅绿缺失 0、非浅绿 0”。
 - **共享卡组保持单一**：只有 0/4/13/15 跨学习集进入 `渐进学习`（`--deck` 可改名）。
 - 浅绿写入后必须回读确认缺 0，才继续处理共享卡组。
-- **橙色复习卡默认清出共享卡组**：归集完成后重新读共享卡组，以纳入学习集的当前
-  `sourceNoteId -> colorIndex` 判定 `8`。打版本点、逐批做 `notes/delete` dry-run，确认不波及
-  别的学习集后，只删共享卡组里的 `cardNoteId`，不碰源卡。预演只报告计划，零写入；
-  确需保留时可显式加 `--keep-orange`。
-- **已完成卡的清出需显式确认**：共享卡组里若仍有 `state=done` 的卡，先报告；
-  加 `--confirm-remove-done` 才会打版本点、做删除 dry-run、确认不波及别的学习集后，
-  只删共享卡组里的复习卡 `cardNoteId`，不碰源卡。
+- **橙色 8 与深灰 14 完成态复习卡默认清出共享卡组**：归集完成后重新读共享卡组，以纳入学习集的当前
+  `sourceNoteId -> colorIndex` 判定 `8`（橙）与 `14`（深灰，含未在 `processing.json` 内的手动改灰卡）。
+  其中 `14` 必须逐集校验为灰色族且 `--force-colors` 不可绕过。打版本点、逐批做 `notes/delete` dry-run，
+  确认不波及别的学习集后，只删共享卡组里的 `cardNoteId`，不碰源卡。预演只报告计划，零写入；
+  确需保留时可分别加 `--keep-orange` / `--keep-dark-gray`。
+- **其余已完成卡的清出需显式确认**：若配合 `--keep-orange` / `--keep-dark-gray` 或存在来自排除学习集的
+  `state=done` 卡仍留在共享卡组，先报告警告；加 `--confirm-remove-done` 才会打版本点、做删除 dry-run、
+  确认不波及别的学习集后，只删共享卡组里的复习卡 `cardNoteId`，不碰源卡。
 - **写入需要 MarginNote Max**；`403 MAX_REQUIRED` 直接停下报告，不重试。
 - `知识树`、`卡片盒` 默认不进入两条通道；`词典` 只参与浅绿通道。`--exclude` 对两条通道
   都追加排除。
 - **一张目标卡都没有**：不建卡组、不导出。
 - iPhone/iPad 上执行前提醒用户把 MarginNote 保持前台；iOS 会挂起后台 App 并掐断 socket。
 - dry-run 必须零写入（脚本已保证：预演时不建卡组）。
-- 共享卡组中的橙色 8 会默认清理；其他非目标色的旧卡仍不会自动清理，只由
+- 共享卡组中的橙色 8 与深灰 14 会默认清理；其他非目标色的旧卡仍不会自动清理，只由
   `verify_collection.py` 报出来（`extraFromSets` / `foreign`）。
 
 ## 判定标准
@@ -123,7 +124,8 @@ python3 ~/.gemini/config/skills/mn-review-collect/scripts/verify_collection.py
 --plugin-dir <路径>       # 指定 processing / progress-ledger 所在目录
 --deck 渐进学习           # 改共享卡组名
 --keep-orange            # 本次例外：不把橙色 8 复习卡清出共享卡组
---confirm-remove-done    # 允许清出共享卡组中的已完成卡
+--keep-dark-gray         # 本次例外：不把深灰 14 复习卡清出共享卡组
+--confirm-remove-done    # 允许清出共享卡组中未被默认 8/14 清理覆盖的已完成卡
 --no-green-same-name     # 临时关闭浅绿同名卡组通道
 --force-colors           # 跳过普通色板核对；不能绕过 c14 深灰校验
 --verbose                # 输出全部已完成卡明细（默认省略 alreadyDone 行以精简输出）
@@ -139,7 +141,7 @@ python3 ~/.gemini/config/skills/mn-review-collect/scripts/verify_collection.py
 - 元数据 patch 未返回 `persisted:true`，或转深灰后回读存在非 c14：按部分写入报告。
 - 同名卡组缺失或重复：即使能转深灰也先停止，避免产生“完成卡已改色但归集失败”的半完成状态。
 - 浅绿移除未确认不波及别的学习集，或移除后回读仍存在非浅绿卡：按部分写入报告，不继续猜测清理。
-- 橙色 8 目标集的实际色板不是橙色族：停止，尚不清理共享卡组旧卡。
+- 橙色 8 或深灰 14 目标集的实际色板不符（深灰 14 不可用 `--force-colors` 绕过）：停止，尚不清理共享卡组旧卡。
 - `403 MAX_REQUIRED`：直接停下报告，不重试。
 
 ## 可选：Anki 导出

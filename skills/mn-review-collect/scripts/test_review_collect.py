@@ -155,17 +155,19 @@ class ReviewCollectTest(unittest.TestCase):
         return tempdir.name
 
     def run_collector(self, fake, dry_run, confirm_remove_done=False,
-                      remove_orange=True):
+                      remove_orange=True, remove_dark_gray=True,
+                      force_colors=False):
         temp = tempfile.NamedTemporaryFile(suffix=".json", delete=False)
         temp.close()
         self.addCleanup(lambda: os.path.exists(temp.name) and os.unlink(temp.name))
         m.bridge = fake.call
         plugin_dir = self.make_plugin_dir()
-        return m.run(set(), [], m.DEFAULT_COLORS, m.DEFAULT_DECK, dry_run, False,
-                     False, temp.name + ".anki", temp.name,
+        return m.run(set(), [], m.DEFAULT_COLORS, m.DEFAULT_DECK, dry_run,
+                     force_colors, False, temp.name + ".anki", temp.name,
                      plugin_dir=plugin_dir,
                      confirm_remove_done=confirm_remove_done,
-                     remove_orange=remove_orange)
+                     remove_orange=remove_orange,
+                     remove_dark_gray=remove_dark_gray)
 
     def test_dry_run_plans_green_and_shared_without_writes(self):
         fake = FakeMN()
@@ -182,6 +184,9 @@ class ReviewCollectTest(unittest.TestCase):
         self.assertFalse(rows_by_id["n2"]["alreadyDone"])
         self.assertEqual(["n2"], [card["sourceNoteId"]
                                   for card in report["orange"]["doneInShared"]])
+        self.assertEqual(1, report["darkGrayRemovalPlan"]["requested"])
+        self.assertEqual(["n2"], report["darkGrayRemovalPlan"]["sourceNoteIds"])
+        self.assertEqual([], report["warnings"])
         self.assertEqual([], report["blocks"])
 
     def test_real_run_recolors_first_then_collects(self):
@@ -251,6 +256,70 @@ class ReviewCollectTest(unittest.TestCase):
         self.assertIn("n7", {source_id for source_id, _ in
                              fake.decks["DFOCUS"]["cards"].values()})
         self.assertNotIn("orangeRemoval", report)
+
+    def test_manual_dark_gray_card_is_removed_from_shared_deck_by_default(self):
+        fake = FakeMN()
+        fake.sets["S2024"]["notes"]["n8"] = 14
+        fake.decks["DFOCUS"]["cards"]["c8"] = ("n8", True)
+
+        dry = self.run_collector(fake, dry_run=True)
+        self.assertEqual([], fake.writes)
+        self.assertEqual(["n2", "n8"], dry["darkGrayRemovalPlan"]["sourceNoteIds"])
+        self.assertEqual(2, dry["sharedRemovalPlan"]["darkGrayRequested"])
+
+        report = self.run_collector(fake, dry_run=False)
+        self.assertEqual([], report["blocks"])
+        shared_sources = {source_id for source_id, _ in
+                          fake.decks["DFOCUS"]["cards"].values()}
+        self.assertNotIn("n8", shared_sources)
+        self.assertNotIn("n2", shared_sources)
+        self.assertEqual(14, fake.color("n8"))
+        self.assertEqual(2, report["darkGrayRemoval"]["deleted"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = verify_collection.main(
+                set(), m.DEFAULT_COLORS, m.DEFAULT_DECK, False, True,
+                plugin_dir=self.make_plugin_dir())
+        self.assertEqual(0, result)
+
+    def test_keep_dark_gray_leaves_dark_gray_card_in_shared_deck(self):
+        fake = FakeMN()
+        fake.sets["S2024"]["notes"]["n8"] = 14
+        fake.decks["DFOCUS"]["cards"]["c8"] = ("n8", True)
+        report = self.run_collector(fake, dry_run=False, remove_dark_gray=False)
+        self.assertEqual([], report["blocks"])
+        shared_sources = {source_id for source_id, _ in
+                          fake.decks["DFOCUS"]["cards"].values()}
+        self.assertIn("n8", shared_sources)
+        self.assertIn("n2", shared_sources)
+        self.assertNotIn("darkGrayRemoval", report)
+        self.assertTrue(any("--confirm-remove-done" in w for w in report["warnings"]))
+
+    def test_dark_gray_palette_mismatch_blocks_even_with_force_colors(self):
+        fake = FakeMN()
+        # All state=done cards are already terminal so recolor preflight passes,
+        # exercising dark_gray_cards_in_shared's own strict gray-family check.
+        fake.sets["S2024"]["notes"]["n2"] = 14
+        fake.sets["SDICT"]["notes"]["d1"] = 14
+        fake.sets["S2024"]["notes"]["n8"] = 14
+        fake.decks["DFOCUS"]["cards"]["c8"] = ("n8", True)
+        orig_call = fake.call
+
+        def bad_palette_call(path, method="GET", body=None, **kwargs):
+            res = orig_call(path, method=method, body=body, **kwargs)
+            if path.split("?", 1)[0].endswith("/note-palette"):
+                for color in res["colors"]:
+                    if color["colorIndex"] == 14:
+                        color["displayColor"]["hex"] = "#FF0000"
+            return res
+
+        fake.call = bad_palette_call
+        report = self.run_collector(fake, dry_run=False, force_colors=True)
+        self.assertTrue(report["blocked"])
+        self.assertTrue(
+            any("14" in b and "灰色族" in b and "无法安全移除共享卡组" in b
+                for b in report["blocks"]),
+            report["blocks"])
+        self.assertEqual([], fake.writes)
 
     def test_green_deck_removes_non_green_review_copies(self):
         fake = FakeMN()

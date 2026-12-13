@@ -8,7 +8,8 @@
   Cards in that deck whose source is no longer colorIndex 1 are removed from
   the review deck only; the source card is left untouched.
 * colorIndex 0/4/13/15 (浅黄/黄/浅灰/紫) -> one shared 渐进学习 deck.
-* colorIndex 8 (橙) review cards are removed from the shared deck by default.
+* colorIndex 8 (橙) and 14 (深灰) completed-terminal review cards are removed
+  from the shared deck by default.
 
 Read the runtime /guide before using this. The same-named green deck is never
 created automatically: it is part of the user's study-set binding convention.
@@ -44,6 +45,7 @@ COLOR_SPECS = [
 ]
 GREEN_COLORS = [spec[0] for spec in COLOR_SPECS if spec[1] == "浅绿"]
 ORANGE_COLORS = [ORANGE_COLOR]
+DARK_GRAY_COLORS = [DARK_GRAY_COLOR]
 DEFAULT_COLORS = [spec[0] for spec in COLOR_SPECS
                   if spec[1] not in ("浅绿", "橙", "深灰")]
 BATCH = 50
@@ -564,30 +566,43 @@ def done_cards_in_shared(deck_title, done_ids):
     return [card for card in cards if card.get("sourceNoteId") in wanted]
 
 
-def orange_cards_in_shared(deck_title, targets, exclude, force_colors):
-    """共享卡组里来源卡当前为橙色的复习卡，以及无法确认橙色语义的阻断项。"""
+def _color_cards_in_shared(deck_title, targets, exclude, color_index,
+                           family_label, allow_force, force_colors):
+    """共享卡组里来源卡当前为指定颜色的复习卡，以及无法确认颜色语义的阻断项。"""
     _, cards = shared_deck_cards(deck_title)
     source_ids = {card.get("sourceNoteId") for card in cards
                   if card.get("sourceNoteId")}
     if not source_ids:
         return [], []
 
-    orange_ids = set()
+    matched_ids = set()
     blocks = []
-    for entry in discover(exclude, ORANGE_COLORS):
+    for entry in discover(exclude, [color_index]):
         if targets and entry["title"] not in targets:
             continue
-        picked, _ = collect(entry["topicid"], ORANGE_COLORS)
+        picked, _ = collect(entry["topicid"], [color_index])
         overlap = source_ids & set(picked)
         if not overlap:
             continue
-        if entry["ok"] or force_colors:
-            orange_ids.update(overlap)
+        if entry["ok"] or (allow_force and force_colors):
+            matched_ids.update(overlap)
         else:
-            blocks.append("%s 的 colorIndex %d 不是橙色族，无法安全移除共享卡组中的 %d 张源卡"
-                          % (entry["title"], ORANGE_COLOR, len(overlap)))
+            blocks.append("%s 的 colorIndex %d 不是%s族，无法安全移除共享卡组中的 %d 张源卡"
+                          % (entry["title"], color_index, family_label, len(overlap)))
     return [card for card in cards
-            if card.get("sourceNoteId") in orange_ids], blocks
+            if card.get("sourceNoteId") in matched_ids], blocks
+
+
+def orange_cards_in_shared(deck_title, targets, exclude, force_colors):
+    """共享卡组里来源卡当前为橙色的复习卡，以及无法确认橙色语义的阻断项。"""
+    return _color_cards_in_shared(
+        deck_title, targets, exclude, ORANGE_COLOR, "橙色", True, force_colors)
+
+
+def dark_gray_cards_in_shared(deck_title, targets, exclude, force_colors=False):
+    """共享卡组里来源卡当前为深灰的复习卡，以及无法确认灰色语义的阻断项。"""
+    return _color_cards_in_shared(
+        deck_title, targets, exclude, DARK_GRAY_COLOR, "灰色", False, force_colors)
 
 
 def union_cards(*groups):
@@ -600,10 +615,22 @@ def union_cards(*groups):
     return list(by_id.values())
 
 
-def remove_cards_from_deck(deck_id, cards, description):
+def _extract_note_ids(items):
+    ids = set()
+    for item in items or []:
+        if isinstance(item, dict):
+            nid = item.get("noteid") or item.get("noteId") or item.get("id")
+            if nid:
+                ids.add(nid)
+        elif item:
+            ids.add(str(item))
+    return ids
+
+
+def _remove_cards_from_deck(deck_id, cards, description):
     card_ids = [card["cardNoteId"] for card in cards if card.get("cardNoteId")]
     if not card_ids:
-        return {"requested": 0, "deleted": 0, "hidden": 0}
+        return {"requested": 0, "deleted": 0, "hidden": 0}, set(), set()
     snap = create_snapshot(deck_id, description)
     log("    卡组版本点：%s" % snap["snapshotId"])
     for i in range(0, len(card_ids), BATCH):
@@ -619,51 +646,71 @@ def remove_cards_from_deck(deck_id, cards, description):
             if exc.details.get("wouldDelete") not in (None, len(chunk)):
                 raise RuntimeError("notes/delete dry-run 数量不一致：%s"
                                    % exc.details.get("wouldDelete"))
+    deleted_ids = set()
+    hidden_ids = set()
     deleted = hidden = 0
     for i in range(0, len(card_ids), BATCH):
         chunk = card_ids[i:i + BATCH]
         res = bridge("/notes/delete", "POST",
                      {"noteIds": chunk, "confirm": True})
-        deleted += len(res.get("deleted", []))
-        hidden += len(res.get("hidden", []))
+        del_items = res.get("deleted", [])
+        hid_items = res.get("hidden", [])
+        deleted += len(del_items)
+        hidden += len(hid_items)
+        deleted_ids.update(_extract_note_ids(del_items))
+        hidden_ids.update(_extract_note_ids(hid_items))
     return {"requested": len(card_ids), "deleted": deleted,
-            "hidden": hidden, "snapshot": snap}
+            "hidden": hidden, "snapshot": snap}, deleted_ids, hidden_ids
+
+
+def remove_cards_from_deck(deck_id, cards, description):
+    result, _, _ = _remove_cards_from_deck(deck_id, cards, description)
+    return result
 
 
 def remove_cards_from_shared(deck_id, cards):
     return remove_cards_from_deck(
-        deck_id, cards, "V8 移除橙色/已完成共享复习卡前")
+        deck_id, cards, "V9 移除橙色/深灰/已完成共享复习卡前")
+
+
+def _category_removal_summary(cards, deleted_ids, hidden_ids, snapshot):
+    ids = {card.get("cardNoteId") for card in cards if card.get("cardNoteId")}
+    return {
+        "requested": len(ids),
+        "deleted": len(ids & deleted_ids),
+        "hidden": len(ids & hidden_ids),
+        "snapshot": snapshot,
+    }
 
 
 def cleanup_shared_cards(deck_title, deck_id, targets, exclude, done_ids,
-                         force_colors, remove_orange, confirm_remove_done,
-                         report):
+                         force_colors, remove_orange, remove_dark_gray,
+                         confirm_remove_done, report):
     orange_cards, orange_blocks = orange_cards_in_shared(
         deck_title, targets, exclude, force_colors) if remove_orange else ([], [])
-    if orange_blocks:
-        raise RuntimeError("；".join(orange_blocks))
+    dark_gray_cards, dark_gray_blocks = dark_gray_cards_in_shared(
+        deck_title, targets, exclude, force_colors) if remove_dark_gray else ([], [])
+    blocks = orange_blocks + dark_gray_blocks
+    if blocks:
+        raise RuntimeError("；".join(blocks))
     done_cards = done_cards_in_shared(
         deck_title, done_ids) if confirm_remove_done else []
-    cleanup = union_cards(orange_cards, done_cards)
+    cleanup = union_cards(orange_cards, dark_gray_cards, done_cards)
     if not cleanup:
         return None
 
-    result = remove_cards_from_shared(deck_id, cleanup)
+    result, deleted_ids, hidden_ids = _remove_cards_from_deck(
+        deck_id, cleanup, "V9 移除橙色/深灰/已完成共享复习卡前")
     report["sharedRemoval"] = result
-    if remove_orange:
-        report["orangeRemoval"] = {
-            "requested": len(orange_cards),
-            "deleted": result["deleted"],
-            "hidden": result["hidden"],
-            "snapshot": result["snapshot"],
-        }
-    if confirm_remove_done:
-        report["doneRemoval"] = {
-            "requested": len(done_cards),
-            "deleted": result["deleted"],
-            "hidden": result["hidden"],
-            "snapshot": result["snapshot"],
-        }
+    if remove_orange and orange_cards:
+        report["orangeRemoval"] = _category_removal_summary(
+            orange_cards, deleted_ids, hidden_ids, result["snapshot"])
+    if remove_dark_gray and dark_gray_cards:
+        report["darkGrayRemoval"] = _category_removal_summary(
+            dark_gray_cards, deleted_ids, hidden_ids, result["snapshot"])
+    if confirm_remove_done and done_cards:
+        report["doneRemoval"] = _category_removal_summary(
+            done_cards, deleted_ids, hidden_ids, result["snapshot"])
     return result
 
 
@@ -860,17 +907,19 @@ def _shared_plan(targets, exclude, colors, force_colors, report):
 
 def run(targets, exclude, colors, deck_title, dry_run, force_colors,
         with_anki, outdir, state_path, green_same_name=True, plugin_dir=None,
-        confirm_remove_done=False, remove_orange=True):
+        confirm_remove_done=False, remove_orange=True, remove_dark_gray=True):
     _COLOR_OVERRIDES.clear()
     colors = [c for c in colors
               if c not in GREEN_COLORS + list(DONE_TERMINAL_COLORS)]
-    report = {"version": 8, "deck": deck_title, "colors": colors,
+    report = {"version": 9, "deck": deck_title, "colors": colors,
               "greenColors": GREEN_COLORS, "greenSameName": bool(green_same_name),
               "forceColors": bool(force_colors), "sets": [], "greenDecks": [],
               "doneTargetColor": DONE_TARGET_COLOR,
               "doneTerminalColors": list(DONE_TERMINAL_COLORS),
-              "orangeColors": ORANGE_COLORS, "orange": None,
+              "orangeColors": ORANGE_COLORS,
+              "darkGrayColors": DARK_GRAY_COLORS, "orange": None,
               "removeOrange": bool(remove_orange),
+              "removeDarkGray": bool(remove_dark_gray),
               "confirmRemoveDone": bool(confirm_remove_done),
               "skippedSets": [], "blocks": [], "warnings": []}
 
@@ -913,17 +962,22 @@ def run(targets, exclude, colors, deck_title, dry_run, force_colors,
     report["blocks"].extend(preflight["blocks"])
     report["warnings"].extend(preflight["warnings"])
     if report["blocks"]:
+        _COLOR_OVERRIDES.clear()
         report["blocked"] = True
         log("    归集前置检查未通过，完成卡也未写入")
         write_state(state_path, report)
         return report
-    _COLOR_OVERRIDES.clear()
 
     done_ids = [row["noteId"] for row in orange["rows"]]
     orange_shared, orange_blocks = orange_cards_in_shared(
         deck_title, targets, DEFAULT_EXCLUDE + list(exclude), force_colors)
+    dark_gray_shared, dark_gray_blocks = dark_gray_cards_in_shared(
+        deck_title, targets, DEFAULT_EXCLUDE + list(exclude), force_colors)
+    _COLOR_OVERRIDES.clear()
     if remove_orange:
         report["blocks"].extend(orange_blocks)
+    if remove_dark_gray:
+        report["blocks"].extend(dark_gray_blocks)
     report["orangeRemovalPlan"] = {
         "requested": len(orange_shared) if remove_orange else 0,
         "sourceNoteIds": sorted({card.get("sourceNoteId") for card
@@ -931,23 +985,41 @@ def run(targets, exclude, colors, deck_title, dry_run, force_colors,
                                  if card.get("sourceNoteId")})
         if remove_orange else [],
     }
+    report["darkGrayRemovalPlan"] = {
+        "requested": len(dark_gray_shared) if remove_dark_gray else 0,
+        "sourceNoteIds": sorted({card.get("sourceNoteId") for card
+                                 in dark_gray_shared
+                                 if card.get("sourceNoteId")})
+        if remove_dark_gray else [],
+    }
     if report["blocks"]:
         report["blocked"] = True
-        log("    橙色卡清理前置检查未通过，本次零写入")
+        log("    完成态卡（橙色/深灰）清理前置检查未通过，本次零写入")
         write_state(state_path, report)
         return report
 
     report["orange"]["doneInShared"] = done_cards_in_shared(deck_title, done_ids)
-    if report["orange"]["doneInShared"] and not confirm_remove_done:
+    auto_removed_ids = {
+        card.get("cardNoteId") for card in union_cards(
+            orange_shared if remove_orange else [],
+            dark_gray_shared if remove_dark_gray else [])
+        if card.get("cardNoteId")}
+    uncovered_done = [
+        card for card in report["orange"]["doneInShared"]
+        if card.get("cardNoteId") not in auto_removed_ids]
+    if uncovered_done and not confirm_remove_done:
         report["warnings"].append(
-            "共享卡组「%s」仍有 %d 张已完成卡；加 --confirm-remove-done 才会移除"
-            % (deck_title, len(report["orange"]["doneInShared"])))
+            "共享卡组「%s」仍有 %d 张未自动清理的已完成卡；加 --confirm-remove-done 才会移除"
+            % (deck_title, len(uncovered_done)))
     planned_done = report["orange"]["doneInShared"] if confirm_remove_done else []
     planned_cleanup = union_cards(
-        orange_shared if remove_orange else [], planned_done)
+        orange_shared if remove_orange else [],
+        dark_gray_shared if remove_dark_gray else [],
+        planned_done)
     report["sharedRemovalPlan"] = {
         "requested": len(planned_cleanup),
         "orangeRequested": len(orange_shared) if remove_orange else 0,
+        "darkGrayRequested": len(dark_gray_shared) if remove_dark_gray else 0,
         "doneRequested": len(planned_done),
     }
 
@@ -1048,7 +1120,8 @@ def run(targets, exclude, colors, deck_title, dry_run, force_colors,
                 cleanup_shared_cards(
                     deck_title, deck_id, targets,
                     DEFAULT_EXCLUDE + list(exclude), done_ids,
-                    force_colors, remove_orange, confirm_remove_done, report)
+                    force_colors, remove_orange, remove_dark_gray,
+                    confirm_remove_done, report)
             except Exception as exc:
                 report["blocks"].append("移除共享卡组旧卡失败：%s" % exc)
                 report["partial"] = True
@@ -1070,7 +1143,8 @@ def run(targets, exclude, colors, deck_title, dry_run, force_colors,
         cleanup_shared_cards(
             deck_title, deck_id, targets,
             DEFAULT_EXCLUDE + list(exclude), done_ids,
-            force_colors, remove_orange, confirm_remove_done, report)
+            force_colors, remove_orange, remove_dark_gray,
+            confirm_remove_done, report)
     except Exception as exc:
         report["blocks"].append("移除共享卡组旧卡失败：%s" % exc)
         report["partial"] = True
@@ -1109,8 +1183,10 @@ if __name__ == "__main__":
                     help="本次不处理 colorIndex 1（浅绿）的同名卡组分流")
     ap.add_argument("--keep-orange", action="store_true",
                     help="本次不从共享卡组移除橙色 colorIndex 8 复习卡（默认会移除）")
+    ap.add_argument("--keep-dark-gray", action="store_true",
+                    help="本次不从共享卡组移除深灰 colorIndex 14 复习卡（默认会移除）")
     ap.add_argument("--confirm-remove-done", action="store_true",
-                    help="除默认移除橙色卡外，也移除共享卡组里 state=done 的已完成卡")
+                    help="除默认移除橙色 8 与深灰 14 外，也移除共享卡组里其余 state=done 的已完成卡")
     ap.add_argument("--force-colors", action="store_true",
                     help="不核对色板，按索引直收（先看 --dry-run 打印的实际 hex）")
     ap.add_argument("--dry-run", action="store_true", help="只统计，不写任何数据")
@@ -1126,7 +1202,8 @@ if __name__ == "__main__":
                  green_same_name=not args.no_green_same_name,
                  plugin_dir=args.plugin_dir,
                  confirm_remove_done=args.confirm_remove_done,
-                 remove_orange=not args.keep_orange)
+                 remove_orange=not args.keep_orange,
+                 remove_dark_gray=not args.keep_dark_gray)
     if not args.verbose and isinstance(result.get("orange"), dict) and "rows" in result["orange"]:
         result = dict(result)
         orange_copy = dict(result["orange"])
