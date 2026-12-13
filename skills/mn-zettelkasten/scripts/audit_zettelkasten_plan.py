@@ -9,6 +9,7 @@ controlled GB/T 13745-2009 discipline hashtags, non-null move targets, and all
 
 import argparse
 import collections
+import glob
 import json
 import os
 import re
@@ -33,8 +34,12 @@ UUID_RE = re.compile(
     r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
 )
 REVIEW_FIRST_LINE_RE = re.compile(r"^【审查建议】(待重构|材料不足|重复|暂缓)$")
-NOTE_LINK_RE = re.compile(r"\[[^\]]*\]\(marginnote4app://note/([0-9A-Fa-f-]{36})\)")
-NOTE_URL_RE = re.compile(r"marginnote4app://note/([0-9A-Fa-f-]{36})")
+NOTE_LINK_RE = re.compile(
+    r"\[[^\]]*\]\(marginnote4app://note/(?:[0-9A-Fa-f-]{36}|\$alias:[A-Za-z0-9_.-]+)\)"
+)
+NOTE_URL_RE = re.compile(
+    r"marginnote4app://note/([0-9A-Fa-f-]{36}|\$alias:[A-Za-z0-9_.-]+)"
+)
 BARE_SHORT_ID_RE = re.compile(r"(?<![0-9A-Fa-f-])([0-9A-F]{8})(?![0-9A-Fa-f-])")
 ALIAS_RE = re.compile(r"^\$alias:[A-Za-z0-9_.-]+$")
 
@@ -131,8 +136,12 @@ def load_discipline_tags(path):
 
 
 def extract_note_links(text):
-    """Return uppercase 36-char UUIDs referenced via marginnote4app://note/ URLs."""
-    return [m.group(1).upper() for m in NOTE_URL_RE.finditer(text or "")]
+    """Return referenced 36-char UUIDs (uppercased) or $alias tokens via note URLs."""
+    out = []
+    for m in NOTE_URL_RE.finditer(text or ""):
+        val = m.group(1)
+        out.append(val if val.startswith("$alias:") else val.upper())
+    return out
 
 
 def find_bare_card_ids(text, known_short_ids=None):
@@ -219,6 +228,112 @@ def build_live_state(study_set_title, plan):
     return {
         "studySet": ss["title"],
         "topicid": topicid,
+        "nodes": nodes,
+        "knownExternalNoteIds": sorted(known_external),
+        "existingRelationKeys": [list(k) for k in sorted(existing_relation_keys)],
+    }
+
+
+def _collect_external_ids_from_payload(payload, out_set):
+    items = []
+    if isinstance(payload, dict):
+        items = payload.get("items") or payload.get("notes") or []
+    elif isinstance(payload, list):
+        items = payload
+    for item in items:
+        if isinstance(item, dict):
+            nid = item.get("noteid")
+            if is_valid_uuid(nid):
+                out_set.add(nid.upper())
+
+
+def build_offline_dir_state(offline_dir, extra_notes_paths=None):
+    """Build audit state from captured <work_dir> JSON files without calling Bridge."""
+    moc_path = os.path.join(offline_dir, "moc-index.json")
+    if not os.path.isfile(moc_path):
+        raise SystemExit("离线校验失败：找不到 %s" % moc_path)
+    with open(moc_path, encoding="utf-8") as fh:
+        moc_data = json.load(fh)
+
+    inbox_path = os.path.join(offline_dir, "inbox-review.json")
+    inbox_cards = {}
+    inbox_data = {}
+    if os.path.isfile(inbox_path):
+        with open(inbox_path, encoding="utf-8") as fh:
+            inbox_data = json.load(fh)
+        inbox_cards = {
+            k.upper(): v
+            for k, v in (inbox_data.get("cards") or {}).items()
+            if is_valid_uuid(k)
+        }
+
+    nodes = {}
+    existing_relation_keys = set()
+    known_external = set()
+
+    for raw in moc_data.get("nodes") or []:
+        nid_raw = raw.get("noteid")
+        if not is_valid_uuid(nid_raw):
+            continue
+        nid = nid_raw.upper()
+        inbox_card = inbox_cards.get(nid) or {}
+        parts = inbox_card.get("parts") if "parts" in inbox_card else (raw.get("parts") or [])
+        parent_raw = raw.get("parent")
+        src_raw = raw.get("sourceNoteId")
+        if is_valid_uuid(src_raw):
+            known_external.add(src_raw.upper())
+        nodes[nid] = {
+            "noteid": nid,
+            "parent": parent_raw.upper() if is_valid_uuid(parent_raw) else None,
+            "childCount": int(raw.get("childCount") or 0),
+            "title": (raw.get("title") or inbox_card.get("title") or "").strip(),
+            "isReference": bool(raw.get("isReference")),
+            "sourceNoteId": src_raw.upper() if is_valid_uuid(src_raw) else None,
+            "hashtags": raw.get("hashtags") or [],
+            "parts": parts,
+        }
+        for part in parts:
+            index = part.get("index")
+            if not isinstance(index, int) or index < 1:
+                continue
+            ptext = part.get("text") or ""
+            if is_review_comment(ptext):
+                continue
+            edge, errs = parse_relation_part(ptext)
+            if edge and not errs:
+                existing_relation_keys.add(
+                    (nid, edge["relation"], edge["target_noteid"], edge["qualifier"])
+                )
+
+    for card in inbox_cards.values():
+        for key in ("sourceNoteId", "sourceParentNoteId"):
+            val = card.get(key)
+            if is_valid_uuid(val):
+                known_external.add(val.upper())
+    for spid in (inbox_data.get("sourceParents") or {}).keys():
+        if is_valid_uuid(spid):
+            known_external.add(spid.upper())
+    for sec in (inbox_data.get("sourceSections") or {}).values():
+        sec_id = sec.get("sectionNoteId")
+        if is_valid_uuid(sec_id):
+            known_external.add(sec_id.upper())
+        for ec in sec.get("excerptCards") or []:
+            eid = ec.get("noteid")
+            if is_valid_uuid(eid):
+                known_external.add(eid.upper())
+
+    sibling_files = sorted(glob.glob(os.path.join(offline_dir, "siblings*.json")))
+    for path in sibling_files + list(extra_notes_paths or []):
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            _collect_external_ids_from_payload(json.load(fh), known_external)
+
+    known_external.difference_update(nodes.keys())
+
+    return {
+        "studySet": moc_data.get("studySet") or inbox_data.get("studySet") or "知识树",
+        "topicid": moc_data.get("topicid") or inbox_data.get("topicid") or "",
         "nodes": nodes,
         "knownExternalNoteIds": sorted(known_external),
         "existingRelationKeys": [list(k) for k in sorted(existing_relation_keys)],
@@ -368,7 +483,12 @@ def audit_plan(plan, state, discipline_tags):
                     f"reviewComments[{idx}]: bare card ID(s) {bare_ids} must use [label](marginnote4app://note/{{UUID}}) on {nid[:8]}"
                 )
             for link_uid in extract_note_links(text):
-                if link_uid not in nodes and link_uid not in known_external:
+                if link_uid.startswith("$alias:"):
+                    if link_uid not in aliases:
+                        errors.append(
+                            f"reviewComments[{idx}]: linked note alias {link_uid} not defined in createTopRoots/cloneRoots"
+                        )
+                elif link_uid not in nodes and link_uid not in known_external:
                     errors.append(
                         f"reviewComments[{idx}]: linked note UUID {link_uid} not found in study set or external cache"
                     )
@@ -381,17 +501,18 @@ def audit_plan(plan, state, discipline_tags):
             errors.append(f"relationComments[{idx}].sourceNoteId: {err}")
             continue
         text = rel.get("text") or ""
-        edge, parse_errs = parse_relation_part(text)
+        edge, parse_errs = parse_relation_part(text, allow_alias=True)
         if edge is None or parse_errs:
             errors.append(
                 f"relationComments[{idx}]: relation syntax error on {src_nid[:8]}: {parse_errs}"
             )
             continue
-        tgt_uid = edge["target_noteid"].upper()
-        if tgt_uid not in nodes:
+        tgt_uid, tgt_err = _resolve_id(edge["target_noteid"], aliases, nodes)
+        if tgt_err:
             errors.append(
-                f"relationComments[{idx}]: target UUID {tgt_uid} not found in study set"
+                f"relationComments[{idx}]: target {edge['target_noteid']} invalid ({tgt_err})"
             )
+            continue
         if src_nid == tgt_uid:
             errors.append(
                 f"relationComments[{idx}]: self-relation not allowed on {src_nid[:8]}"
@@ -402,7 +523,7 @@ def audit_plan(plan, state, discipline_tags):
                 errors.append(
                     f"relationComments[{idx}]: {edge['relation']} 关系仅允许写在非引用顶层根卡片（概念卡/topic卡）评论中，源卡 {src_nid[:8]} 不符合"
                 )
-            tgt_node = nodes.get(tgt_uid) or {}
+            tgt_node = aliases.get(tgt_uid) or nodes.get(tgt_uid) or {}
             if tgt_node and (tgt_node.get("isReference") or tgt_node.get("parent") is not None):
                 errors.append(
                     f"relationComments[{idx}]: {edge['relation']} 关系的目标卡必须是非引用顶层根卡片（概念卡/topic卡），目标卡 {tgt_uid[:8]} 不符合"
@@ -521,6 +642,7 @@ def audit_plan(plan, state, discipline_tags):
         "errors": errors,
         "warnings": warnings,
         "stats": {
+            "createTopRoots": len(plan.get("createTopRoots") or []),
             "cloneRoots": len(plan.get("cloneRoots") or []),
             "moveOps": len(plan.get("moves") or []),
             "moveCards": total_move_cards,
@@ -539,7 +661,20 @@ def main(argv):
     ap.add_argument("--study-set", default="知识树")
     ap.add_argument("--discipline-tags", default=DEFAULT_DISCIPLINE_TAGS)
     ap.add_argument("--offline-state", help="离线测试用状态 JSON，跳过 Bridge 调用")
+    ap.add_argument(
+        "--offline-dir",
+        help="离线校验目录（包含 moc-index.json 及可选 inbox-review.json / siblings*.json）",
+    )
+    ap.add_argument(
+        "--extra-notes",
+        action="append",
+        default=[],
+        help="附加外部笔记 JSON 路径（可重复，仅用于 --offline-dir）",
+    )
     args = ap.parse_args(argv)
+
+    if args.offline_state and args.offline_dir:
+        raise SystemExit("--offline-state 与 --offline-dir 不能同时使用。")
 
     with open(args.plan, encoding="utf-8") as fh:
         plan = json.load(fh)
@@ -547,6 +682,8 @@ def main(argv):
     if args.offline_state:
         with open(args.offline_state, encoding="utf-8") as fh:
             state = json.load(fh)
+    elif args.offline_dir:
+        state = build_offline_dir_state(args.offline_dir, args.extra_notes)
     else:
         state = build_live_state(plan.get("studySet") or args.study_set, plan)
 

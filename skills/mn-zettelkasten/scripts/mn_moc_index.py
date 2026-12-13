@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Snapshot a MarginNote topic/MOC study set: structural roles, parents, bodies, contracts, hashtags, and homonyms.
 
-Writes <out>/moc-index.json and <out>/moc-index.md. Read-only against MarginNote.
+Writes <out>/moc-index.json, <out>/moc-index.md, and <out>/moc-roots.md. Read-only against MarginNote.
 Tree parent/child is topic assembly, not semantic relation. Colours remain visual
 metadata only.
 """
@@ -144,6 +144,84 @@ def build_homonym_groups(rows):
     }
 
 
+def render_roots_markdown(
+    study_set_title,
+    topicid,
+    rows,
+    homonym_groups,
+    study_set_hashtags,
+    generated_str=None,
+):
+    """Render a lightweight top-level roots directory with full 36-char UUIDs."""
+    counts = collections.Counter(r["colorIndex"] for r in rows)
+    top_rows = [r for r in rows if r.get("parent") is None]
+    ts = generated_str or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    lines = [
+        "# %s · 顶层根目录" % study_set_title,
+        "",
+        "> 生成 %s；节点 %d，顶层根 %d，子脑图 %d，引用卡 %d。"
+        % (
+            ts,
+            len(rows),
+            len(top_rows),
+            sum(1 for r in rows if r.get("isSubMapRoot")),
+            sum(1 for r in rows if r.get("isReference")),
+        ),
+        "> topicid `%s`；仅列顶层根（含完整 36 位 UUID），完整正文按需局部查询 `moc-index.json`。"
+        % topicid,
+        "> 颜色分布："
+        + "，".join("%s %d" % (ROLE.get(c, "未分类"), n) for c, n in counts.most_common()),
+        "",
+        "## 顶层根节点",
+        "",
+    ]
+    if not top_rows:
+        lines += ["暂无。", ""]
+    for r in top_rows:
+        extra = []
+        if r.get("isSubMapRoot"):
+            extra.append("子脑图")
+        if r.get("childCount"):
+            extra.append("%d 子卡" % r["childCount"])
+        if r.get("isReference"):
+            extra.append("引用卡")
+        extra_str = "（%s）" % "、".join(extra) if extra else ""
+        title = (r.get("title") or "(无标题)")[:80].replace("\n", " ")
+        tags = r.get("hashtags") or []
+        tags_part = (" | 标签：" + " ".join(tags)) if tags else ""
+        lines.append(
+            "- [%s] %s%s `%s`%s"
+            % (
+                ROLE.get(r.get("colorIndex"), "未分类"),
+                title,
+                extra_str,
+                r["noteid"],
+                tags_part,
+            )
+        )
+        contracts = r.get("topicContracts") or []
+        if contracts:
+            first_contract = " ".join(contracts[0].split())[:180]
+            lines.append("  - 契约：%s" % first_contract)
+
+    lines += ["", "## 同名概念组", ""]
+    if not homonym_groups:
+        lines += ["暂无。", ""]
+    else:
+        for token, noteids in homonym_groups.items():
+            lines.append("- %s：%s" % (token, "、".join("`%s`" % nid for nid in noteids)))
+        lines.append("")
+
+    lines += ["## 现有标签", ""]
+    if not study_set_hashtags:
+        lines += ["暂无。", ""]
+    else:
+        lines.append(" ".join("`%s`" % tag for tag in study_set_hashtags))
+        lines.append("")
+
+    return "\n".join(lines)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--study-set", default="知识树")
@@ -276,14 +354,26 @@ def main(argv):
             render(r["noteid"], lvl + 1)
 
     render(None, 0)
-    with open(os.path.join(args.out, "moc-index.md"), "w", encoding="utf-8") as fh:
+    moc_md_path = os.path.join(args.out, "moc-index.md")
+    with open(moc_md_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
+
+    roots_md_path = os.path.join(args.out, "moc-roots.md")
+    roots_md = render_roots_markdown(
+        ss["title"],
+        ss["topicid"],
+        rows,
+        homonym_groups,
+        hashtags_resp.get("hashtags") or [],
+    )
+    with open(roots_md_path, "w", encoding="utf-8") as fh:
+        fh.write(roots_md)
 
     print("%s：%d 节点（顶层 %d，子脑图 %d，引用卡 %d）" % (
         ss["title"], len(rows), sum(1 for r in rows if r["parent"] is None),
         sum(1 for r in rows if r["isSubMapRoot"]), sum(1 for r in rows if r["isReference"])))
     print("颜色：" + "，".join("%s %d" % (ROLE.get(c, "未分类"), n) for c, n in counts.most_common()))
-    print("写出：" + json_path + "、" + os.path.join(args.out, "moc-index.md"))
+    print("写出：" + json_path + "、" + moc_md_path + "、" + roots_md_path)
 
 
 if __name__ == "__main__":

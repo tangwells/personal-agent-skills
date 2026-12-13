@@ -104,7 +104,7 @@
 ## 4. Bridge 0.93 写入契约与实测已知限制
 
 - **版本点**：`POST /study-sets/{id}/snapshots` `{description}`（内容未变时服务端可能复用旧点返回 `created:false`，仍为有效回退基线）。
-- **直接创建顶层非引用根（推荐，`createTopRoots`）**：对学习集主文档（如 `知识树` 的 `虚拟文档-17A0`）调用 `POST /bundles/prepare`（1 页空段）后，以纯 `# 标题\n[style: colorIndex=4|9]\n`（不含 `[excerpt:]`）调用 `POST /bundles/{bundleId}/submit` 且**省略 `targetParentNoteId`**，即可直接在脑图顶层（`parent: null, depth: 0`）生成干净的非引用根卡；随后立即调用 `POST /bundles/{bundleId}/discard` 清理临时包，再用 `POST /notes/hashtags` 打标、`POST /notes/move` 挂入原子卡。
+- **直接创建顶层非引用根（推荐，`createTopRoots`）**：`apply_zettelkasten_plan.py` 自动跳过虚拟文档（如 `虚拟文档-*`）与 `missing_file` 文档，选取首个本地可用的真实 `normal` 文档调用 `POST /bundles/prepare`（1 页空段）后，以纯 `# 标题\n[style: colorIndex=4|9]\n`（不含 `[excerpt:]`）调用 `POST /bundles/{bundleId}/submit` 且**省略 `targetParentNoteId`**，即可直接在脑图顶层（`parent: null, depth: 0`）生成干净的非引用根卡；随后立即调用 `POST /bundles/{bundleId}/discard` 清理临时包，再用 `POST /notes/hashtags` 打标、`POST /notes/move` 挂入原子卡。
 - **克隆新建非引用根（旧式兜底，`cloneRoots`）**：使用 `POST /notes/copy`（`mode:"clone"`）从空白非引用模板卡克隆到已有父卡下；同批内若 `sourceNoteId + targetParentNoteId` 相同会触发 `duplicate_selection` 跳过，须逐条串行调用，且需手动拖至顶层。
 - **改标题 / 正文**：`POST /notes/{id}/title` 与 `POST /notes/{id}/text` 均使用字段 `{text, expectedPrefix, confirm:true}`（无 `title` 字段；`expectedPrefix` 为当前值前 32 字）。
 - **追加 / 改写 / 删除评论**：
@@ -127,17 +127,16 @@
   "sourceStudySets": ["2026"],
   "expectedInboxIds": ["..."],
   "keepUnchanged": ["..."],
-  "cloneRoots": [
+  "createTopRoots": [
     {
       "alias": "$alias:root_ml",
-      "templateNoteId": "...",
-      "tempParentNoteId": "...",
       "title": "机器学习",
+      "colorIndex": 4,
       "topicContract": "可选，仅 topic 卡填写"
     }
   ],
   "moves": [
-    {"noteIds": ["..."], "targetParentNoteId": "..."}
+    {"noteIds": ["..."], "targetParentNoteId": "$alias:root_ml"}
   ],
   "reviewComments": [
     {"noteId": "...", "action": "append|update|delete", "index": 2, "text": "..."}
@@ -153,3 +152,7 @@
   ]
 }
 ```
+
+> 注：
+> - `$alias:<name>`（由 `createTopRoots` 定义）不仅可用于 `moves[].targetParentNoteId`、`hashtagOps[].noteIds`、`relationComments[].sourceNoteId`，还可直接写入 `relationComments[].text` 与 `reviewComments[].text` 的 `[显示文本](marginnote4app://note/$alias:<name>)` 链接中；`audit_zettelkasten_plan.py` 会校验别名存在性与顶层根身份，`apply_zettelkasten_plan.py` 会在创建顶层根后自动替换为真实 36 位 UUID 并完成回读验证（无需拆二阶段补写）。
+> - `cloneRoots`（`alias`、`templateNoteId`、`tempParentNoteId`、`title`、`topicContract`）仅作旧式兜底；日常检索既有卡与候选父节点可用 `mn_locate.py --query <关键词> --index <work_dir>/moc-index.json`，确认摘要与回执可用 `mn_plan_summary.py` 确定性生成。

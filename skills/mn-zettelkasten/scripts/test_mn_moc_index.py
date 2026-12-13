@@ -60,6 +60,48 @@ class TestMnMocIndexHelpers(unittest.TestCase):
             ],
         )
 
+    def test_render_roots_markdown_includes_only_top_roots_with_full_uuid(self):
+        root_uuid = "11111111-1111-4111-8111-111111111111"
+        child_uuid = "22222222-2222-4222-8222-222222222222"
+        rows = [
+            {
+                "noteid": root_uuid,
+                "parent": None,
+                "childCount": 1,
+                "title": "机器学习",
+                "colorIndex": 9,
+                "isReference": False,
+                "isSubMapRoot": False,
+                "hashtags": ["#计算机科学技术/人工智能/人工智能理论"],
+                "topicContracts": ["**主题契约**\n\n回答：机器学习研究什么？"],
+            },
+            {
+                "noteid": child_uuid,
+                "parent": root_uuid,
+                "childCount": 0,
+                "title": "",
+                "colorIndex": 1,
+                "isReference": True,
+                "isSubMapRoot": False,
+                "hashtags": [],
+                "topicContracts": [],
+                "bodyPreview": "子原子卡正文不应出现在根目录中",
+            },
+        ]
+        md = moc_index.render_roots_markdown(
+            "知识树",
+            "00000000-0000-4000-8000-000000000000",
+            rows,
+            {"机器学习": [root_uuid, "33333333-3333-4333-8333-333333333333"]},
+            ["#计算机科学技术/人工智能/人工智能理论"],
+            generated_str="2026-12-06 14:20",
+        )
+        self.assertIn(root_uuid, md)
+        self.assertIn("#计算机科学技术/人工智能/人工智能理论", md)
+        self.assertIn("契约：**主题契约**", md)
+        self.assertNotIn(child_uuid, md)
+        self.assertNotIn("子原子卡正文不应出现在根目录中", md)
+
 
 if __name__ == "__main__":
     unittest.main()

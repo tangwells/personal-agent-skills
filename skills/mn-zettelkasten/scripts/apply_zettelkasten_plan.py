@@ -7,6 +7,7 @@ Always runs live audit_zettelkasten_plan first. Writes nothing unless --confirm 
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -34,8 +35,54 @@ MOVE_BATCH = 50
 DELETE_BATCH = 50
 
 
+NOTE_ALIAS_URL_RE = re.compile(r"marginnote4app://note/(\$alias:[A-Za-z0-9_.-]+)")
+
+
 def resolve_alias(val, alias_map):
     return alias_map.get(val, val)
+
+
+def resolve_alias_links(text, alias_map):
+    """Replace marginnote4app://note/$alias:... placeholders with created 36-char UUIDs."""
+    if not text or not alias_map or "$alias:" not in text:
+        return text
+
+    def _sub(match):
+        alias = match.group(1)
+        real_id = alias_map.get(alias)
+        return "marginnote4app://note/" + real_id if real_id else match.group(0)
+
+    return NOTE_ALIAS_URL_RE.sub(_sub, text)
+
+
+def is_virtual_document(doc):
+    title = (doc.get("title") or "").strip()
+    md5 = (doc.get("bookmd5") or "").strip()
+    if doc.get("isVirtual"):
+        return True
+    if title.startswith("虚拟文档") or title.lower().startswith("virtual"):
+        return True
+    if len(md5) == 64 and md5[:32] == md5[32:]:
+        return True
+    return False
+
+
+def select_prepare_document(doc_items):
+    """Pick a real, locally available document for /bundles/prepare."""
+    valid = [d for d in (doc_items or []) if d.get("bookmd5")]
+    if not valid:
+        return None
+    normal_real = [
+        d
+        for d in valid
+        if d.get("sourceState") != "missing_file" and not is_virtual_document(d)
+    ]
+    if normal_real:
+        return next((d for d in normal_real if d.get("isMain")), None) or normal_real[0]
+    real = [d for d in valid if not is_virtual_document(d)]
+    if real:
+        return next((d for d in real if d.get("isMain")), None) or real[0]
+    return next((d for d in valid if d.get("isMain")), None) or valid[0]
 
 
 def take_snapshots(base, token, study_set_id, source_study_set_titles):
@@ -110,7 +157,7 @@ def apply_plan(
     if top_root_specs:
         docs_res = bridge(base, token, "/study-sets/%s/documents" % topicid)
         doc_items = docs_res.get("items") or []
-        main_doc = next((d for d in doc_items if d.get("isMain")), None) or (doc_items[0] if doc_items else None)
+        main_doc = select_prepare_document(doc_items)
         if not main_doc or not main_doc.get("bookmd5"):
             raise SystemExit("createTopRoots failed: no document found in study set %s" % topicid)
         bookmd5 = main_doc["bookmd5"]
@@ -243,15 +290,16 @@ def apply_plan(
     for rc in plan.get("reviewComments") or []:
         nid = resolve_alias(rc["noteId"], alias_map).upper()
         action = rc["action"]
+        resolved_text = resolve_alias_links(rc.get("text") or "", alias_map)
         if action == "append":
             bridge(
                 base,
                 token,
                 "/notes/%s/comments" % nid,
                 "POST",
-                {"text": rc["text"], "format": "markdown", "confirm": True},
+                {"text": resolved_text, "format": "markdown", "confirm": True},
             )
-            review_expectations.append({"noteId": nid, "action": "append", "text": rc["text"]})
+            review_expectations.append({"noteId": nid, "action": "append", "text": resolved_text})
         elif action in ("update", "delete"):
             pidx = rc["index"]
             live_note = fetch_notes(base, token, [nid]).get(nid) or {}
@@ -265,10 +313,10 @@ def apply_plan(
                     token,
                     "/notes/%s/comments/%d" % (nid, pidx),
                     "POST",
-                    {"text": rc["text"], "expectedPrefix": expected_prefix, "confirm": True},
+                    {"text": resolved_text, "expectedPrefix": expected_prefix, "confirm": True},
                 )
                 review_expectations.append(
-                    {"noteId": nid, "action": "update", "index": pidx, "text": rc["text"]}
+                    {"noteId": nid, "action": "update", "index": pidx, "text": resolved_text}
                 )
             else:
                 bridge(
@@ -286,15 +334,16 @@ def apply_plan(
     relation_expectations = []
     for rel in plan.get("relationComments") or []:
         src = resolve_alias(rel["sourceNoteId"], alias_map).upper()
+        rel_text = resolve_alias_links(rel["text"], alias_map)
         res = bridge(
             base,
             token,
             "/notes/%s/comments" % src,
             "POST",
-            {"text": rel["text"], "format": "markdown", "confirm": True},
+            {"text": rel_text, "format": "markdown", "confirm": True},
         )
         relation_expectations.append(
-            {"sourceNoteId": src, "text": rel["text"], "storedType": res.get("storedType")}
+            {"sourceNoteId": src, "text": rel_text, "storedType": res.get("storedType")}
         )
 
     # Hashtag ops
@@ -430,6 +479,7 @@ def main(argv):
     ap.add_argument("--discipline-tags", default=DEFAULT_DISCIPLINE_TAGS)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--confirm", action="store_true")
+    ap.add_argument("--receipt-out", help="可选，将回执 JSON 写入指定文件路径")
     args = ap.parse_args(argv)
 
     with open(args.plan, encoding="utf-8") as fh:
@@ -441,6 +491,13 @@ def main(argv):
         dry_run=args.dry_run,
         confirm=args.confirm,
     )
+    if args.receipt_out:
+        parent = os.path.dirname(os.path.abspath(args.receipt_out))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(args.receipt_out, "w", encoding="utf-8") as fh:
+            json.dump(receipt, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return code
 

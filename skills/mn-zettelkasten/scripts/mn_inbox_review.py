@@ -145,6 +145,62 @@ def full_body_text(note):
     return (body or "").strip()
 
 
+def merged_parts_text(note):
+    """Concatenate all non-title text/comment/OCR segments in part order."""
+    chunks = []
+    for part in note.get("parts") or []:
+        if part.get("kind") == "title":
+            continue
+        text = (part.get("text") or "").strip()
+        ocr = (part.get("ocrText") or "").strip()
+        if text:
+            chunks.append(text)
+        if ocr and ocr != text:
+            chunks.append(ocr)
+    return "\n\n".join(chunks)
+
+
+def build_source_sections(source_parent_ids, source_trees, source_topics):
+    """Build section-deduplicated lightweight catalogs of sibling excerpt cards."""
+    sp_set = set(source_parent_ids)
+    sp_to_section = {}
+    sections = {}
+    for source_topic, stree in source_trees.items():
+        nodes = stree.get("nodes") or []
+        by_id = stree.get("byId") or {}
+        if not nodes:
+            continue
+        children = build_children(nodes)
+        for spid in source_parent_ids:
+            sp_node = by_id.get(spid)
+            if not sp_node:
+                continue
+            section_id = sp_node.get("parent")
+            if not section_id:
+                continue
+            sp_to_section[spid] = (source_topic, section_id)
+            if section_id in sections:
+                continue
+            section_node = by_id.get(section_id) or {}
+            sections[section_id] = {
+                "sectionNoteId": section_id,
+                "sourceStudySet": source_topics.get(source_topic),
+                "sourceStudySetId": source_topic,
+                "title": node_label(section_node),
+                "excerptCards": [
+                    {
+                        "noteid": child["noteid"],
+                        "title": (child.get("title") or "").strip(),
+                        "preview": node_label(child)[:200],
+                        "childCount": child.get("childCount", 0),
+                        "isSourceParent": child["noteid"] in sp_set,
+                    }
+                    for child in children.get(section_id, [])
+                ],
+            }
+    return sections, sp_to_section
+
+
 def body_preview(note):
     return " ".join(full_body_text(note).split())[:500]
 
@@ -196,14 +252,92 @@ def node_label(node):
 
 
 def compact_parts(note):
-    return [
-        {
+    result = []
+    for part in note.get("parts") or []:
+        item = {
             "index": part.get("index"),
             "kind": part.get("kind"),
             "text": part.get("text") or "",
         }
-        for part in (note.get("parts") or [])
-    ]
+        ocr = (part.get("ocrText") or "").strip()
+        if ocr:
+            item["ocrText"] = ocr
+        result.append(item)
+    return result
+
+
+def build_existing_moc_matches(
+    cards,
+    inbox_id,
+    non_inbox_notes,
+    tree_by_id,
+    source_trees,
+    max_page_matches=20,
+):
+    """Pre-match non-inbox MOC cards sharing sourceParentNoteId or book+page."""
+    by_source_parent = collections.defaultdict(list)
+    by_book_page = collections.defaultdict(list)
+
+    for nid, note in (non_inbox_notes or {}).items():
+        tnode = tree_by_id.get(nid) or {}
+        ref = note.get("reference") or {}
+        sid = ref.get("sourceNoteId")
+        notebook = ref.get("sourceNotebook") or {}
+        source_topic = notebook.get("topicid")
+        anchor = note.get("sourceAnchor") or {}
+
+        summary = {
+            "noteid": nid,
+            "parent": tnode.get("parent"),
+            "title": (tnode.get("title") or note.get("title") or "").strip(),
+            "preview": node_label(tnode)[:120],
+            "childCount": tnode.get("childCount", 0),
+            "sourceNoteId": sid,
+        }
+
+        if sid and source_topic and source_topic in (source_trees or {}):
+            st = source_trees[source_topic]
+            spid = ((st.get("byId") or {}).get(sid) or {}).get("parent")
+            if spid:
+                by_source_parent[(source_topic, spid)].append(summary)
+
+        bookmd5 = anchor.get("bookmd5")
+        page = anchor.get("page")
+        if bookmd5 and page is not None:
+            by_book_page[(bookmd5, page)].append(summary)
+
+    same_sp_cards = 0
+    same_page_cards = 0
+    for nid, card in cards.items():
+        if nid == inbox_id:
+            continue
+        sp_key = (card.get("sourceStudySetId"), card.get("sourceParentNoteId"))
+        same_sp = []
+        if sp_key[0] and sp_key[1]:
+            same_sp = sorted(by_source_parent.get(sp_key, []), key=lambda item: item["noteid"])
+        seen_sp_ids = {item["noteid"] for item in same_sp}
+
+        anchor = card.get("sourceAnchor") or {}
+        bp_key = (anchor.get("bookmd5"), anchor.get("page"))
+        same_page = []
+        if bp_key[0] and bp_key[1] is not None:
+            same_page = [
+                item
+                for item in sorted(by_book_page.get(bp_key, []), key=lambda x: x["noteid"])
+                if item["noteid"] not in seen_sp_ids
+            ][:max_page_matches]
+
+        card["existingMocSameSourceParent"] = same_sp
+        card["existingMocSameBookPage"] = same_page
+        if same_sp:
+            same_sp_cards += 1
+        if same_page:
+            same_page_cards += 1
+
+    return {
+        "sameSourceParentCards": same_sp_cards,
+        "sameBookPageCards": same_page_cards,
+    }
 
 
 def main(argv):
@@ -375,14 +509,27 @@ def main(argv):
             "issues": issues,
         }
 
+    source_sections, sp_to_section = build_source_sections(
+        source_parent_ids, source_trees, source_topics
+    )
+    moc_match_counts = build_existing_moc_matches(
+        cards,
+        inbox["noteid"],
+        non_inbox_notes,
+        tree_by_id,
+        source_trees,
+    )
     source_parents = {}
     for spid, spnote in source_parent_notes.items():
         anc = spnote.get("sourceAnchor") or {}
+        sp_topic, sp_section = sp_to_section.get(spid, (None, None))
         source_parents[spid] = {
             "noteid": spid,
             "title": (spnote.get("title") or "").strip(),
-            "bodyText": full_body_text(spnote),
+            "bodyText": merged_parts_text(spnote),
             "parts": compact_parts(spnote),
+            "sourceStudySetId": sp_topic,
+            "sectionNoteId": sp_section,
             "sourceAnchor": {
                 "bookmd5": anc.get("bookmd5"),
                 "page": anc.get("page"),
@@ -435,6 +582,7 @@ def main(argv):
         "flatNoteIds": flat,
         "flatCards": [cards[noteid] for noteid in flat],
         "sourceParents": source_parents,
+        "sourceSections": source_sections,
         "existingSourceDuplicates": existing_source_duplicates,
         "sourceSiblingHints": sorted(
             hints, key=lambda item: (item["sourceStudySet"] or "", item["sourceParentNoteId"])
@@ -449,6 +597,7 @@ def main(argv):
                 len(card["reviewComments"]) for card in cards.values()
             ),
             "existingSourceDuplicates": len(existing_source_duplicates),
+            "existingSameSourceParentMatches": moc_match_counts["sameSourceParentCards"],
         },
         "cards": cards,
     }
@@ -558,6 +707,11 @@ def render_markdown(payload):
                     item.get("status") or "格式无效"
                     for item in card["reviewComments"]
                 )
+            )
+        if card.get("existingMocSameSourceParent"):
+            lines.append(
+                "  - 同源父卡存量：%s"
+                % "、".join("`%s`" % m["noteid"][:8] for m in card["existingMocSameSourceParent"][:6])
             )
     if payload["flatCards"]:
         lines.append("")

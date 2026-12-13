@@ -42,6 +42,13 @@ LINK_RE = re.compile(
     r"\(marginnote4app://note/(?P<target>[0-9A-Fa-f-]{36})\)\s*$"
 )
 
+LINK_ALIAS_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?(?P<label>冲突/矛盾|冲突/反驳|上下位|组成|因果|支持|矛盾|反驳|相关)"
+    r"\s*(?P<arrow>→|←|↔)\s*"
+    r"\[(?P<display>[^\]]+)\]"
+    r"\(marginnote4app://note/(?P<target>[0-9A-Fa-f-]{36}|\$alias:[A-Za-z0-9_.-]+)\)\s*$"
+)
+
 QUALIFIER_PREFIXES = ("依据：", "条件：", "范围：", "共同维度：", "说明：")
 
 
@@ -117,12 +124,13 @@ def is_review_comment(text):
     return (text or "").lstrip().startswith(REVIEW_MARKER)
 
 
-def parse_relation_part(text):
+def parse_relation_part(text, allow_alias=False):
     """Return one parsed relation or a list of validation errors."""
     lines = (text or "").splitlines()
+    pattern = LINK_ALIAS_RE if allow_alias else LINK_RE
     matches = []
     for line_no, line in enumerate(lines, 1):
-        match = LINK_RE.match(line)
+        match = pattern.match(line)
         if match:
             matches.append((line_no, match))
 
@@ -173,11 +181,13 @@ def parse_relation_part(text):
     ):
         errors.append("%s关系必须写“依据：……”或“范围：……”" % relation)
 
+    raw_target = match.group("target")
+    target_norm = raw_target if raw_target.startswith("$alias:") else raw_target.upper()
     edge = {
         "relation": relation,
         "arrow": arrow,
         "display": match.group("display").strip(),
-        "target_noteid": match.group("target").upper(),
+        "target_noteid": target_norm,
         "qualifier": qualifier,
         "relation_line": lines[0].strip(),
         "errors": errors,

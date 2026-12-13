@@ -43,19 +43,19 @@ def strip_tags(text):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--query", action="append", required=True, help="关键词，可重复")
-    ap.add_argument("--index", default=os.path.join("work", "mn", "moc-index.json"),
-                    help="MOC 索引 JSON（用 mn_moc_index.py 生成）")
+    ap.add_argument("--index", default="",
+                    help="MOC 索引 JSON（如 <work_dir>/moc-index.json，由 mn_moc_index.py 生成）")
     ap.add_argument("--hits", type=int, default=10)
     args = ap.parse_args(argv)
     base, token = cfg("base").rstrip("/"), cfg("token")
 
     rows = []
-    if os.path.exists(args.index):
+    if args.index and os.path.exists(args.index):
         with open(args.index) as fh:
             data = json.load(fh)
         rows = data.get("nodes", data if isinstance(data, list) else [])
     else:
-        print("提示：没有找到 %s，跳过「是否已在树里」检查；先跑 mn_moc_index.py 更稳。" % args.index)
+        print("提示：未提供有效的 --index <work_dir>/moc-index.json，跳过「是否已在树里」检查；可先运行 mn_moc_index.py。")
 
     by_node = {r["noteid"]: r for r in rows}
     by_source = {}

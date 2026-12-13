@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Unit tests for audit_zettelkasten_plan and upgraded mn_inbox_review helpers."""
 
+import json
 import os
+import tempfile
 import unittest
+from unittest import mock
 
+import apply_zettelkasten_plan as apply_mod
 from audit_zettelkasten_plan import (
     DEFAULT_DISCIPLINE_TAGS,
     audit_plan,
+    build_offline_dir_state,
     find_bare_card_ids,
     load_discipline_tags,
     parse_discipline_tags,
 )
 from mn_inbox_review import find_bare_short_ids, full_body_text
+from apply_zettelkasten_plan import select_prepare_document
 
 
 U_ROOT = "11111111-1111-4111-8111-111111111111"
@@ -177,6 +183,15 @@ class ZettelkastenPlanTests(unittest.TestCase):
         note = {"parts": [{"kind": "title", "text": "T"}, {"kind": "text", "text": long_text}]}
         self.assertEqual(len(full_body_text(note)), 700)
 
+    def test_select_prepare_document_skips_virtual_and_missing_docs(self):
+        docs = [
+            {"isMain": True, "sourceState": "normal", "bookmd5": "a" * 64, "title": "虚拟文档-17A0"},
+            {"isMain": False, "sourceState": "missing_file", "bookmd5": "b" * 64, "title": "缺失PDF"},
+            {"isMain": False, "sourceState": "normal", "bookmd5": "c1" + "0" * 62, "title": "真实PDF"},
+        ]
+        chosen = select_prepare_document(docs)
+        self.assertEqual(chosen["title"], "真实PDF")
+
     def test_happy_path_passes(self):
         res = audit_plan(valid_plan(), base_state(), self.tags)
         self.assertTrue(res["ok"], res["errors"])
@@ -321,6 +336,140 @@ class ZettelkastenPlanTests(unittest.TestCase):
         res_bad_tgt = audit_plan(p_bad_tgt, base_state(), self.tags)
         self.assertFalse(res_bad_tgt["ok"])
         self.assertTrue(any("目标卡必须是非引用顶层根卡片" in e for e in res_bad_tgt["errors"]))
+
+    def test_build_offline_dir_state_and_audit_parity(self):
+        ext_sib = "99999999-9999-4999-8999-999999999999"
+        with tempfile.TemporaryDirectory() as tmp:
+            moc_payload = {
+                "studySet": "知识树",
+                "topicid": "00000000-0000-4000-8000-000000000000",
+                "nodes": [
+                    {
+                        "noteid": U_ROOT,
+                        "parent": None,
+                        "childCount": 0,
+                        "title": "机器学习",
+                        "isReference": False,
+                        "sourceNoteId": None,
+                        "hashtags": [],
+                        "parts": [{"index": -1, "kind": "title", "text": "机器学习"}],
+                    },
+                    {
+                        "noteid": U_INBOX,
+                        "parent": None,
+                        "childCount": 2,
+                        "title": "inbox",
+                        "isReference": False,
+                        "sourceNoteId": None,
+                        "hashtags": [],
+                        "parts": [{"index": -1, "kind": "title", "text": "inbox"}],
+                    },
+                    {
+                        "noteid": U_KEPT,
+                        "parent": U_INBOX,
+                        "childCount": 0,
+                        "title": "",
+                        "isReference": True,
+                        "sourceNoteId": U_SRC,
+                        "hashtags": [],
+                        "parts": [{"index": 0, "kind": "text", "text": "保留主卡"}],
+                    },
+                    {
+                        "noteid": U_REWRITE,
+                        "parent": U_INBOX,
+                        "childCount": 0,
+                        "title": "",
+                        "isReference": True,
+                        "sourceNoteId": U_SRC,
+                        "hashtags": [],
+                        "parts": [{"index": 0, "kind": "text", "text": "待重构卡"}],
+                    },
+                ],
+            }
+            inbox_payload = {
+                "studySet": "知识树",
+                "topicid": "00000000-0000-4000-8000-000000000000",
+                "cards": {
+                    U_REWRITE: {
+                        "noteid": U_REWRITE,
+                        "parts": [
+                            {"index": 0, "kind": "text", "text": "待重构卡"},
+                            {
+                                "index": 2,
+                                "kind": "text",
+                                "text": "【审查建议】待重构\n\n问题：旧。\n建议：改。\n来源：PDF p.1。",
+                            },
+                        ],
+                    }
+                },
+                "sourceParents": {},
+                "sourceSections": {},
+            }
+            siblings_payload = {
+                "count": 1,
+                "items": [{"noteid": ext_sib, "title": "兄弟摘录"}],
+            }
+            with open(os.path.join(tmp, "moc-index.json"), "w", encoding="utf-8") as fh:
+                json.dump(moc_payload, fh)
+            with open(os.path.join(tmp, "inbox-review.json"), "w", encoding="utf-8") as fh:
+                json.dump(inbox_payload, fh)
+            with open(os.path.join(tmp, "siblings-1.json"), "w", encoding="utf-8") as fh:
+                json.dump(siblings_payload, fh)
+
+            state = build_offline_dir_state(tmp)
+            self.assertIn(ext_sib, state["knownExternalNoteIds"])
+
+            plan = {
+                "studySet": "知识树",
+                "createTopRoots": [
+                    {"alias": "$alias:top_ml", "title": "监督学习", "colorIndex": 4}
+                ],
+                "moves": [{"noteIds": [U_KEPT], "targetParentNoteId": "$alias:top_ml"}],
+                "reviewComments": [
+                    {
+                        "noteId": U_REWRITE,
+                        "action": "update",
+                        "index": 2,
+                        "text": (
+                            "【审查建议】待重构\n\n"
+                            f"问题：缺 [兄弟摘录](marginnote4app://note/{ext_sib})。\n"
+                            "建议：补充后复审。\n"
+                            "来源：PDF p.1。"
+                        ),
+                    }
+                ],
+                "relationComments": [],
+                "hashtagOps": [],
+                "deleteDuplicateRefs": [],
+                "keepUnchanged": [],
+                "expectedInboxIds": [U_KEPT, U_REWRITE],
+            }
+            res = audit_plan(plan, state, self.tags)
+            self.assertTrue(res["ok"], res["errors"])
+            self.assertEqual(res["stats"]["createTopRoots"], 1)
+
+            # Bare 8-char ID and missing coverage are still caught offline
+            plan["reviewComments"][0]["text"] = "【审查建议】待重构\n\n问题：裸 ID 66666666。\n建议：改。\n来源：PDF。"
+            plan["expectedInboxIds"].append(U_DUP)
+            bad = audit_plan(plan, state, self.tags)
+            self.assertFalse(bad["ok"])
+            self.assertTrue(any("bare card ID" in e for e in bad["errors"]))
+
+    def test_apply_main_writes_receipt_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = os.path.join(tmp, "plan.json")
+            receipt_path = os.path.join(tmp, "sub", "receipt.json")
+            with open(plan_path, "w", encoding="utf-8") as fh:
+                json.dump({"studySet": "知识树"}, fh)
+            fake_receipt = {"ok": True, "verified": True, "studySet": "知识树"}
+            with mock.patch.object(apply_mod, "apply_plan", return_value=(fake_receipt, 0)):
+                code = apply_mod.main(
+                    ["--plan", plan_path, "--dry-run", "--receipt-out", receipt_path]
+                )
+            self.assertEqual(code, 0)
+            self.assertTrue(os.path.isfile(receipt_path))
+            with open(receipt_path, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), fake_receipt)
 
 
 if __name__ == "__main__":

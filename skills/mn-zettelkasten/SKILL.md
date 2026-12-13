@@ -5,8 +5,8 @@ description: "在 MarginNote 知识树中审核 inbox 闪卡的命题性与知�
 
 # MN 原子卡与 topic 关系网
 
-入口版本：5。完整模板、校准示例与 Bridge 0.93 协议细则按需读取：
-- 角色、模板、关系校验与 Bridge 契约：[references/conventions.md](references/conventions.md)
+入口版本：6。完整模板、校准示例与 Bridge 0.93 协议细则按需读取：
+- 角色、模板、关系校验、Bridge 0.93 契约与执行计划 JSON Schema：[references/conventions.md](references/conventions.md)
 - 受控学科标签白名单（GB/T 13745-2009 原生三级）：[references/discipline-tags.md](references/discipline-tags.md)
 - 命题簇修订规程：[references/cluster-revision.md](references/cluster-revision.md)
 - 上游制卡规范（单一事实源）：[../mn-distill/references/cognitive-card-prompt.md](../mn-distill/references/cognitive-card-prompt.md)
@@ -35,42 +35,64 @@ description: "在 MarginNote 知识树中审核 inbox 闪卡的命题性与知�
 
 ## 会话流程与按需回溯
 
-1. 按 `mn-bridge` 验证连接并读取当次 `/guide` 与 `/capabilities`（写入需 MarginNote Max）。
-2. 运行只读盘点实时采集当前会话输入包（输出到 `$TMPDIR` 等临时目录 `<work_dir>`，不滞留在技能目录内；已包含完整正文、源父卡正文、存量 `sourceNoteId` 查重、主题契约、现有标签与同名概念组）：
+1. **轻量连接探针**：运行一次探针校验 Bridge 连接、`/guide` 版本与本技能必需写路由（结果仅 ~12 行，避免将全量 `guide.md` 与 `capabilities.json` 塞入主对话；仅当 `guideMatchesExpected: false` 或 `missingRequiredRoutes` 非空时才读取 `<work_dir>/guide.md`）：
+   ```sh
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_prepare_review_pack.py probe --out <work_dir>
+   ```
+2. **实时只读盘点与紧凑打包**：采集实时索引后，先按来源分组列批次，再为所选批次生成单份去重紧凑输入包 `<work_dir>/review-pack.md`（去重正文、`sourceParents`、`sourceSections` 覆盖核对及同文档/关键词预匹配的存量根与关系）：
    ```sh
    python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_inbox_review.py --study-set 知识树 --out <work_dir>
    python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_moc_index.py --study-set 知识树 --out <work_dir>
    python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_relation_index.py --study-set 知识树 --out <work_dir>
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_prepare_review_pack.py list-batches --work-dir <work_dir> --resolve-titles
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_prepare_review_pack.py build-pack --work-dir <work_dir> --book-md5 <8位前缀> --only-unreviewed --resolve-titles --out <work_dir>/review-pack.md
    ```
-3. **默认零 PDF 预取（按需有界回溯）**：优先依据「闪卡完整正文 + 源父卡（`sourceParent`）」判定。**仅当**出现弱卡、悬空指代、需区分 `待重构` 与 `材料不足` 或疑似过度转述且 `sourceParent` 无法自证时，才按 `sourceAnchor.bookmd5 + sourceAnchor.page` 调用 `GET /documents/{bookmd5}/pages` 补读锚点页及同 `Section` 内有界邻页（最多 5 页，始终用 PDF 物理页序）。
+   按关键词补充查存量与候选父节点可用：`python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_locate.py --query <关键词> --index <work_dir>/moc-index.json`。
+3. **三级渐进回溯（默认零 PDF 预取）**：
+   1. 优先依据 `review-pack.md` 中的「卡片精简正文 + 去重 `sourceParents` 完整正文与 OCR + 预匹配存量根」判定；
+   2. 若第 1 层仍无法自证（弱卡、悬空指代、需区分 `待重构` 与 `材料不足` 或疑似过度转述），**先查** `review-pack.md` 第 4 节 `sourceSections` 未读兄弟摘录清单，按需用 `mn_traceback.py` 补读邻接兄弟摘录卡完整 `parts`（含评论与 `ocrText`）：
+      ```sh
+      python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_traceback.py siblings --note-ids <UUID...> --out <work_dir>/siblings.json
+      ```
+   3. 仅当兄弟摘录卡仍缺少原文依据时，才按 `sourceAnchor.bookmd5 + sourceAnchor.page` 调用 `mn_traceback.py` 补读锚点页及同 `Section` 内有界邻页（最多 5 页，始终用 PDF 物理页序）：
+      ```sh
+      python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_traceback.py pages --range <bookmd5>:<start>-<end> --out <work_dir>/pdf-pages.json
+      ```
 
 ## Inbox 审查与执行八步
 
-1. 读取 `inbox-review.json` 全部卡片，区分手工命题簇与平铺候选，核对存量与内部重复。
+1. 读取 `<work_dir>/review-pack.md`（已区分手工命题簇与平铺候选、附精确 `expectedInboxIds` 与存量预匹配上下文）。
 2. 对已有簇维持实际结构；对平铺卡提出拟建主卡、成员与目标根。
-3. 仅对第 3 步触发的疑难卡有界补读 PDF 原文。
-4. 输出完整只读审查方案（**第 1～4 步绝对只读**；不写评论、不移动、不删卡），等待用户整体确认。
-5. **生成并机械校验执行计划**：把确认后的动作写成 JSON 计划，先运行：
+3. 仅对触发疑难条件的卡片按「兄弟摘录卡 → 有界 PDF」顺序按需补读。
+4. **生成草案 JSON 并输出根变更聚焦确认摘要**（**第 1～4 步绝对只读**；不写评论、不移动、不删卡）：先离线跑 `audit_zettelkasten_plan.py --offline-dir <work_dir>` 校验草案 JSON，再用确定性摘要脚本生成精简确认表呈现给用户（聚焦**新增顶层根节点**、**有新卡加入的旧根节点**、留置/删重异常项与关系计数；完整逐卡明细保留在 `<plan.json>` 按需查阅），等待用户整体确认：
+   ```sh
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/audit_zettelkasten_plan.py --plan <plan.json> --offline-dir <work_dir>
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_plan_summary.py --plan <plan.json> --moc-json <work_dir>/moc-index.json
+   ```
+5. **联机机械校验与一阶段执行**：用户确认后，运行联机校验（`relationComments[].text` 与 `reviewComments[].text` 均原生支持 `marginnote4app://note/$alias:...` 链接，执行时自动替换为新建根真实 36 位 UUID，无需拆二阶段）：
    ```sh
    python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/audit_zettelkasten_plan.py --plan <plan.json> --study-set 知识树
    ```
-   校验通过（`ok: true`）后，再预览或执行（脚本内自动先打 `知识树` 与受影响源集版本点、经 `createTopRoots` 直接在顶层创建新根卡、分批 `≤50` 移动、写评论/关系/标签、安全删除重复引用卡并逐项回读）：
+   校验通过（`ok: true`）后执行（脚本自动先打 `知识树` 与受影响源集版本点、经 `createTopRoots` 直接在顶层创建新根卡、分批 `≤50` 移动、解析 `$alias:` 链接并写评论/关系/标签、安全删除重复引用卡并逐项回读）：
    ```sh
-   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/apply_zettelkasten_plan.py --plan <plan.json> --study-set 知识树 --confirm
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/apply_zettelkasten_plan.py --plan <plan.json> --study-set 知识树 --confirm --receipt-out <work_dir>/receipt.json
    ```
-6. 写后重新运行 `mn_inbox_review.py`、`mn_moc_index.py`、`mn_relation_index.py`（输出至临时目录 `<work_dir>`）对账（知识树严格以 MarginNote 实时数据为准，不生成离线快照）。若有卡片落位或关系变动且本地存在 Obsidian vault，可顺手复用本次刚采集的实时索引执行只读影响面检查（绝不在本 skill 内写入 Obsidian）：
+6. 写后重新运行 `mn_inbox_review.py`、`mn_moc_index.py`、`mn_relation_index.py`（输出至 `<work_dir>/post`）对账（知识树严格以 MarginNote 实时数据为准，不生成离线快照）。若有卡片落位或关系变动且本地存在 Obsidian vault，顺手执行只读影响面检查（绝不在本 skill 内写入 Obsidian）：
    ```sh
-   python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_mn_sync_check.py --moc-json <work_dir>/moc-index.json --rel-json <work_dir>/relations.json --roots <本次变动顶层根UUID...>
+   python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_mn_sync_check.py --moc-json <work_dir>/post/moc-index.json --rel-json <work_dir>/post/relations.json --roots <本次变动顶层根UUID...>
    ```
-   随后运行交互式 HTML 评审图谱生成脚本（基于 `resources/review-graph-template.html` 的 Obsidian 风格模板：实线树边、虚线六类关系标注、深度+`⌘E` 聚焦、图例与搜索过滤、Markdown/KaTeX/脚注渲染）：
+   随后生成精简写后回执（默认**不再**生成交互式 HTML 评审图谱；仅当用户显式要求时才调用 `mn_render_review_graph.py`）：
    ```sh
-   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_render_review_graph.py --moc-json <work_dir>/moc-index.json --rel-json <work_dir>/relations.json --inbox-json <work_dir>/inbox-review.json --plan <plan.json> --receipt <receipt.json> --out <work_dir>/review-graph.html
+   python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_plan_summary.py --plan <plan.json> --moc-json <work_dir>/moc-index.json --receipt <work_dir>/receipt.json
    ```
-7. 报告版本点 ID、迁出/留置/删除与 `outcome` 回执、新建顶层根与六类关系写入回执、HTML 评审图谱链接（`<work_dir>/review-graph.html`）及未验证项；若执行了影响面检查，在末尾附精简「Obsidian 影响面（只读）」摘要（P0/P1 课题、未绑定候选、受影响 `04_Project` 项目及 P2 静默储备）。
+7. 向用户汇报**精简根变更回执**（新增顶层根、有新卡加入的旧根、留置/删重与关系计数、版本点 ID 及未验证项）；若执行了影响面检查，末尾附精简「Obsidian 影响面（只读）」摘要（P0/P1 课题、未绑定候选、受影响 `04_Project` 项目及 P2 静默储备）。
 
-### 算力分流
+### 算力分流（高质省 Token 协议）
 
-准入、命题簇与六类关系推荐 Gemini 4 Carbon 级模型。若主对话运行在 Hydrogen / Neon / Flash 档位且执行第 4 步审查方案或“新卡判断”，先由主对话完成连接与只读脚本采集，再通过 `invoke_subagent`（`TypeName: "research"`, `Model: "pro"`）委派审查（附带输入包与本规范路径；疑难卡返回“需补读来源清单”由主对话经 Bridge 补读并 `send_message` 回传）。主对话收回方案后，必须核对 100% 卡片覆盖与 36 位 UUID 准确再呈现给用户。
+准入、命题簇与六类关系保持 Gemini 4 Pro/Carbon 级判断质量。若主对话运行在 Hydrogen / Neon / Flash 档位且执行第 4 步审查方案或“新卡判断”，先由主对话完成探针、只读盘点与 `mn_prepare_review_pack.py build-pack` 紧凑打包，再通过 `invoke_subagent`（`TypeName: "research"`, `Model: "pro"`）委派审查，并严格遵守以下降本契约：
+- **最小输入集**：仅向子代理提供 `<work_dir>/review-pack.md`、`<work_dir>/moc-roots.md` 以及 `SKILL.md` / `references/conventions.md` / `references/discipline-tags.md`；**禁止**子代理读取 `scripts/*.py` 源码、全量 `moc-index.md`、原始全量 `inbox-review.json`、`guide.md` 或 `capabilities.json`（仅当 `review-pack.md` 预匹配根不足时，再按需用 `mn_locate.py` 定点查词）。
+- **单份 JSON 交付（禁写长散文与重复自检）**：子代理无需输出逐卡中文长文报告，也无需在命令中反复内联拼装 JSON 跑离线审计；疑难卡先返回回溯清单（兄弟摘录 UUID 优先，其次有界 PDF 页段）由主对话经 `mn_traceback.py` 补读回传；审毕后**仅返回单份紧凑执行计划 JSON**（及可选 ≤5 行关键取舍备注）。
+- **主对话统一机械审计与排版**：主对话提取 JSON 写入 `<work_dir>/plan.json`，跑一次 `audit_zettelkasten_plan.py --offline-dir <work_dir>`（仅当有报错时将报错行回传子代理定点修补），通过后用 `mn_plan_summary.py` 输出聚焦根变更的只读确认摘要。
 
 ## 审查评论、安全删重与受控标签
 
