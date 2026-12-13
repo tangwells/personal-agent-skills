@@ -7,6 +7,7 @@ Never reads or writes offline snapshot files.
 """
 
 import argparse
+import collections
 import json
 import re
 import sys
@@ -226,6 +227,250 @@ def query_list_roots(graph, source_meta):
     return {"mode": "list-roots", "source": source_meta, "totalRoots": len(roots), "roots": roots}
 
 
+def _extract_source_label(node):
+    ref = (node.get("reference") or "").strip()
+    if not ref:
+        origin = (node.get("origin") or "").strip()
+        if origin:
+            ref = origin.split("·")[0].strip()
+    if not ref:
+        return ""
+    ref = re.split(r"[|｜]|,\s*p\.|，\s*p\.|\bp\.\s*\d", ref)[0].strip()
+    return ref
+
+
+def _title_mention_names(title):
+    names = []
+    for part in re.split(r"[;；/|｜]", title or ""):
+        clean = part.strip()
+        if not clean:
+            continue
+        if re.fullmatch(r"[A-Za-z0-9._-]+", clean):
+            if len(clean) >= 3:
+                names.append(clean)
+        elif len(clean) >= 2:
+            names.append(clean)
+    return names
+
+
+def _text_mentions_any(text, names):
+    if not text or not names:
+        return False
+    for name in names:
+        if re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            if re.search(r"\b" + re.escape(name) + r"\b", text):
+                return True
+        elif name in text:
+            return True
+    return False
+
+
+def query_suggest_new(graph, source_meta, vault, limit=20):
+    """Rank unbound top roots by connectivity to existing 05_Study notes, sources, and mentions."""
+    top_roots = graph["top_roots_by_id"]
+    nodes_by_id = graph["nodes_by_id"]
+    root_of = build_root_lookup(graph)
+    studies = sync_check.scan_study_notes(vault, top_roots)
+
+    bound_root_to_studies = collections.defaultdict(list)
+    study_titles = {}
+    study_bodies = {}
+    study_oq = {}
+
+    for st in studies:
+        stem = st["stem"]
+        study_titles[stem] = st["title"]
+        for rid in st["subscribed_roots"]:
+            ru = rid.upper()
+            if stem not in bound_root_to_studies[ru]:
+                bound_root_to_studies[ru].append(stem)
+        raw_text = Path(st["abs_path"]).read_text(encoding="utf-8", errors="replace")
+        body = sync_check.parse_frontmatter(raw_text)["body"]
+        study_bodies[stem] = body
+        oq_match = re.search(r"(?m)^##\s+开放问题\s*$", body)
+        if oq_match:
+            tail = body[oq_match.end():]
+            fn_match = re.search(r"(?m)^\[\^\d+\]:", tail)
+            study_oq[stem] = tail[: fn_match.start()] if fn_match else tail
+        else:
+            study_oq[stem] = ""
+
+    bound_root_ids = {rid for rid in top_roots if rid.upper() in bound_root_to_studies}
+    unbound_root_ids = [rid for rid in top_roots if rid not in bound_root_ids]
+
+    edges_to_studies = collections.defaultdict(lambda: collections.Counter())
+    conflict_edges_count = collections.Counter()
+    unbound_neighbors = collections.defaultdict(lambda: collections.Counter())
+
+    for edge in graph["edges"]:
+        sr = root_of.get(edge["owner_noteid"])
+        tr = root_of.get(edge["target_noteid"])
+        if not sr or not tr or sr == tr or sr not in top_roots or tr not in top_roots:
+            continue
+        is_conf = bool(edge.get("is_conflict"))
+        for a, b in ((sr, tr), (tr, sr)):
+            if a in bound_root_ids:
+                continue
+            if b in bound_root_ids:
+                for stem in bound_root_to_studies[b.upper()]:
+                    edges_to_studies[a][stem] += 1
+                if is_conf:
+                    conflict_edges_count[a] += 1
+            else:
+                unbound_neighbors[a][b] += 1
+
+    suggestions = []
+    for rid in unbound_root_ids:
+        node = top_roots[rid]
+        title = (node.get("title") or "").strip() or "(无标题)"
+        desc_ids = list(graph["subtree_ids"](rid))
+        subtree_count = len(desc_ids)
+        has_contracts = bool(node.get("topicContracts"))
+
+        sources = set()
+        for uid in [rid] + desc_ids:
+            n = nodes_by_id.get(uid)
+            if n:
+                src = _extract_source_label(n)
+                if src:
+                    sources.add(src)
+
+        names = _title_mention_names(title)
+        body_mentions = []
+        oq_mentions = []
+        for stem in sorted(study_bodies):
+            if _text_mentions_any(study_bodies[stem], names):
+                body_mentions.append(stem)
+                if _text_mentions_any(study_oq[stem], names):
+                    oq_mentions.append(stem)
+
+        conn_counter = edges_to_studies[rid]
+        connected_studies = [
+            {"stem": stem, "title": study_titles.get(stem, stem), "edgeCount": cnt}
+            for stem, cnt in sorted(conn_counter.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        conn_edge_total = sum(conn_counter.values())
+        conf_cnt = conflict_edges_count[rid]
+        nbr_counter = unbound_neighbors[rid]
+        unbound_nbrs = [
+            {
+                "noteid": nid,
+                "title": (top_roots[nid].get("title") or "").strip() or "(无标题)",
+                "edgeCount": cnt,
+            }
+            for nid, cnt in sorted(nbr_counter.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+        ]
+
+        score = (
+            len(connected_studies) * 4
+            + conn_edge_total * 2
+            + conf_cnt * 4
+            + len(sources) * 2
+            + len(oq_mentions) * 3
+            + min(len(body_mentions), 5)
+            + (2 if subtree_count >= 5 else 0)
+            + (2 if has_contracts else 0)
+            + min(len(nbr_counter), 4)
+        )
+
+        suggestions.append({
+            "noteid": rid,
+            "title": title,
+            "role": node.get("role") or "未分类",
+            "hashtags": node.get("hashtags") or [],
+            "subtreeCount": subtree_count,
+            "hasContracts": has_contracts,
+            "sourceCount": len(sources),
+            "sources": sorted(sources),
+            "conflictEdgeCount": conf_cnt,
+            "connectedStudyCount": len(connected_studies),
+            "connectedEdgeCount": conn_edge_total,
+            "connectedStudies": connected_studies,
+            "unboundNeighborCount": len(nbr_counter),
+            "unboundNeighbors": unbound_nbrs,
+            "bodyMentions": body_mentions,
+            "openQuestionMentions": oq_mentions,
+            "score": score,
+        })
+
+    suggestions.sort(key=lambda r: (-r["score"], -r["subtreeCount"], r["title"].lower(), r["noteid"]))
+    return {
+        "mode": "suggest-new",
+        "source": source_meta,
+        "vault": str(vault),
+        "totalRoots": len(top_roots),
+        "boundRootCount": len(bound_root_ids),
+        "unboundRootCount": len(unbound_root_ids),
+        "totalSuggestions": len(suggestions),
+        "limit": limit,
+        "suggestions": suggestions[:limit],
+    }
+
+
+def resolve_ob_note_path(note_arg, vault=None):
+    """Resolve an OB note argument (path, rel_path, or stem like S26Q4_030)."""
+    raw = str(note_arg or "").strip()
+    p = Path(raw).expanduser()
+    if p.is_file():
+        return p.resolve()
+    v = vault if vault is not None else sync_check.resolve_vault(None)
+    if (v / raw).is_file():
+        return (v / raw).resolve()
+    stem = raw[:-3] if raw.endswith(".md") else raw
+    cand = v / "05_Study" / f"{stem}.md"
+    if cand.is_file():
+        return cand.resolve()
+    raise FileNotFoundError(f"找不到指定的 Obsidian 课题文件：{note_arg}")
+
+
+def load_ob_note_delta_state(note_arg, vault=None):
+    """Extract mn_roots, cited UUIDs, and mn_ignored UUIDs from an existing OB note."""
+    note_path = resolve_ob_note_path(note_arg, vault=vault)
+    text = note_path.read_text(encoding="utf-8")
+    meta = sync_check.parse_frontmatter(text)
+    body = meta.get("body") or ""
+    _, _, cited_uuids, _ = sync_check.extract_body_structure(body)
+    cited_set = {u.upper() for u in cited_uuids}
+    ignored_set = {u.upper() for u in (meta.get("mn_ignored") or [])}
+    roots = [u.upper() for u in (meta.get("mn_roots") or [])]
+    return {
+        "path": str(note_path),
+        "stem": note_path.stem,
+        "mn_roots": roots,
+        "cited_ids": cited_set,
+        "ignored_ids": ignored_set,
+        "skip_ids": cited_set | ignored_set,
+    }
+
+
+def apply_delta_filter(bundle, delta_state):
+    """Filter a root bundle down to un-ingested cards and relevant/conflict relations."""
+    skip_ids = delta_state["skip_ids"]
+    orig_cards = bundle.get("cards") or []
+    new_cards = [c for c in orig_cards if c["noteid"].upper() not in skip_ids]
+    new_id_set = {c["noteid"].upper() for c in new_cards}
+    root_id = (bundle.get("root") or {}).get("noteid", "").upper()
+
+    orig_rels = bundle.get("relations") or []
+    filtered_rels = []
+    for rel in orig_rels:
+        o = (rel.get("owner_noteid") or "").upper()
+        t = (rel.get("target_noteid") or "").upper()
+        if rel.get("is_conflict") or o in new_id_set or t in new_id_set or o == root_id or t == root_id:
+            filtered_rels.append(rel)
+
+    out = dict(bundle)
+    out["deltaFor"] = delta_state["stem"]
+    out["totalSubtreeCards"] = len(orig_cards)
+    out["skippedCitedCount"] = len(orig_cards) - len(new_cards)
+    out["cardCount"] = len(new_cards)
+    out["cards"] = new_cards
+    out["totalRelations"] = len(orig_rels)
+    out["relationCount"] = len(filtered_rels)
+    out["relations"] = filtered_rels
+    return out
+
+
 def query_root_bundle(root_node, graph, source_meta):
     root_id = root_node["noteid"]
     nodes_by_id = graph["nodes_by_id"]
@@ -247,6 +492,16 @@ def query_root_bundle(root_node, graph, source_meta):
         "cards": cards,
         "relationCount": len(relations),
         "relations": relations,
+    }
+
+
+def query_roots_bundles(root_nodes, graph, source_meta):
+    bundles = [query_root_bundle(rn, graph, source_meta) for rn in root_nodes]
+    return {
+        "mode": "roots",
+        "source": source_meta,
+        "bundleCount": len(bundles),
+        "bundles": bundles,
     }
 
 
@@ -392,9 +647,106 @@ def render_source_header(source_meta, title):
     return [f"## {title}", "", f"- 数据源：{mode_label}（`{study_set}`{ts_part}）"]
 
 
-def render_markdown(payload):
+def _short_origin(origin_str):
+    """Shorten repetitive origin prefixes while keeping source & page cues."""
+    if not origin_str:
+        return ""
+    parts = [p.strip() for p in origin_str.split("·") if p.strip()]
+    if len(parts) >= 2 and parts[0] == parts[1]:
+        parts = [parts[0]] + parts[2:]
+    if len(parts) >= 3:
+        return f"{parts[0][:42]} · {parts[-1]}"
+    return " · ".join(parts)[:70]
+
+
+def _render_root_bundle_lines(payload, compact=False):
+    source = payload.get("source") or {}
+    root = payload["root"]
+    delta_note = payload.get("deltaFor")
+    delta_badge = (
+        f"｜delta:{delta_note}（新卡 {payload['cardCount']}/{payload.get('totalSubtreeCards', payload['cardCount'])}，已跳过 {payload.get('skippedCitedCount', 0)} 张旧卡）"
+        if delta_note
+        else f"｜子卡：{payload['cardCount']} 张｜关系：{payload['relationCount']} 条"
+    )
+    if compact:
+        lines = [
+            f"## 证据包：{root['title'] or '(无标题)'} (`{root['noteid']}`｜{root['role']}{delta_badge})",
+        ]
+        if root["topicContracts"]:
+            lines.append("**契约**：" + " / ".join(" ".join(c.split()) for c in root["topicContracts"]))
+        if not payload["cards"]:
+            lines.append("- （无未入稿卡片）")
+        for c in payload["cards"]:
+            orig = f" [{_short_origin(c['origin'])}]" if c["origin"] else ""
+            title_part = f" **{c['title']}**" if c.get("title") else ""
+            body_oneline = " ".join((c["bodyText"] or "").split())
+            lines.append(f"- `{c['noteid']}`{title_part}{orig}：{body_oneline}")
+        if payload["relations"]:
+            lines.append("**关系**：")
+            for rel in payload["relations"]:
+                flag = "[冲突] " if rel["is_conflict"] else ""
+                qual = f"｜{rel['qualifier'].replace(chr(10), '；')[:100]}" if rel["qualifier"] else ""
+                src_label = edge_endpoint_label(rel, "source")[:28]
+                tgt_label = edge_endpoint_label(rel, "target")[:28]
+                lines.append(
+                    f"  - {flag}`{rel['relation']}` {src_label}(`{rel['owner_noteid'][:8]}`) {rel['arrow']} {tgt_label}(`{rel['target_noteid'][:8]}`){qual}"
+                )
+        if payload.get("imageCandidates"):
+            lines += render_image_candidates_section(payload)
+        return lines
+
+    lines = render_source_header(source, f"课题证据包：{root['title'] or '(无标题)'}（`{root['noteid']}`）")
+    tags = " ".join(root["hashtags"]) if root["hashtags"] else "无"
+    lines += [
+        f"- 角色：`{root['role']}`｜标签：{tags}{delta_badge}",
+        "",
+    ]
+    if root["topicContracts"]:
+        lines += ["### 主题契约", ""]
+        for c in root["topicContracts"]:
+            lines.append(c)
+            lines.append("")
+    lines += ["### 子树卡片", ""]
+    if not payload["cards"]:
+        lines.append("- （暂无子卡）")
+    for c in payload["cards"]:
+        indent = "  " * max(0, int(c["depth"]) - 1)
+        origin = f"｜来源：{c['origin']}" if c["origin"] else ""
+        lines.append(f"{indent}- **[{c['role']}] {c['title'] or '(无标题)'}** `{c['noteid']}`{origin}")
+        if c["bodyText"]:
+            body_oneline = " ".join(c["bodyText"].split())
+            lines.append(f"{indent}  - 正文：{body_oneline}")
+    lines += ["", "### 六类语义关系", ""]
+    if not payload["relations"]:
+        lines.append("- （暂无关联关系）")
+    for rel in payload["relations"]:
+        flag = "**[冲突优先]** " if rel["is_conflict"] else ""
+        qual = f"｜{rel['qualifier'].replace(chr(10), '；')}" if rel["qualifier"] else ""
+        src_label = edge_endpoint_label(rel, "source")
+        tgt_label = edge_endpoint_label(rel, "target")
+        lines.append(
+            f"- {flag}[{rel['direction']}] `{rel['relation']}`："
+            f"{src_label} (`{rel['owner_noteid'][:8]}`) "
+            f"{rel['arrow']} {tgt_label} (`{rel['target_noteid'][:8]}`){qual}"
+        )
+    if payload.get("imageCandidates"):
+        lines += render_image_candidates_section(payload)
+    return lines
+
+
+def render_markdown(payload, compact=False):
     source = payload["source"]
     mode = payload["mode"]
+
+    if mode == "roots":
+        all_lines = []
+        for idx, b in enumerate(payload.get("bundles") or []):
+            if idx > 0:
+                all_lines.append("")
+            all_lines += _render_root_bundle_lines(b, compact=compact)
+        if payload.get("imageCandidates"):
+            all_lines += render_image_candidates_section(payload)
+        return "\n".join(all_lines) + "\n"
 
     if mode == "list-roots":
         lines = render_source_header(source, f"知识树顶层根清单（共 {payload['totalRoots']} 个）")
@@ -407,45 +759,44 @@ def render_markdown(payload):
             )
         return "\n".join(lines) + "\n"
 
-    if mode == "root":
-        root = payload["root"]
-        lines = render_source_header(source, f"课题证据包：{root['title'] or '(无标题)'}（`{root['noteid']}`）")
-        tags = " ".join(root["hashtags"]) if root["hashtags"] else "无"
+    if mode == "suggest-new":
+        lines = render_source_header(
+            source,
+            f"新建常青课题推荐榜（未绑定 {payload['unboundRootCount']}/{payload['totalRoots']} 个根，展示前 {len(payload['suggestions'])} 条）",
+        )
         lines += [
-            f"- 角色：`{root['role']}`｜标签：{tags}｜子卡：{payload['cardCount']} 张｜相关关系：{payload['relationCount']} 条",
+            f"- Vault：`{payload['vault']}`｜已绑定：{payload['boundRootCount']} 个｜未绑定：{payload['unboundRootCount']} 个",
             "",
         ]
-        if root["topicContracts"]:
-            lines += ["### 主题契约", ""]
-            for c in root["topicContracts"]:
-                lines.append(c)
-                lines.append("")
-        lines += ["### 子树卡片", ""]
-        if not payload["cards"]:
-            lines.append("- （暂无子卡）")
-        for c in payload["cards"]:
-            indent = "  " * max(0, int(c["depth"]) - 1)
-            origin = f"｜来源：{c['origin']}" if c["origin"] else ""
-            lines.append(f"{indent}- **[{c['role']}] {c['title'] or '(无标题)'}** `{c['noteid']}`{origin}")
-            if c["bodyText"]:
-                body_oneline = " ".join(c["bodyText"].split())
-                lines.append(f"{indent}  - 正文：{body_oneline}")
-        lines += ["", "### 六类语义关系", ""]
-        if not payload["relations"]:
-            lines.append("- （暂无关联关系）")
-        for rel in payload["relations"]:
-            flag = "**[冲突优先]** " if rel["is_conflict"] else ""
-            qual = f"｜{rel['qualifier'].replace(chr(10), '；')}" if rel["qualifier"] else ""
-            src_label = edge_endpoint_label(rel, "source")
-            tgt_label = edge_endpoint_label(rel, "target")
+        if not payload["suggestions"]:
+            lines.append("- （所有顶层根均已绑定至 `05_Study/`）")
+        for item in payload["suggestions"]:
+            contract_mark = "｜含契约" if item["hasContracts"] else ""
+            conf_mark = f"｜**冲突边 {item['conflictEdgeCount']}**" if item["conflictEdgeCount"] else ""
             lines.append(
-                f"- {flag}[{rel['direction']}] `{rel['relation']}`："
-                f"{src_label} (`{rel['owner_noteid'][:8]}`) "
-                f"{rel['arrow']} {tgt_label} (`{rel['target_noteid'][:8]}`){qual}"
+                f"- `[分:{item['score']}]` [{item['role']}] **{item['title']}** `{item['noteid']}`"
+                f"（{item['subtreeCount']} 子卡｜{item['sourceCount']} 来源{contract_mark}{conf_mark}）"
             )
-        if payload.get("imageCandidates"):
-            lines += render_image_candidates_section(payload)
+            details = []
+            if item["connectedStudies"]:
+                conn_txt = "、".join(
+                    f"`{s['stem']}`({s['title']}:{s['edgeCount']}边)"
+                    for s in item["connectedStudies"][:5]
+                )
+                details.append(f"连已建 `05_Study`({item['connectedStudyCount']}篇/{item['connectedEdgeCount']}边)：{conn_txt}")
+            if item["openQuestionMentions"]:
+                details.append("开放问题提及：" + "、".join(f"`{s}`" for s in item["openQuestionMentions"][:5]))
+            elif item["bodyMentions"]:
+                details.append("正文提及：" + "、".join(f"`{s}`" for s in item["bodyMentions"][:5]))
+            if item["unboundNeighbors"]:
+                nbr_txt = "、".join(f"{n['title']}({n['edgeCount']})" for n in item["unboundNeighbors"][:4])
+                details.append(f"相邻未建根({item['unboundNeighborCount']})：{nbr_txt}")
+            if details:
+                lines.append("  - " + "；".join(details))
         return "\n".join(lines) + "\n"
+
+    if mode == "root":
+        return "\n".join(_render_root_bundle_lines(payload, compact=compact)) + "\n"
 
     if mode == "note":
         note = payload["note"]
@@ -551,19 +902,37 @@ def main(argv=None):
     ap.add_argument("--moc-json", help="同一次在线会话中刚生成的 moc-index.json 路径（可选）")
     ap.add_argument("--rel-json", help="同一次在线会话中刚生成的 relations.json 路径（可选）")
 
-    mode_group = ap.add_mutually_exclusive_group(required=True)
+    mode_group = ap.add_mutually_exclusive_group(required=False)
     mode_group.add_argument("--list-roots", action="store_true", help="列出所有非 inbox 顶层根")
+    mode_group.add_argument("--suggest-new", action="store_true", help="过滤已绑根并按知识网络连通度推荐待新建课题")
     mode_group.add_argument("--root", help="按 UUID、8 位前缀或标题提取某个顶层根的完整证据包")
+    mode_group.add_argument("--roots", nargs="+", help="一次批量提取多个顶层根证据包（空格或逗号分隔）")
     mode_group.add_argument("--note", help="按 36 位 UUID 或 8 位前缀查询单张卡片详情")
     mode_group.add_argument("--search", help="按关键词检索标题、正文、标签与出处字段")
 
-    ap.add_argument("--limit", type=int, default=20, help="--search 最多返回条数（默认：20）")
+    ap.add_argument(
+        "--delta-for",
+        help="增量过滤：指定已有 Obsidian 课题路径或编号（如 S26Q4_030），跳过已入稿/已忽略卡片；若未传 --root/--roots 则自动读取其 mn_roots",
+    )
+    ap.add_argument("--compact", action="store_true", help="紧凑输出证据包，去掉冗余模板字段以降低 token 消耗")
+    ap.add_argument("--quiet", action="store_true", help="配合 --json-out 仅输出简短落盘摘要，不在 stdout 重复打印正文")
+    ap.add_argument("--vault", help="--suggest-new / --delta-for 模式下指定 Obsidian vault 路径（默认自动识别）")
+    ap.add_argument("--limit", type=int, default=20, help="--search / --suggest-new 最多返回条数（默认：20）")
     ap.add_argument("--include-inbox", action="store_true", help="--search 时包含 inbox 内卡片")
-    ap.add_argument("--with-images", action="store_true", help="在 --root / --note 模式下识别卡片及源卡关联图片")
+    ap.add_argument("--with-images", action="store_true", help="在 --root / --roots / --note / --delta-for 模式下识别卡片及源卡关联图片")
     ap.add_argument("--stage-images-dir", help="将识别到的候选图片下载暂存到指定目录（隐含 --with-images）")
     ap.add_argument("--image-max-edge", type=int, default=2048, help="暂存图片最长边限制（默认：2048）")
     ap.add_argument("--json-out", help="将结构化查询结果写入 JSON 文件")
     args = ap.parse_args(argv)
+
+    has_mode = any([args.list_roots, args.suggest_new, args.root, args.roots, args.note, args.search])
+    if not has_mode and not args.delta_for:
+        ap.error("必须指定查询模式（--list-roots / --suggest-new / --root / --roots / --note / --search）或 --delta-for")
+
+    delta_state = None
+    if args.delta_for:
+        vault = sync_check.resolve_vault(args.vault)
+        delta_state = load_ob_note_delta_state(args.delta_for, vault=vault)
 
     moc_data, rel_data, source_meta = load_live_indices(
         study_set=args.study_set,
@@ -574,6 +943,41 @@ def main(argv=None):
 
     if args.list_roots:
         payload = query_list_roots(graph, source_meta)
+    elif args.suggest_new:
+        vault = sync_check.resolve_vault(args.vault)
+        payload = query_suggest_new(graph, source_meta, vault, limit=max(1, args.limit))
+    elif args.roots or (args.delta_for and not has_mode):
+        raw_selectors = args.roots if args.roots else delta_state["mn_roots"]
+        if not raw_selectors:
+            print(f"{delta_state['stem']} 未配置 mn_roots，无法自动增量拉取。", file=sys.stderr)
+            return 1
+        selectors = []
+        for item in raw_selectors:
+            for piece in str(item).split(","):
+                if piece.strip():
+                    selectors.append(piece.strip())
+        root_nodes = []
+        for sel in selectors:
+            rn, candidates = select_root(sel, graph)
+            if not rn:
+                if candidates:
+                    print(
+                        f"根选择器 {sel!r} 命中多个候选，请改用完整 UUID：\n{format_candidates(candidates)}",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(f"找不到匹配 {sel!r} 的顶层根。", file=sys.stderr)
+                return 1
+            root_nodes.append(rn)
+        if len(root_nodes) == 1:
+            payload = query_root_bundle(root_nodes[0], graph, source_meta)
+            if delta_state:
+                payload = apply_delta_filter(payload, delta_state)
+        else:
+            payload = query_roots_bundles(root_nodes, graph, source_meta)
+            if delta_state:
+                payload["bundles"] = [apply_delta_filter(b, delta_state) for b in payload["bundles"]]
+                payload["deltaFor"] = delta_state["stem"]
     elif args.root:
         root_node, candidates = select_root(args.root, graph)
         if not root_node:
@@ -586,6 +990,8 @@ def main(argv=None):
                 print(f"找不到匹配 {args.root!r} 的顶层根。", file=sys.stderr)
             return 1
         payload = query_root_bundle(root_node, graph, source_meta)
+        if delta_state:
+            payload = apply_delta_filter(payload, delta_state)
     elif args.note:
         note_node, candidates = select_note(args.note, graph)
         if not note_node:
@@ -607,9 +1013,18 @@ def main(argv=None):
             include_inbox=args.include_inbox,
         )
 
-    if (args.with_images or args.stage_images_dir) and payload.get("mode") in {"root", "note"}:
+    if (args.with_images or args.stage_images_dir) and payload.get("mode") in {"root", "roots", "note"}:
         if payload["mode"] == "root":
-            target_cards = ([payload["root"]] if payload.get("root") else []) + (payload.get("cards") or [])
+            if delta_state:
+                target_cards = list(payload.get("cards") or [])
+            else:
+                target_cards = ([payload["root"]] if payload.get("root") else []) + (payload.get("cards") or [])
+        elif payload["mode"] == "roots":
+            target_cards = []
+            for b in payload.get("bundles") or []:
+                if not delta_state and b.get("root"):
+                    target_cards.append(b["root"])
+                target_cards.extend(b.get("cards") or [])
         else:
             target_cards = [payload["note"]] if payload.get("note") else []
         candidates = card_images.collect_card_image_candidates(target_cards)
@@ -631,7 +1046,19 @@ def main(argv=None):
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    sys.stdout.write(render_markdown(payload))
+    if args.quiet and args.json_out:
+        img_cnt = payload.get("imageCount", 0)
+        if payload.get("mode") == "roots":
+            card_cnt = sum(b.get("cardCount", 0) for b in payload.get("bundles") or [])
+            summary = f"mode=roots bundles={payload.get('bundleCount', 0)} cards={card_cnt} images={img_cnt}"
+        elif payload.get("mode") == "root":
+            summary = f"mode=root cards={payload.get('cardCount', 0)} rels={payload.get('relationCount', 0)} images={img_cnt}"
+        else:
+            summary = f"mode={payload.get('mode')}"
+        sys.stdout.write(f"[saved] {args.json_out} ({summary})\n")
+        return 0
+
+    sys.stdout.write(render_markdown(payload, compact=args.compact))
     return 0
 
 

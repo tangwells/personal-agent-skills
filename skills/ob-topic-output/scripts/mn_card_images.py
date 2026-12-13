@@ -499,6 +499,11 @@ def _cards_from_bundle_json(bundle_path, only_notes=None):
     cards = []
     if payload.get("mode") == "note" and payload.get("note"):
         cards = [payload["note"]]
+    elif payload.get("mode") == "roots":
+        for b in payload.get("bundles") or []:
+            if b.get("root"):
+                cards.append(b["root"])
+            cards.extend(b.get("cards") or [])
     else:
         if payload.get("root"):
             cards.append(payload["root"])

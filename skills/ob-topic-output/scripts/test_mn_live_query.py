@@ -337,6 +337,125 @@ class TestMnLiveQuery(unittest.TestCase):
         self.assertIn("### 原子卡关联图片候选", buf.getvalue())
         self.assertIn("IMG-01", buf.getvalue())
 
+    def test_suggest_new_ranks_unbound_roots_by_edges_sources_and_mentions(self):
+        vault = self.root / "vault"
+        (vault / "05_Study").mkdir(parents=True)
+        (vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - Area/人工智能
+aliases:
+  - 过拟合
+mn_roots:
+  - {ROOT_A}
+状态: 生长中
+创建: 2026-12-01
+更新: 2026-12-06
+publish: true
+---
+# 过拟合
+
+## 模型复杂度相对数据规模与噪声失衡导致过拟合
+
+缓解手段涉及正则化约束。
+
+## 开放问题
+
+- **正则化惩罚边界**（`材料缺口`）：补齐正则化的权重衰减机制。
+""",
+            encoding="utf-8",
+        )
+        out_json = self.root / "suggest.json"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = query.main([
+                *self.base_args,
+                "--suggest-new",
+                "--vault",
+                str(vault),
+                "--json-out",
+                str(out_json),
+            ])
+        self.assertEqual(rc, 0)
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["mode"], "suggest-new")
+        self.assertEqual(data["boundRootCount"], 1)
+        self.assertEqual(data["unboundRootCount"], 2)
+        sugg_ids = [s["noteid"] for s in data["suggestions"]]
+        self.assertEqual(sugg_ids, [ROOT_B, ROOT_C])
+        top = data["suggestions"][0]
+        self.assertEqual(top["conflictEdgeCount"], 1)
+        self.assertEqual(top["connectedStudyCount"], 1)
+        self.assertEqual(top["connectedStudies"][0]["stem"], "S26Q4_001")
+        self.assertEqual(top["openQuestionMentions"], ["S26Q4_001"])
+        self.assertEqual(top["sourceCount"], 1)
+        self.assertIn("新建常青课题推荐榜", buf.getvalue())
+        self.assertIn("正则化", buf.getvalue())
+        self.assertIn("冲突边 1", buf.getvalue())
+
+    def test_roots_delta_for_compact_and_quiet(self):
+        vault = self.root / "vault_delta"
+        (vault / "05_Study").mkdir(parents=True)
+        (vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - Area/人工智能
+mn_roots:
+  - {ROOT_A}
+状态: 生长中
+---
+# 过拟合
+
+## 核心
+
+已入稿定义[^1]。
+
+[^1]: `原文直接支持`｜[定义](marginnote4app://note/{CARD_A1})
+""",
+            encoding="utf-8",
+        )
+        # Standalone --delta-for automatically reads mn_roots and skips CARD_A1
+        delta_json = self.root / "delta.json"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = query.main([
+                *self.base_args,
+                "--vault",
+                str(vault),
+                "--delta-for",
+                "S26Q4_001",
+                "--compact",
+                "--json-out",
+                str(delta_json),
+            ])
+        self.assertEqual(rc, 0)
+        delta_data = json.loads(delta_json.read_text(encoding="utf-8"))
+        self.assertEqual(delta_data["cardCount"], 1)
+        self.assertEqual(delta_data["skippedCitedCount"], 1)
+        self.assertEqual(delta_data["cards"][0]["noteid"], CARD_A2)
+        self.assertIn("已跳过 1 张旧卡", buf.getvalue())
+        self.assertNotIn(CARD_A1, buf.getvalue().split("**关系**")[0])
+
+        # Multi-root --roots with --quiet
+        multi_json = self.root / "multi.json"
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            rc2 = query.main([
+                *self.base_args,
+                "--roots",
+                ROOT_A,
+                ROOT_B,
+                "--quiet",
+                "--json-out",
+                str(multi_json),
+            ])
+        self.assertEqual(rc2, 0)
+        multi_data = json.loads(multi_json.read_text(encoding="utf-8"))
+        self.assertEqual(multi_data["mode"], "roots")
+        self.assertEqual(multi_data["bundleCount"], 2)
+        self.assertIn("[saved]", buf2.getvalue())
+        self.assertIn("bundles=2", buf2.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

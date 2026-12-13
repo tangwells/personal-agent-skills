@@ -10,6 +10,7 @@ Obsidian; prints a concise Markdown summary (and optional --json-out report).
 import argparse
 import collections
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -103,10 +104,19 @@ def normalize_mn_root_value(raw):
 
 
 def parse_frontmatter(text):
-    """Parse YAML frontmatter tags, aliases, mn_roots, status, and body using stdlib only."""
+    """Parse YAML frontmatter tags, aliases, mn_roots, sync state, status, and body using stdlib only."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
-        return {"tags": [], "aliases": [], "mn_roots": [], "status": "", "body": text}
+        return {
+            "tags": [],
+            "aliases": [],
+            "mn_roots": [],
+            "mn_ignored": [],
+            "mn_ack_edges": [],
+            "mn_cited_digest": "",
+            "status": "",
+            "body": text,
+        }
 
     end_idx = None
     for idx in range(1, len(lines)):
@@ -114,12 +124,32 @@ def parse_frontmatter(text):
             end_idx = idx
             break
     if end_idx is None:
-        return {"tags": [], "aliases": [], "mn_roots": [], "status": "", "body": text}
+        return {
+            "tags": [],
+            "aliases": [],
+            "mn_roots": [],
+            "mn_ignored": [],
+            "mn_ack_edges": [],
+            "mn_cited_digest": "",
+            "status": "",
+            "body": text,
+        }
 
     fm_lines = lines[1:end_idx]
     body = "\n".join(lines[end_idx + 1 :])
-    data = {"tags": [], "aliases": [], "mn_roots": [], "status": "", "body": body}
+    data = {
+        "tags": [],
+        "aliases": [],
+        "mn_roots": [],
+        "mn_ignored": [],
+        "mn_ack_edges": [],
+        "mn_cited_digest": "",
+        "status": "",
+        "body": body,
+    }
 
+    list_keys = ("tags", "aliases", "mn_roots", "mn_ignored", "mn_ack_edges")
+    uuid_list_keys = ("mn_roots", "mn_ignored")
     current_key = None
     has_cn_status = False
     for raw in fm_lines:
@@ -127,14 +157,14 @@ def parse_frontmatter(text):
         if not stripped or stripped.startswith("#"):
             continue
 
-        if re.match(r"^-\s*", raw.lstrip()) and current_key in ("tags", "aliases", "mn_roots"):
+        if re.match(r"^-\s*", raw.lstrip()) and current_key in list_keys:
             item = raw.lstrip()[1:].strip()
             cleaned = (
                 normalize_mn_root_value(item)
-                if current_key == "mn_roots"
+                if current_key in uuid_list_keys
                 else strip_quotes(item)
             )
-            if cleaned and (current_key != "mn_roots" or cleaned not in data["mn_roots"]):
+            if cleaned and cleaned not in data[current_key]:
                 data[current_key].append(cleaned)
             continue
 
@@ -154,7 +184,11 @@ def parse_frontmatter(text):
                 data["status"] = cleaned
             current_key = None
             continue
-        if key not in ("tags", "aliases", "mn_roots"):
+        if key == "mn_cited_digest":
+            data["mn_cited_digest"] = strip_quotes(val).lower()
+            current_key = None
+            continue
+        if key not in list_keys:
             current_key = None
             continue
 
@@ -167,19 +201,19 @@ def parse_frontmatter(text):
                 for piece in inner.split(","):
                     cleaned = (
                         normalize_mn_root_value(piece)
-                        if key == "mn_roots"
+                        if key in uuid_list_keys
                         else strip_quotes(piece)
                     )
-                    if cleaned and (key != "mn_roots" or cleaned not in data["mn_roots"]):
+                    if cleaned and cleaned not in data[key]:
                         data[key].append(cleaned)
             current_key = None
         else:
             cleaned = (
                 normalize_mn_root_value(val)
-                if key == "mn_roots"
+                if key in uuid_list_keys
                 else strip_quotes(val)
             )
-            if cleaned and (key != "mn_roots" or cleaned not in data["mn_roots"]):
+            if cleaned and cleaned not in data[key]:
                 data[key].append(cleaned)
             current_key = None
 
@@ -467,6 +501,9 @@ def scan_study_notes(vault, top_roots_by_id, tag_filter=None):
                 "subscribed_roots": subscribed_roots,
                 "has_explicit_entry": has_explicit_entry,
                 "cited_uuids": set(cited_uuids),
+                "ignored_uuids": set(fm["mn_ignored"]),
+                "ack_edges": set(fm["mn_ack_edges"]),
+                "stored_cited_digest": fm["mn_cited_digest"],
                 "projects": [],
             }
         )
@@ -604,6 +641,57 @@ def card_label(node, nid):
     return (title or preview or "(无标题)")[:80]
 
 
+def compute_cited_digest(cited_uuids, watched_nodes, nodes_by_id, edges):
+    """Compute a deterministic 12-char sha256 fingerprint of cited MN cards and internal edges."""
+    cards_payload = []
+    for uid in sorted(cited_uuids):
+        node = nodes_by_id.get(uid)
+        if not node:
+            continue
+        parts_payload = [
+            [(p.get("kind") or ""), (p.get("text") or "").strip()]
+            for p in (node.get("parts") or [])
+            if (p.get("text") or "").strip()
+        ]
+        body = (node.get("bodyText") or "").strip() or (node.get("bodyPreview") or "").strip()
+        cards_payload.append(
+            [
+                uid,
+                (node.get("title") or "").strip(),
+                body,
+                parts_payload,
+            ]
+        )
+
+    if not cards_payload:
+        return ""
+
+    internal_edges = sorted(
+        {
+            (
+                edge["edgeId"],
+                edge["owner_noteid"],
+                edge["relation"],
+                edge["target_noteid"],
+                edge["qualifier"],
+            )
+            for edge in edges
+            if (
+                edge["owner_noteid"] in cited_uuids
+                and edge["target_noteid"] in cited_uuids
+                and (edge["owner_noteid"] in watched_nodes or edge["target_noteid"] in watched_nodes)
+            )
+        }
+    )
+    payload = json.dumps(
+        {"cards": cards_payload, "edges": internal_edges},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
 def evaluate_sync(graph, studies, target_roots):
     nodes_by_id = graph["nodes_by_id"]
     top_roots_by_id = graph["top_roots_by_id"]
@@ -643,6 +731,9 @@ def evaluate_sync(graph, studies, target_roots):
 
         matched_root_ids.update(active_subs)
         cited = study["cited_uuids"]
+        ignored = study.get("ignored_uuids") or set()
+        ack_edges = study.get("ack_edges") or set()
+        stored_digest = study.get("stored_cited_digest") or ""
 
         watched_nodes = set(active_subs)
         new_cards = []
@@ -651,7 +742,7 @@ def evaluate_sync(graph, studies, target_roots):
             desc = subtree_ids_fn(root_id)
             watched_nodes.update(desc)
             for nid in sorted(desc):
-                if nid in cited or nid in seen_new_cards:
+                if nid in cited or nid in ignored or nid in seen_new_cards:
                     continue
                 node = nodes_by_id.get(nid)
                 if not node or not is_non_empty_card(node):
@@ -670,15 +761,32 @@ def evaluate_sync(graph, studies, target_roots):
 
         new_relations = []
         seen_edges = set()
+        cited_conflicts = []
+        seen_cited_conflicts = set()
         for edge in edges:
             owner_id = edge["owner_noteid"]
             target_id = edge["target_noteid"]
             if owner_id in watched_nodes and target_id not in cited:
-                pass
+                uncited_end = target_id
             elif target_id in watched_nodes and owner_id not in cited:
-                pass
+                uncited_end = owner_id
             else:
+                if (
+                    edge["is_conflict"]
+                    and owner_id in cited
+                    and target_id in cited
+                    and (owner_id in watched_nodes or target_id in watched_nodes)
+                    and edge["edgeId"] not in ack_edges
+                ):
+                    eid = edge["edgeId"]
+                    if eid not in seen_cited_conflicts:
+                        seen_cited_conflicts.add(eid)
+                        cited_conflicts.append(edge)
                 continue
+
+            if uncited_end in ignored and not edge["is_conflict"]:
+                continue
+
             eid = edge["edgeId"]
             if eid in seen_edges:
                 continue
@@ -686,14 +794,27 @@ def evaluate_sync(graph, studies, target_roots):
             new_relations.append(edge)
 
         new_relations.sort(key=lambda e: (0 if e["is_conflict"] else 1, e["relation"], e["edgeId"]))
+        cited_conflicts.sort(key=lambda e: (e["relation"], e["edgeId"]))
 
         broken_links = []
         for uid in sorted(cited):
             if uid not in nodes_by_id:
                 broken_links.append(uid)
 
-        has_conflict = any(r["is_conflict"] for r in new_relations)
-        has_delta = bool(new_cards or new_relations or broken_links)
+        live_digest = compute_cited_digest(cited, watched_nodes, nodes_by_id, edges)
+        cited_content_changed = bool(stored_digest and live_digest and stored_digest != live_digest)
+        unacked_cited_conflict = bool(cited_conflicts) and (
+            not stored_digest or cited_content_changed
+        )
+
+        has_conflict = any(r["is_conflict"] for r in new_relations) or unacked_cited_conflict
+        has_delta = bool(
+            new_cards
+            or new_relations
+            or broken_links
+            or cited_content_changed
+            or unacked_cited_conflict
+        )
         is_doing = "doing" in study["tags_lower"]
         has_active_project = any(p["is_active"] for p in study["projects"])
 
@@ -726,6 +847,11 @@ def evaluate_sync(graph, studies, target_roots):
                 "has_conflict": has_conflict,
                 "new_cards": new_cards,
                 "new_relations": new_relations,
+                "cited_conflicts": cited_conflicts,
+                "cited_content_changed": cited_content_changed,
+                "stored_cited_digest": stored_digest,
+                "live_cited_digest": live_digest,
+                "ignored_count": len(ignored),
                 "broken_links": broken_links,
                 "projects": study["projects"],
             }
@@ -929,7 +1055,103 @@ def evaluate_sync(graph, studies, target_roots):
     }
 
 
-def render_markdown(report, vault, study_set, tag_filter, source_info=None):
+def _tier1_has_actionable_delta(item):
+    return bool(
+        item.get("new_cards")
+        or item.get("broken_links")
+        or item.get("cited_content_changed")
+        or item.get("has_conflict")
+    )
+
+
+def render_compact_markdown(report, vault, study_set, tag_filter, only_new_cards=False):
+    mode_txt = (
+        f"增量({len(report['target_roots'])}根)"
+        if report["mode"] == "incremental"
+        else "全库巡检"
+    )
+    tag_txt = f"｜tag:{tag_filter}" if tag_filter else ""
+    filter_txt = "｜only-new-cards" if only_new_cards else ""
+    lines = [
+        f"## OB-MN 同步巡检（compact｜{study_set}｜{mode_txt}{tag_txt}{filter_txt}）",
+        "",
+    ]
+    if report["missing_target_roots"]:
+        lines.append(
+            "- 警告：未找到指定根 " + ", ".join(f"`{r}`" for r in report["missing_target_roots"])
+        )
+
+    all_t1 = report["tier1"]
+    if only_new_cards:
+        shown_t1 = [x for x in all_t1 if _tier1_has_actionable_delta(x)]
+        hidden_cnt = len(all_t1) - len(shown_t1)
+    else:
+        shown_t1 = [x for x in all_t1 if x["priority"] != "up-to-date"]
+        hidden_cnt = len(all_t1) - len(shown_t1)
+
+    lines.append(f"### 一级硬绑定课题（展示 {len(shown_t1)}/{len(all_t1)} 篇）")
+    if not shown_t1:
+        lines.append("- 无待处理新卡/冲突/断链。")
+    else:
+        for item in shown_t1:
+            parts = []
+            if item["new_cards"]:
+                parts.append(f"+{len(item['new_cards'])}卡")
+            if item["new_relations"]:
+                parts.append(f"+{len(item['new_relations'])}边")
+            if item.get("has_conflict"):
+                parts.append("**含冲突**")
+            if item["broken_links"]:
+                parts.append(f"断链{len(item['broken_links'])}")
+            if item.get("cited_content_changed"):
+                parts.append(
+                    f"指纹变动({item['stored_cited_digest']}→{item['live_cited_digest']})"
+                )
+            elif item.get("live_cited_digest"):
+                parts.append(f"digest:`{item['live_cited_digest']}`")
+            proj_txt = (
+                "｜proj:" + ",".join(p["stem"] for p in item["projects"])
+                if item["projects"]
+                else ""
+            )
+            st = item.get("status") or "-"
+            lines.append(
+                f"- [{item['priority']}] `{item['study_stem']}`({st}) **{item['title']}**｜{' '.join(parts)}{proj_txt}"
+            )
+    if hidden_cnt:
+        reason = "无新卡/冲突/断链" if only_new_cards else "已同步"
+        lines.append(f"- （其余 {hidden_cnt} 篇{reason}，已省略）")
+
+    if report["tier2"]:
+        lines.append("")
+        lines.append(f"### 未绑定候选（{len(report['tier2'])}）")
+        for cand in report["tier2"]:
+            lines.append(
+                f"- `{cand['study_stem']}`({cand.get('status') or '-'}) {cand['title']} ↔ {cand['root_title']}(`{cand['root_id'][:8]}`, {cand['root_card_count']}卡)"
+            )
+
+    lines.append("")
+    lines.append(f"- P2 未挂载顶层根：{len(report['unmounted_roots'])} 个")
+    return "\n".join(lines) + "\n"
+
+
+def render_markdown(
+    report,
+    vault,
+    study_set,
+    tag_filter,
+    source_info=None,
+    compact=False,
+    only_new_cards=False,
+):
+    if compact:
+        return render_compact_markdown(
+            report,
+            vault,
+            study_set,
+            tag_filter,
+            only_new_cards=only_new_cards,
+        )
     lines = [
         f"## Obsidian 影响面检查（只读｜{study_set}）",
         "",
@@ -940,6 +1162,8 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
         lines.append(f"- 数据源：MarginNote 实时数据（`{study_set}`）")
     if tag_filter:
         lines.append(f"- 课题标签过滤：`{tag_filter}`")
+    if only_new_cards:
+        lines.append("- 过滤：`--only-new-cards`（仅显示含新卡/冲突/断链/指纹变动的课题）")
     if report["missing_target_roots"]:
         lines.append(
             f"- 警告：以下指定根 UUID 未出现在 `{study_set}` 索引中："
@@ -963,10 +1187,15 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
 
     # Tier 1
     lines.append("### 一级硬绑定课题（含 MarginNote 入口）")
-    if not report["tier1"]:
-        lines.append("- 未命中已绑定 MarginNote 入口的课题。")
+    tier1_display = (
+        [item for item in report["tier1"] if _tier1_has_actionable_delta(item)]
+        if only_new_cards
+        else report["tier1"]
+    )
+    if not tier1_display:
+        lines.append("- 未命中符合条件的已绑定 MarginNote 入口课题。")
     else:
-        for item in report["tier1"]:
+        for item in tier1_display:
             roots_desc = "、".join(f"{r['title']}(`{r['noteid'][:8]}`)" for r in item["subscribed_roots"])
             proj_desc = (
                 "；关联项目：" + "、".join(p["label"] for p in item["projects"])
@@ -1012,6 +1241,36 @@ def render_markdown(report, vault, study_set, tag_filter, source_info=None):
                 lines.append(
                     f"  - 失效引用（{len(item['broken_links'])}）："
                     + ", ".join(f"`{u}`" for u in item["broken_links"])
+                )
+            if item.get("cited_content_changed"):
+                lines.append(
+                    f"  - 已入稿卡片原地修订或已引卡间关系变更：`mn_cited_digest` "
+                    f"`{item['stored_cited_digest']}` → `{item['live_cited_digest']}`（请核对受影响段落与脚注）"
+                )
+            if item.get("cited_conflicts") and (
+                not item.get("stored_cited_digest") or item.get("cited_content_changed")
+            ):
+                lines.append(
+                    f"  - 已入稿卡片间冲突关系（{len(item['cited_conflicts'])}，确认正文已处理可刷新 `mn_cited_digest` 或写入 `mn_ack_edges`）："
+                )
+                for rel in item["cited_conflicts"][:10]:
+                    src = (
+                        rel["source_title"]
+                        or rel["source_preview"][:30]
+                        or rel["owner_noteid"][:8]
+                    )
+                    tgt = (
+                        rel["target_title"]
+                        or rel["target_preview"][:30]
+                        or rel["display"]
+                        or rel["target_noteid"][:8]
+                    )
+                    lines.append(
+                        f"    - **[冲突优先]** `{rel['relation']}`：{src} {rel['arrow']} {tgt}（`{rel['edgeId']}`）"
+                    )
+            if item["priority"] != "up-to-date" and item.get("live_cited_digest"):
+                lines.append(
+                    f"  - 当前引用指纹（供增量更新写回 `mn_cited_digest`）：`{item['live_cited_digest']}`"
                 )
     lines.append("")
 
@@ -1062,6 +1321,12 @@ def main(argv=None):
     ap.add_argument("--roots", nargs="*", help="本次变动的 MN 顶层根 UUID（空格或逗号分隔）")
     ap.add_argument("--all", action="store_true", help="显式指定全库巡检模式（默认未传 --roots 即全库巡检）")
     ap.add_argument("--tag", help="按 Obsidian 05_Study frontmatter 标签过滤（如 doing）")
+    ap.add_argument("--compact", action="store_true", help="输出高密度单行摘要，显著降低 token 消耗")
+    ap.add_argument(
+        "--only-new-cards",
+        action="store_true",
+        help="仅展示存在未入稿新卡、冲突、断链或引用指纹变动的课题",
+    )
     ap.add_argument("--json-out", help="将结构化结果写入 JSON 文件")
     args = ap.parse_args(argv)
 
@@ -1093,6 +1358,8 @@ def main(argv=None):
             graph["studySet"] or args.study_set,
             args.tag,
             source_info=source_info,
+            compact=args.compact,
+            only_new_cards=args.only_new_cards,
         )
     )
     return 0

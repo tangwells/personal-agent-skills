@@ -603,6 +603,222 @@ mn_roots:
         counts = [item["subtreeCount"] for item in unmounted]
         self.assertEqual(counts, sorted(counts, reverse=True))
 
+    def test_mn_ignored_suppresses_new_cards_and_non_conflict_relations(self):
+        # Note cites CARD_A1 and ignores CARD_A2; non-conflict edges to CARD_A2 are suppressed
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - doing
+aliases:
+  - 过拟合
+mn_roots:
+  - {ROOT_A}
+mn_ignored:
+  - {CARD_A2.lower()}
+状态: 生长中
+---
+# 过拟合
+
+## 核心主张
+
+已有定义[^1]。
+
+[^1]: `原文直接支持`｜[过拟合定义](marginnote4app://note/{CARD_A1})
+""",
+            encoding="utf-8",
+        )
+        # Add a non-conflict edge from CARD_A1 -> CARD_A2 (ignored)
+        rel_data = make_rel_data()
+        rel_data["relations"] = [
+            {
+                "edgeId": "edge-rel-ignored",
+                "owner_noteid": CARD_A1,
+                "source": {"noteid": CARD_A1, "title": "过拟合定义", "preview": ""},
+                "target": {"noteid": CARD_A2, "title": "早停边界", "preview": ""},
+                "relation": "相关",
+                "arrow": "↔",
+                "display": "早停边界",
+                "qualifier": "共同维度：训练监控",
+            }
+        ]
+        self.rel_path.write_text(json.dumps(rel_data, ensure_ascii=False), encoding="utf-8")
+
+        report = self.run_check(roots=[ROOT_A])
+        s1 = report["tier1"][0]
+        self.assertEqual(s1["new_cards"], [])
+        self.assertEqual(s1["new_relations"], [])
+        self.assertEqual(s1["ignored_count"], 1)
+        self.assertEqual(s1["priority"], "up-to-date")
+
+        # If a conflict edge points to ignored CARD_A2, it must still alert
+        rel_data["relations"][0]["relation"] = "冲突/反驳"
+        rel_data["relations"][0]["arrow"] = "→"
+        self.rel_path.write_text(json.dumps(rel_data, ensure_ascii=False), encoding="utf-8")
+        report_conflict = self.run_check(roots=[ROOT_A])
+        s1_c = report_conflict["tier1"][0]
+        self.assertEqual(len(s1_c["new_relations"]), 1)
+        self.assertEqual(s1_c["priority"], "P0")
+
+    def test_cited_digest_detects_inplace_edit_and_new_internal_conflict(self):
+        rel_data = {"studySet": "知识树", "topicid": "TOPIC-1", "relations": [make_rel_data()["relations"][0]]}
+        self.rel_path.write_text(json.dumps(rel_data, ensure_ascii=False), encoding="utf-8")
+        # First write S26Q4_002 citing CARD_A1 and CARD_B1 with no digest to capture live_cited_digest
+        note_path = self.vault / "05_Study" / "S26Q4_002.md"
+        base_note = f"""---
+tags:
+  - Area/人工智能
+aliases:
+  - 泛化控制
+mn_roots:
+  - {ROOT_A}
+  - {ROOT_B}
+mn_ignored: [{CARD_A2}]
+{{digest_line}}状态: 生长中
+---
+# 泛化控制
+
+## 核心主张
+
+综合定义[^1]与惩罚项[^2]。
+
+[^1]: `原文直接支持`｜[过拟合定义](marginnote4app://note/{CARD_A1})
+[^2]: `原文直接支持`｜[L2惩罚项](marginnote4app://note/{CARD_B1})
+"""
+        note_path.write_text(base_note.format(digest_line=""), encoding="utf-8")
+        initial = self.run_check()
+        s2_init = initial["tier1"][0]
+        # Legacy note without mn_cited_digest alerts on internal conflict edge-conflict-1
+        self.assertEqual(len(s2_init["cited_conflicts"]), 1)
+        self.assertEqual(s2_init["priority"], "P0")
+        live_digest = s2_init["live_cited_digest"]
+        self.assertEqual(len(live_digest), 12)
+
+        # Stamp mn_cited_digest -> should now be up-to-date (no delta)
+        note_path.write_text(
+            base_note.format(digest_line=f"mn_cited_digest: {live_digest}\n"),
+            encoding="utf-8",
+        )
+        stamped = self.run_check()
+        s2_stamped = stamped["tier1"][0]
+        self.assertFalse(s2_stamped["cited_content_changed"])
+        self.assertEqual(s2_stamped["priority"], "up-to-date")
+
+        # In-place edit of CARD_A1 bodyText in MN -> cited_content_changed=True -> P1
+        moc_data = make_moc_data()
+        for node in moc_data["nodes"]:
+            if node["noteid"] == CARD_A1:
+                node["bodyText"] = "模型相对于训练数据及噪声水平过于复杂（已修订边界）"
+        self.moc_path.write_text(json.dumps(moc_data, ensure_ascii=False), encoding="utf-8")
+
+        edited = self.run_check()
+        s2_edited = edited["tier1"][0]
+        self.assertTrue(s2_edited["cited_content_changed"])
+        self.assertNotEqual(s2_edited["live_cited_digest"], live_digest)
+        self.assertEqual(s2_edited["priority"], "P0")  # has cited_conflicts + changed
+        md = sync_check.render_markdown(edited, self.vault, "知识树", None)
+        self.assertIn("已入稿卡片原地修订或已引卡间关系变更", md)
+        self.assertIn("当前引用指纹", md)
+
+        # Reset moc_data and add a NEW conflict edge between CARD_A1 and CARD_B1 -> P0
+        self.moc_path.write_text(json.dumps(make_moc_data(), ensure_ascii=False), encoding="utf-8")
+        rel_data = {"studySet": "知识树", "topicid": "TOPIC-1", "relations": [make_rel_data()["relations"][0]]}
+        rel_data["relations"].append(
+            {
+                "edgeId": "edge-conflict-2",
+                "owner_noteid": CARD_A1,
+                "source": {"noteid": CARD_A1, "title": "过拟合定义", "preview": ""},
+                "target": {"noteid": CARD_B1, "title": "L2惩罚项", "preview": ""},
+                "relation": "冲突/矛盾",
+                "arrow": "↔",
+                "display": "L2惩罚项",
+                "qualifier": "新增矛盾",
+            }
+        )
+        self.rel_path.write_text(json.dumps(rel_data, ensure_ascii=False), encoding="utf-8")
+        new_edge_rep = self.run_check()
+        s2_edge = new_edge_rep["tier1"][0]
+        self.assertTrue(s2_edge["cited_content_changed"])
+        self.assertEqual(len(s2_edge["cited_conflicts"]), 2)
+        self.assertEqual(s2_edge["priority"], "P0")
+
+    def test_mn_ack_edges_suppresses_cited_conflict_without_digest(self):
+        rel_data = {"studySet": "知识树", "topicid": "TOPIC-1", "relations": [make_rel_data()["relations"][0]]}
+        self.rel_path.write_text(json.dumps(rel_data, ensure_ascii=False), encoding="utf-8")
+        (self.vault / "05_Study" / "S26Q4_002.md").write_text(
+            f"""---
+tags:
+  - Area/人工智能
+aliases:
+  - 泛化控制
+mn_roots:
+  - {ROOT_A}
+  - {ROOT_B}
+mn_ignored: [{CARD_A2}]
+mn_ack_edges:
+  - edge-conflict-1
+状态: 生长中
+---
+# 泛化控制
+
+## 核心主张
+
+综合定义[^1]与惩罚项[^2]。
+
+[^1]: `原文直接支持`｜[过拟合定义](marginnote4app://note/{CARD_A1})
+[^2]: `原文直接支持`｜[L2惩罚项](marginnote4app://note/{CARD_B1})
+""",
+            encoding="utf-8",
+        )
+        report = self.run_check()
+        s2 = report["tier1"][0]
+        self.assertEqual(s2["cited_conflicts"], [])
+        self.assertEqual(s2["priority"], "up-to-date")
+
+    def test_compact_and_only_new_cards_rendering(self):
+        # S26Q4_001 cites CARD_A1 only (has 1 new card CARD_A2); S26Q4_002 cites CARD_B1 (0 new cards, has new rel)
+        (self.vault / "05_Study" / "S26Q4_001.md").write_text(
+            f"""---
+tags:
+  - Area/人工智能
+mn_roots:
+  - {ROOT_A}
+状态: 生长中
+---
+# 过拟合
+
+## 定义
+
+[^1]: [卡1](marginnote4app://note/{CARD_A1})
+""",
+            encoding="utf-8",
+        )
+        (self.vault / "05_Study" / "S26Q4_002.md").write_text(
+            f"""---
+tags:
+  - Area/人工智能
+mn_roots:
+  - {ROOT_B}
+状态: 生长中
+---
+# 正则化
+
+## 定义
+
+[^1]: [卡B](marginnote4app://note/{CARD_B1})
+""",
+            encoding="utf-8",
+        )
+        rel_data = {"studySet": "知识树", "topicid": "TOPIC-1", "relations": []}
+        self.rel_path.write_text(json.dumps(rel_data, ensure_ascii=False), encoding="utf-8")
+        rep = self.run_check()
+        md_compact = sync_check.render_markdown(
+            rep, self.vault, "知识树", None, compact=True, only_new_cards=True
+        )
+        self.assertIn("compact", md_compact)
+        self.assertIn("S26Q4_001", md_compact)
+        self.assertIn("+1卡", md_compact)
+        self.assertNotIn("S26Q4_002", md_compact)
+
 
 if __name__ == "__main__":
     unittest.main()
