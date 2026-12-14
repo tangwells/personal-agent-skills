@@ -32,6 +32,7 @@ MarginNote 原书 / 文献
                 └── P2 未挂载课题/项目 → 静默留在 MN 与 Anki，不打扰 OB
 
 复用（Obsidian）
+    ├── 架构师式阅读指引：07_Resource/Personal（ob-reading-guide，新建/重构认知地图、实战按症状查读哪几页、开工/黑盒验收清单与卡点反哺）
     ├── 常青课题综合与重构：05_Study（ob-topic-output，雏形 → 生长中 → 常青；H2 主张句 API 与行内双链）
     ├── 主题思辨与涌现：开卷压力测试、跨课题对撞、项目投射与休眠扫描（ob-theme-review，可承接 Weave 推送；增量分流至 05_Study 开放问题/双链、08_假设、06_日志，通过压力测试可晋级「常青」）
     ├── 假设验证：08_假设（ob-hypothesis，结案后沉淀 MN 并回流修订关联课题）
@@ -45,6 +46,7 @@ MarginNote 原书 / 文献
 
 | 用户当前处境 | 下一站 | 建议完成条件 |
 | --- | --- | --- |
+| 拿到一批论文/书单或旧指引想建架构师式认知地图，或白天遇到实际问题想查已有指引该读哪几页、调取开工/黑盒验收清单、反哺卡点 | `ob-reading-guide` | 完成指引新建/重构、四段式症状定位、清单调取或单文件卡点反哺 |
 | 已读完或摘录一段材料，准备形成原子卡 | `mn-distill` | 材料范围、制卡目的和候选批次明确 |
 | 候选卡已在知识树 inbox，等待准入或组织 | `mn-zettelkasten` | 完成只读审查，或用户确认后形成命题簇并落位 |
 | 存量知识树结构混乱、孤立根多或需按规范周期体检重构 | `mn-audit` | 输出 HTML 体检报告并选批，单批完成校验、版本点执行与回读 |
@@ -103,6 +105,7 @@ MarginNote 原书 / 文献
 | `mn-review-collect` | Gemini 4 Hydrogen | 低–中 | 无，脚本化执行 |
 | `mn-anki-reconcile` | Gemini 4 Hydrogen | 低–中 | 无，脚本化对账与快照执行 |
 | `ob-capture-spark` | 泛闪念：Gemini 4 Hydrogen；领域/项目闪念（含术语质询）：Gemini 4 Neon | 低 / 中 | 无 |
+| `ob-reading-guide` | 查指引/调清单/记卡点：Gemini 4 Hydrogen；新建或重构架构师式指引：Gemini 4 Neon | 低 / 中–高 | 无，检索由脚本执行 |
 | `mn-distill` | Gemini 4 Neon；Hydrogen 亦可 | 中–高 | 主对话为轻量档时，第 3 步候选生成与评审委派 `pro` |
 | `mn-zettelkasten` | Hydrogen 或 Neon 即可 | 中 | 审查方案与新卡判断委派 `pro`（对标 Carbon） |
 | `mn-audit` | Hydrogen 或 Neon 即可 | 中 | 阶段 1–2 脚本化扫描；阶段 3 语义改写与跨根建边委派 `pro`（对标 Carbon） |

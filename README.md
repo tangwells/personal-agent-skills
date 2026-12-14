@@ -14,6 +14,7 @@ Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), and routing (`ask
 - `ob-area-audit`
 - `ob-capture-spark`
 - `ob-hypothesis`
+- `ob-reading-guide`
 - `ob-theme-review`
 - `ob-topic-output`
 
