@@ -84,14 +84,14 @@
 }
 ```
 
-### 字段约定与单组简写
+### 字段约定、单组简写与紧凑 v2 契约
 
-- **精简输出约定（降 Token）**：
-  - 传入 `--preflight <preflight.json>` 时**一律省略 `groups[].excerpts`**（渲染脚本按 `sourceNoteId` 自动清洗 `marginnote4app://note/<id>[/<topicId>]` 并注入完整原文摘录、锚点、7 项预检状态、可疑 OCR 字符与阻塞项；仅未传 `--preflight` 时才显式提供 `excerpts`）；
-  - 仅当候选实际引用或依赖辅助上下文时才填写 `extraContext`（数组元素 `{id, role, label, text}`），否则省略，不机械抄录兄弟卡预览；
-  - `learningGoal`、`readerLevel`、`excludedBackground`、`blockers` 无实质新增信息时均可省略；
-  - `coverage[].reason` 与 `cards[].evaluation.reason` 限一句短语（≤25 字）；
-  - **单组简写**：当只处理单张来源卡时，顶层优先直接提供 `sourceNoteId`、`coverage`、`cards`（以及可选 `excerpts`、`extraContext`、`groupLabel`），渲染脚本会自动包装为单元素 `groups` 数组。
+- **紧凑 v2 契约（默认推荐，省输出 Token 且 100% 兼容 v1）**：
+  - 传入 `--preflight <preflight.json>` 时**一律省略 `groups[].excerpts`**（渲染脚本按 `sourceNoteId` 自动清洗 `marginnote4app://note/<id>[/<topicId>]` 并注入原文摘录或纯脑图非元数据正文、锚点、7 项预检状态、可疑 OCR 字符与阻塞项）；单组还可省略 `scope`、`title`、`promptVersion`（默认 `"5.6"`）、卡片 `id`（按 `A,B,...` 自动分配）、`type`（自动推断）、`recommended`（默认 `true`）与默认通过的 `evaluation`；
+  - **去重 `coverage`**：每张卡可直接填写 `title`（核心判断）、`role`（认知作用）与 `quotes`（`sources` 简写），渲染器会自动为未在 `coverage` 中显式列出的卡片合成 `keep` 覆盖项；非保留项可直接写在 `excluded` 数组中（默认 `disposition: "exclude"`，补充项可显式标 `"disposition": "supplement", "targetCardIds": [...]`）；
+  - **`sources` / `quotes` 简写与 `起…止` 范围锚点**：元素支持纯字符串（默认 `excerptIndex: 0, role: "当前摘录"`）、`[indexOrCtxId, quote]` 二元组或完整 `{excerptIndex, quote, role}` 对象；`quote` 既支持逐字子串，也支持 **`"开头短语…结尾短语"`** 范围锚点（无需重复抄录整段长原文，渲染器自动匹配完整起止区间并保持同等高亮与连线）；
+  - 仅当候选实际引用辅助上下文时才填写 `extraContext`，否则省略；`coverage[].reason` 与 `cards[].evaluation.reason` 限一句短语（≤25 字）；
+  - **单组简写**：单张来源卡时顶层直接写 `sourceNoteId`、`cards`、`excluded`（或 `coverage`），渲染脚本自动包装为单元素 `groups` 数组。
 - **原文字句引用 `sources[].quote`**：
   - 必须为原文摘录（`excerptIndex`）或补充上下文（`contextId`）的**逐字子串**（渲染器亦支持空白与中英文标点归一化匹配，但不允许改写原字）。
   - 支持**一卡多段引用**（`sources` 数组多个对象）及**多卡重叠引用同一句**。
@@ -101,6 +101,7 @@
   - `"choice"`：正背面分离默认同时填写 `"question"`（`Q: 题干（**B**）` + 空行 + `A.–D.` 四选项，**严禁含 `解析：`**）与 `"body"`（陈述性命题，含 `**核心信息**`）。
   - `"cloze"`：仅填写 `"body"`（含 `**挖空**`），省略 `"question"`。
   - `"imageNoteIds"`（可选）：当源卡 `excerptImages` 中存在有助于理解该卡的示例图子笔记时填写其 `noteid` 列表；写入阶段会自动将其双链评论排在 `*Reference*` 元信息上方。
+  - `"skipReviewDeck"`（可选，默认 `false`）：单卡级优先级开关；设为 `true`（或在评审页勾选「仅入知识树」）时，该卡仅写入 MarginNote 知识树与 Inbox，不同步至同名复习卡组，避免查阅级细节淹没 FSRS 队列。
 - **前置阻塞项 `blockers`（不再呈现 Q1–Q3 评审决策）**：HTML 评审页已通过顶栏可展开的「预检」状态入口与逐卡操作按钮覆盖常规确认，不再在底部渲染 `评审决策（Q1–Q3）`；`blockers`（或兼容旧版 `decisions.blockers`）可留空由 `--preflight` 自动合成 Q4+ 阻塞项，仅当存在未解决阻塞项时在底部渲染「前置阻塞处理」卡片。如需补充额外选项，可按 `{id, sourceNoteId?, title, detail, options, recommended}` 显式传入。
 
 ## 3. 渲染脚本调用与回执校验

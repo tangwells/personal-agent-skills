@@ -8,7 +8,8 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlparse
 
 
 DEFAULT_VAULT = (
@@ -20,13 +21,44 @@ DEFAULT_VAULT = (
     / "Obsidian"
 )
 DEFAULT_GUIDES_REL = Path("07_Resource") / "Personal"
+DEFAULT_CLIPS_REL = Path("07_Resource") / "Clips"
 
 HEADING_RE = re.compile(r"^(#{2,4})\s+(.+?)\s*$")
 CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*-\s*\[([ xX])\]\s*(.+?)\s*$")
 MN_LINK_RE = re.compile(r"marginnote4app://note/[A-Za-z0-9-]+")
+WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\[\]\n]+)\]\]")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 DATE_PREFIX_RE = re.compile(r"^\d{8}-")
 TABLE_SEP_RE = re.compile(r"^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_+-]+|[\u4e00-\u9fff]+")
+
+T1_DOMAIN_SUFFIXES = (
+    "anthropic.com",
+    "claude.dev",
+    "claude.com",
+    "antigravity.google",
+    "deepmind.google",
+    "openai.com",
+    "arxiv.org",
+    "acm.org",
+    "ieee.org",
+    "sciencedirect.com",
+    "springer.com",
+    "nature.com",
+    "pragmaticengineer.com",
+    "philschmid.de",
+    "github.com",
+)
+T2_DOMAIN_SUFFIXES = (
+    "zhuanlan.zhihu.com",
+    "x.com",
+    "twitter.com",
+    "reddit.com",
+    "substack.com",
+    "medium.com",
+    "sspai.com",
+)
+GENERIC_CLIP_HEADINGS = {"摘要", "正文", "概括", "概述", "关键要点"}
 
 
 def strip_quotes(val: str) -> str:
@@ -88,12 +120,50 @@ def parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str, int]:
 
 
 def split_table_row(line: str) -> List[str]:
+    """Split a markdown table row into cells without breaking on \\|, inline code, or [[wikilinks]]."""
     s = line.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|"):
+    if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    return [cell.strip() for cell in s.split("|")]
+
+    cells: List[str] = []
+    buf: List[str] = []
+    in_code = False
+    wikilink_depth = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_code:
+            if s[i : i + 2] == "[[":
+                wikilink_depth += 1
+                buf.append("[[")
+                i += 2
+                continue
+            if s[i : i + 2] == "]]" and wikilink_depth > 0:
+                wikilink_depth -= 1
+                buf.append("]]")
+                i += 2
+                continue
+            if ch == "|" and wikilink_depth == 0:
+                cells.append("".join(buf).strip())
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
 
 
 def parse_sections(body: str, body_start_line: int) -> List[Dict[str, Any]]:
@@ -264,11 +334,226 @@ def parse_guide(path: Path) -> Dict[str, Any]:
     }
 
 
+def resolve_vault_dir(dir_arg: Optional[str], vault_arg: Optional[str]) -> Path:
+    if vault_arg:
+        return Path(vault_arg).expanduser().resolve()
+    if dir_arg:
+        guides_path = Path(dir_arg).expanduser().resolve()
+        if guides_path.name == "Personal" and guides_path.parent.name == "07_Resource":
+            return guides_path.parent.parent
+        return guides_path
+    return DEFAULT_VAULT
+
+
 def resolve_guides_dir(dir_arg: Optional[str], vault_arg: Optional[str]) -> Path:
     if dir_arg:
         return Path(dir_arg).expanduser().resolve()
     vault = Path(vault_arg).expanduser().resolve() if vault_arg else DEFAULT_VAULT
     return vault / DEFAULT_GUIDES_REL
+
+
+def resolve_clips_dir(clips_dir_arg: Optional[str], vault_arg: Optional[str]) -> Path:
+    if clips_dir_arg:
+        return Path(clips_dir_arg).expanduser().resolve()
+    vault = Path(vault_arg).expanduser().resolve() if vault_arg else DEFAULT_VAULT
+    return vault / DEFAULT_CLIPS_REL
+
+
+def classify_source_tier(source_url: str) -> Tuple[str, str]:
+    """Return (tier, host) heuristic from a clip's source URL."""
+    if not source_url:
+        return "T3", ""
+    parsed = urlparse(source_url.strip())
+    host = (parsed.netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return "T3", ""
+    for suf in T1_DOMAIN_SUFFIXES:
+        if host == suf or host.endswith("." + suf):
+            return "T1", host
+    for suf in T2_DOMAIN_SUFFIXES:
+        if host == suf or host.endswith("." + suf):
+            return "T2", host
+    return "T3", host
+
+
+def parse_clip(path: Path) -> Dict[str, Any]:
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    meta, body, body_start_line = parse_frontmatter(text)
+    sections = parse_sections(body, body_start_line)
+
+    stem_title = DATE_PREFIX_RE.sub("", path.stem)
+    title = str(meta.get("title") or stem_title)
+    source = str(meta.get("source") or "")
+    published = str(meta.get("published") or meta.get("created") or "")
+    raw_tags = meta.get("tags", [])
+    if isinstance(raw_tags, list):
+        tags = [str(t) for t in raw_tags if str(t).strip()]
+    else:
+        tags = [str(raw_tags)] if str(raw_tags).strip() else []
+    tier, host = classify_source_tier(source)
+
+    headings: List[str] = []
+    for sec in sections:
+        if sec["level"] <= 3:
+            h_clean = sec["title"].strip()
+            if h_clean and h_clean not in GENERIC_CLIP_HEADINGS:
+                headings.append(h_clean[:90])
+            if len(headings) >= 8:
+                break
+
+    return {
+        "file": path.name,
+        "stem": path.stem,
+        "path": str(path),
+        "title": title,
+        "source": source,
+        "host": host,
+        "tier": tier,
+        "published": published,
+        "tags": tags,
+        "bytes": path.stat().st_size,
+        "headings": headings,
+        "_body_head": body[:4000],
+    }
+
+
+def search_clips(
+    clips_dir: Path, query: str = "", top_k: int = 20
+) -> List[Dict[str, Any]]:
+    if not clips_dir.is_dir():
+        return []
+    files = sorted(clips_dir.glob("*.md"), key=lambda p: p.name, reverse=True)
+    clips = [parse_clip(p) for p in files]
+    terms = expand_query_terms(query) if query.strip() else []
+    tier_rank = {"T1": 0, "T2": 1, "T3": 2}
+
+    if not terms:
+        clips.sort(key=lambda c: (tier_rank.get(c["tier"], 3), c["file"]), reverse=False)
+        return [{k: v for k, v in c.items() if not k.startswith("_")} for c in clips[:top_k]]
+
+    results: List[Dict[str, Any]] = []
+    for c in clips:
+        score = 0.0
+        matched: Set[str] = set()
+        title_blob = " ".join([c["title"], c["file"], " ".join(c["tags"]), c["host"]]).lower()
+        headings_blob = " ".join(c["headings"]).lower()
+        body_blob = c["_body_head"].lower()
+
+        for t in terms:
+            weight = 1.0 if len(t) >= 2 else 0.4
+            if t in title_blob:
+                score += 4.0 * weight
+                matched.add(t)
+            if t in headings_blob:
+                score += 2.0 * weight
+                matched.add(t)
+            if t in body_blob:
+                score += 0.6 * weight
+                matched.add(t)
+
+        if score > 0:
+            item = {k: v for k, v in c.items() if not k.startswith("_")}
+            item["score"] = round(score, 2)
+            item["matched_terms"] = sorted(matched)
+            results.append(item)
+
+    results.sort(key=lambda r: (-r["score"], tier_rank.get(r["tier"], 3), r["file"]))
+    return results[:top_k]
+
+
+def collect_vault_stems(vault_dir: Path) -> Set[str]:
+    stems: Set[str] = set()
+    if not vault_dir.is_dir():
+        return stems
+    for md in vault_dir.rglob("*.md"):
+        stems.add(md.stem)
+    return stems
+
+
+def extract_wikilinks(body: str, body_start_line: int) -> List[Dict[str, Any]]:
+    """Extract non-embed wikilinks outside fenced code blocks and inline code."""
+    links: List[Dict[str, Any]] = []
+    in_code = False
+    for offset, line in enumerate(body.splitlines()):
+        lineno = body_start_line + offset
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in WIKILINK_RE.finditer(cleaned):
+            raw = m.group(1).strip()
+            target = raw.split("|", 1)[0].split("#", 1)[0].split("^", 1)[0].strip()
+            if not target or target.startswith("<"):
+                continue
+            links.append({"line": lineno, "raw": raw, "target": target})
+    return links
+
+
+def verify_guides(
+    guides: List[Dict[str, Any]], vault_dir: Path
+) -> Dict[str, Any]:
+    stems = collect_vault_stems(vault_dir)
+    issues: List[Dict[str, Any]] = []
+    checked_links = 0
+
+    for g in guides:
+        meta, body, body_start_line = parse_frontmatter(g["_text"])
+        links = extract_wikilinks(body, body_start_line)
+        checked_links += len(links)
+        for lk in links:
+            target_stem = lk["target"][:-3] if lk["target"].endswith(".md") else lk["target"]
+            target_name = Path(target_stem).name
+            if target_stem not in stems and target_name not in stems:
+                issues.append(
+                    {
+                        "file": g["file"],
+                        "line": lk["line"],
+                        "kind": "broken_wikilink",
+                        "detail": f"[[{lk['raw']}]] -> target `{lk['target']}` not found in vault",
+                    }
+                )
+        if g["format"] == "architect":
+            if not g["pre_checklist"]:
+                issues.append(
+                    {
+                        "file": g["file"],
+                        "line": 1,
+                        "kind": "missing_pre_checklist",
+                        "detail": "architect guide missing 4.1 pre-work checklist items",
+                    }
+                )
+            if not g["audit_checklist"]:
+                issues.append(
+                    {
+                        "file": g["file"],
+                        "line": 1,
+                        "kind": "missing_audit_checklist",
+                        "detail": "architect guide missing 4.2 audit checklist items",
+                    }
+                )
+            for row in g["routing_rows"]:
+                if not row["read_target"]:
+                    issues.append(
+                        {
+                            "file": g["file"],
+                            "line": row["line"],
+                            "kind": "malformed_routing_row",
+                            "detail": f"routing row missing read_target column: `{row['symptom'][:40]}`",
+                        }
+                    )
+
+    return {
+        "vault_dir": str(vault_dir),
+        "guides_checked": len(guides),
+        "wikilinks_checked": checked_links,
+        "issue_count": len(issues),
+        "ok": len(issues) == 0,
+        "issues": issues,
+    }
 
 
 def load_guides(guides_dir: Path) -> List[Dict[str, Any]]:
@@ -489,9 +774,50 @@ def format_checklist_markdown(data: Dict[str, Any]) -> str:
     return "\n".join(lines).rstrip()
 
 
+def format_clips_markdown(clips: List[Dict[str, Any]], clips_dir: Path, query: str) -> str:
+    header = f"# Clips Inventory (`{clips_dir}`, hits={len(clips)}"
+    if query:
+        header += f", query=`{query}`"
+    header += ")"
+    if not clips:
+        return header + "\n\nNo matching clips found."
+    lines = [header, ""]
+    for c in clips:
+        meta_bits = [c["tier"]]
+        if c["host"]:
+            meta_bits.append(c["host"])
+        if c["published"]:
+            meta_bits.append(c["published"])
+        if "score" in c:
+            meta_bits.append(f"score={c['score']}")
+        lines.append(f"- **[{', '.join(meta_bits)}]** `{c['file']}`")
+        if c["title"] and c["title"] != c["stem"]:
+            lines.append(f"  - title: {c['title']}")
+        if c["tags"]:
+            lines.append(f"  - tags: {', '.join(c['tags'])}")
+        if c["headings"]:
+            lines.append(f"  - H: {' | '.join(c['headings'])}")
+    return "\n".join(lines)
+
+
+def format_verify_markdown(report: Dict[str, Any]) -> str:
+    status = "OK" if report["ok"] else "FAILED"
+    lines = [
+        f"# Reading Guides Verify ({status})",
+        f"- vault: `{report['vault_dir']}`",
+        f"- guides checked: {report['guides_checked']} | wikilinks checked: {report['wikilinks_checked']} | issues: {report['issue_count']}",
+    ]
+    if report["issues"]:
+        lines.append("")
+        lines.append("## Issues")
+        for item in report["issues"]:
+            lines.append(f"- `{item['file']}` L{item['line']} [{item['kind']}]: {item['detail']}")
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Index, search, and extract checklists from Obsidian reading guides."
+        description="Index, search, verify, and extract checklists from Obsidian reading guides and clips."
     )
     parser.add_argument("--dir", dest="guides_dir", help="Override guides directory path.")
     parser.add_argument("--vault", dest="vault_dir", help="Override Obsidian vault root path.")
@@ -516,12 +842,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_chk.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    p_clips = sub.add_parser("clips", help="Scan and search 07_Resource/Clips with source-tier hints and H2/H3 outlines.")
+    p_clips.add_argument("--query", "-q", default="", help="Optional keyword query.")
+    p_clips.add_argument("--top", type=int, default=20, help="Maximum clips to return.")
+    p_clips.add_argument("--clips-dir", dest="clips_dir", help="Override Clips directory path.")
+    p_clips.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_ver = sub.add_parser("verify", help="Verify wikilink targets and architect guide structural integrity.")
+    p_ver.add_argument("--target", "-t", default="", help="Optional single guide filename, title, or alias.")
+    p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     return parser
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "clips":
+        clips_dir = resolve_clips_dir(args.clips_dir, args.vault_dir)
+        items = search_clips(clips_dir, query=args.query, top_k=args.top)
+        if args.json:
+            print(
+                json.dumps(
+                    {"clips_dir": str(clips_dir), "query": args.query, "count": len(items), "clips": items},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(format_clips_markdown(items, clips_dir, args.query))
+        return 0
+
     guides_dir = resolve_guides_dir(args.guides_dir, args.vault_dir)
     guides = load_guides(guides_dir)
 
@@ -556,6 +908,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(format_checklist_markdown(extracted))
         return 0
+
+    if args.command == "verify":
+        vault_dir = resolve_vault_dir(args.guides_dir, args.vault_dir)
+        selected = guides
+        if args.target:
+            found = find_target_guide(guides, args.target)
+            if found is None:
+                print(f"Error: reading guide not found matching `{args.target}` in `{guides_dir}`.", file=sys.stderr)
+                return 1
+            selected = [found]
+        report = verify_guides(selected, vault_dir)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_verify_markdown(report))
+        return 0 if report["ok"] else 1
 
     return 2
 

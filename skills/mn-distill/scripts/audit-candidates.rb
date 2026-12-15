@@ -25,6 +25,14 @@ FOOTNOTE_DEF_RE = /^\[\^\d+\]:.*$/u
 INVERTED_CAUSE_RE = /(?:这也|这正是|这就是)[^。\n]{2,40}的原因/u
 LIST_OR_OPTION_LINE_RE = /\A\s*(?:[-*+]\s|\d+[.)、]\s|[A-D]\.\s|Q:\s|\$\$)/u
 MAX_PROSE_SENTENCE_CHARS = 120
+QA_QUESTION_MAX_CHARS = 65
+QA_MAX_BOLD_SPANS = 3
+QA_MAX_BOLD_CHARS = 60
+CLOZE_MAX_MAIN_CHARS = 100
+CLOZE_MAX_BLANK_CHARS = 20
+CHOICE_MAX_FRONT_CHARS = 160
+SET_ENUM_Q_RE = /(?:哪[三四五六七八九十几]\s*[项个类种条步]|列出全部|包括哪(?:些|几))/u
+COMPOUND_Q_RE = /(?:分别[^。？！?\n]*(?:什么|哪|如何|为何|有何)|(?:什么|哪|如何|为何|有何)[^。？！?\n]*[，,；;][^。？！?\n]*(?:什么|哪|如何|为何|有何))/u
 
 options = {}
 OptionParser.new do |parser|
@@ -39,6 +47,8 @@ warnings = []
 type_counts = Hash.new(0)
 answer_positions = Hash.new(0)
 front_sync_count = 0
+deck_sync_count = 0
+tree_only_count = 0
 image_card_count = 0
 
 begin
@@ -65,6 +75,7 @@ if data.is_a?(Hash) && data["groups"].is_a?(Array)
   agg_pos = Hash.new(0)
   total_cards = 0
   total_deck = 0
+  total_tree_only = 0
   total_front = 0
   total_img = 0
   group_results = []
@@ -86,6 +97,7 @@ if data.is_a?(Hash) && data["groups"].is_a?(Array)
       group_results << res
       total_cards += res["cardCount"].to_i
       total_deck += res["deckSyncCount"].to_i
+      total_tree_only += res["treeOnlyCount"].to_i
       total_front += res["frontSyncCount"].to_i
       total_img += res["imageCardCount"].to_i
       (res["typeCounts"] || {}).each { |k, v| agg_types[k] += v.to_i }
@@ -103,6 +115,7 @@ if data.is_a?(Hash) && data["groups"].is_a?(Array)
     groupCount: groups.length,
     cardCount: total_cards,
     deckSyncCount: total_deck,
+    treeOnlyCount: total_tree_only,
     frontSyncCount: total_front,
     imageCardCount: total_img,
     typeCounts: agg_types,
@@ -149,6 +162,42 @@ end
 
 def split_markdown_blocks(body)
   body.strip.split(/\n\s*\n/u, 2).map(&:strip)
+end
+
+def clean_prose_len(text)
+  text.to_s
+      .gsub(/\$\$[^$]*?\$\$|\$[^$\n]+\$|\[\^\d+\]|\*\*|`/u, "")
+      .gsub(/\s+/u, " ")
+      .strip
+      .length
+end
+
+def check_qa_atomicity(question, body, label, warnings)
+  if question && !question.empty?
+    if question.scan(/[?？]/u).length >= 2
+      warnings << "#{label}: QA question contains multiple question marks; split compound questions into separate atomic cards"
+    end
+    if SET_ENUM_Q_RE.match?(question)
+      warnings << "#{label}: QA question asks for a multi-item set/enumeration; keep unordered sets ≤ 2–3 items, split into atomic cards, or mark skipReviewDeck"
+    end
+    if COMPOUND_Q_RE.match?(question)
+      warnings << "#{label}: QA question asks multiple dimensions at once; consider splitting into single-target atomic cards"
+    end
+    q_len = clean_prose_len(question)
+    if q_len > QA_QUESTION_MAX_CHARS
+      warnings << "#{label}: QA question is long (#{q_len} chars > #{QA_QUESTION_MAX_CHARS}); use a concise context tag + single short question while keeping full self-containment on the back"
+    end
+  end
+
+  main_body = body.gsub(FOOTNOTE_DEF_RE, "")
+  bold_spans = main_body.scan(/\*\*([^*\n]+)\*\*/u).flatten
+  if bold_spans.length > QA_MAX_BOLD_SPANS
+    warnings << "#{label}: QA back has #{bold_spans.length} bold spans (>#{QA_MAX_BOLD_SPANS}); keep bold core recall targets to 1–2 focused points"
+  end
+  bold_chars = bold_spans.sum { |s| clean_prose_len(s) }
+  if bold_chars > QA_MAX_BOLD_CHARS
+    warnings << "#{label}: QA back bold core text is long (#{bold_chars} chars > #{QA_MAX_BOLD_CHARS}); keep recalled core minimal while leaving context unbolded"
+  end
 end
 
 def normalize_for_duplicate(text)
@@ -223,7 +272,7 @@ def check_common_mechanics(text, label, field_name, issues, warnings, footnote_d
   end
 end
 
-def audit_choice(body, index, issues)
+def audit_choice(body, index, issues, warnings)
   label = "card[#{index}]"
   lines = body.lines.map(&:strip).reject(&:empty?)
   header = lines.first
@@ -236,6 +285,7 @@ def audit_choice(body, index, issues)
   answers = match[1].split(",")
   found_options = {}
   explanation_found = false
+  front_lines = [header]
   lines.drop(1).each do |line|
     if ANSWER_LINE_RE.match?(line)
       issues << "#{label}: Choice must not contain a standalone 'Answer:' line"
@@ -245,6 +295,7 @@ def audit_choice(body, index, issues)
       explanation_found = !line.delete_prefix("解析：").strip.empty?
       next
     end
+    front_lines << line
     option_match = OPTION_RE.match(line)
     next unless option_match
 
@@ -265,6 +316,10 @@ def audit_choice(body, index, issues)
     issues << "#{label}: marked answer repeats or references a missing option"
   end
   issues << "#{label}: Choice needs a non-empty 解析： line" unless explanation_found
+  front_len = clean_prose_len(front_lines.join(" "))
+  if front_len > CHOICE_MAX_FRONT_CHARS
+    warnings << "#{label}: Choice front is long (#{front_len} chars > #{CHOICE_MAX_FRONT_CHARS}); keep stem and options concise or convert to split QA"
+  end
   answers.length == 1 ? answers.first : nil
 end
 
@@ -283,6 +338,7 @@ def audit_qa_single_body(body, index, issues, warnings)
   elsif WHOLE_BOLD_RE.match?(answer.strip)
     warnings << "#{label}: entire QA answer is wrapped in bold; bold only core phrases"
   end
+  check_qa_atomicity(question, answer, label, warnings)
 end
 
 def audit_choice_split(body, question, index, issues, warnings)
@@ -342,6 +398,11 @@ def audit_choice_split(body, question, index, issues, warnings)
     warnings << "#{label}: split Choice back (body) still looks like Q&A; back should be a declarative proposition"
   end
 
+  front_len = clean_prose_len(question)
+  if front_len > CHOICE_MAX_FRONT_CHARS
+    warnings << "#{label}: Choice front is long (#{front_len} chars > #{CHOICE_MAX_FRONT_CHARS}); keep stem and options concise or convert to split QA"
+  end
+
   answers.length == 1 ? answers.first : nil
 end
 
@@ -361,15 +422,30 @@ def audit_qa_split(body, question, index, issues, warnings)
   unless FRONT_HINT_RE.match?(question)
     warnings << "#{label}: question contains neither a question mark nor '{{...}}' cloze"
   end
+  check_qa_atomicity(question, body, label, warnings)
 end
 
-def audit_cloze(body, index, issues, warnings)
+def audit_cloze(body, index, issues, warnings, card_skip_review = false)
   label = "card[#{index}]"
-  blanks = body.scan(BOLD_RE)
+  blanks = body.scan(/\*\*([^*\n]+)\*\*/u).flatten
   if blanks.empty?
     issues << "#{label}: Cloze contains no '**…**' blank"
   elsif blanks.length > 3
     warnings << "#{label}: Cloze has #{blanks.length} bold blanks (>3)"
+  end
+  return if card_skip_review
+
+  main_text = body.gsub(FOOTNOTE_DEF_RE, "").strip
+  main_len = clean_prose_len(main_text)
+  if main_len > CLOZE_MAX_MAIN_CHARS
+    warnings << "#{label}: Cloze main sentence is long (#{main_len} chars > #{CLOZE_MAX_MAIN_CHARS}); shorten it or route to split QA so the flashcard front stays concise"
+  end
+  max_blank_len = blanks.map { |b| clean_prose_len(b) }.max.to_i
+  if max_blank_len > CLOZE_MAX_BLANK_CHARS
+    warnings << "#{label}: Cloze contains a long blank (#{max_blank_len} chars > #{CLOZE_MAX_BLANK_CHARS}); shorten the blank or convert to split QA"
+  end
+  if FOOTNOTE_DEF_RE.match?(body)
+    warnings << "#{label}: Cloze contains footnote definitions that appear on the front; prefer routing footnote-dependent propositions to split QA"
   end
 end
 
@@ -430,8 +506,23 @@ cards.each_with_index do |card, zero_index|
     end
   end
 
+  card_skip_review = false
+  if card.key?("skipReviewDeck") && !card["skipReviewDeck"].nil?
+    if [true, false].include?(card["skipReviewDeck"])
+      card_skip_review = card["skipReviewDeck"] == true
+    else
+      issues << "#{label}: skipReviewDeck must be a boolean when provided"
+    end
+  end
+  effective_skip_review = skip_review_deck || card_skip_review
+  if effective_skip_review
+    tree_only_count += 1
+  else
+    deck_sync_count += 1
+  end
+
   if has_question
-    front_sync_count += 1
+    front_sync_count += 1 unless effective_skip_review
     if question_text.start_with?("Q:")
       type_counts["choice"] += 1
       answer = audit_choice_split(body, question_text, index, issues, warnings)
@@ -442,9 +533,9 @@ cards.each_with_index do |card, zero_index|
     end
   elsif body.start_with?("Q:")
     type_counts["choice"] += 1
-    answer = audit_choice(body, index, issues)
+    answer = audit_choice(body, index, issues, warnings)
     answer_positions[answer] += 1 if answer
-    unless skip_review_deck
+    unless effective_skip_review
       warnings << "#{label}: single-body Choice without split 'question' will expose '解析：' on the review card front and put multiple-choice syntax into the knowledge tree; prefer split Choice with 'question' (front) and declarative 'body' (back)"
     end
   else
@@ -454,7 +545,7 @@ cards.each_with_index do |card, zero_index|
       audit_qa_single_body(body, index, issues, warnings)
     else
       type_counts["cloze"] += 1
-      audit_cloze(body, index, issues, warnings)
+      audit_cloze(body, index, issues, warnings, effective_skip_review)
     end
   end
   normalized_bodies << [index, normalize_for_duplicate(body)]
@@ -494,17 +585,19 @@ if answer_positions.values.sum > 1
   end
 end
 
-if skip_review_deck && front_sync_count.positive?
+top_level_unskipped_fronts = cards.count do |c|
+  c.is_a?(Hash) && c["question"].is_a?(String) && !c["question"].strip.empty? && c["skipReviewDeck"] != true
+end
+if skip_review_deck && top_level_unskipped_fronts.positive?
   issues << "skipReviewDeck cannot be true when cards contain split QA/Choice custom question fronts"
 end
-
-deck_sync_count = skip_review_deck ? 0 : cards.length
 
 result = {
   ok: issues.empty?,
   sourceNoteId: data.is_a?(Hash) ? data["sourceNoteId"] : nil,
   cardCount: cards.length,
   deckSyncCount: deck_sync_count,
+  treeOnlyCount: tree_only_count,
   frontSyncCount: front_sync_count,
   imageCardCount: image_card_count,
   typeCounts: type_counts,

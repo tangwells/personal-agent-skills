@@ -346,13 +346,15 @@ jq -e '
       (.imageNoteIds | type == "array")
       and all(.imageNoteIds[]; type == "string" and length > 0)
     ))
+    and ((has("skipReviewDeck") | not) or .skipReviewDeck == null or (.skipReviewDeck | type == "boolean"))
   )
-' "$ir_file" >/dev/null || fail_json "IR must contain sourceNoteId, optional reviewDeckId/skipReviewDeck/inboxNoteId/skipInbox/markSourceOrange, and 1–20 cards with non-empty bodies (and optional non-empty question); lines must not start with Markdown headings."
+' "$ir_file" >/dev/null || fail_json "IR must contain sourceNoteId, optional reviewDeckId/skipReviewDeck/inboxNoteId/skipInbox/markSourceOrange, and 1–20 cards with non-empty bodies (and optional non-empty question/skipReviewDeck); lines must not start with Markdown headings."
 
 source_note=$(clean_note_id "$(jq -r '.sourceNoteId' "$ir_file")")
 [[ -n "$source_note" ]] || fail_json "Invalid sourceNoteId in IR"
 card_count=$(jq '.cards | length' "$ir_file")
-front_count=$(jq '[.cards[] | select((.question // "") | length > 0)] | length' "$ir_file")
+front_count=$(jq '[.cards[] | select(.skipReviewDeck != true and ((.question // "") | length > 0))] | length' "$ir_file")
+unskipped_card_count=$(jq '[.cards[] | select(.skipReviewDeck != true)] | length' "$ir_file")
 
 ir_skip_review_deck=$(jq -r 'if .skipReviewDeck == true then 1 else 0 end' "$ir_file")
 ir_skip_inbox=$(jq -r 'if .skipInbox == true then 1 else 0 end' "$ir_file")
@@ -369,6 +371,13 @@ fi
 if ((skip_review_deck == 1 && front_count > 0)); then
   fail_json "Cannot skip review deck when IR contains cards with custom question fronts"
 fi
+if ((skip_review_deck == 1)); then
+  deck_sync_count=0
+else
+  deck_sync_count=$unskipped_card_count
+fi
+tree_only_count=$((card_count - deck_sync_count))
+effective_skip_review_deck=$((skip_review_deck == 1 || deck_sync_count == 0 ? 1 : 0))
 
 active_note=$source_note
 active_step="read-source"
@@ -434,9 +443,7 @@ fi
 
 deck_id=""
 deck_title=""
-deck_sync_count=0
-if ((skip_review_deck == 0)); then
-  deck_sync_count=$card_count
+if ((effective_skip_review_deck == 0)); then
   active_step="resolve-review-deck"
   http_call GET "/decks" "$tmp_dir/decks.json"
   ir_deck_id=$(jq -r '.reviewDeckId // empty' "$ir_file")
@@ -541,8 +548,9 @@ if ((dry_run)); then
     --arg createMode "$create_mode" \
     --argjson cardCount "$card_count" \
     --argjson deckSyncCount "$deck_sync_count" \
+    --argjson treeOnlyCount "$tree_only_count" \
     --argjson frontCount "$front_count" \
-    --argjson skipReviewDeck "$skip_review_deck" \
+    --argjson skipReviewDeck "$effective_skip_review_deck" \
     --argjson skipInbox "$skip_inbox" \
     --arg paletteSource "$color_source" \
     --arg colorHex "$color_hex" \
@@ -568,6 +576,7 @@ if ((dry_run)); then
       createMode:$createMode,
       cardCount:$cardCount,
       deckSyncCount:$deckSyncCount,
+      treeOnlyCount:$treeOnlyCount,
       frontCount:$frontCount,
       presentation:{colorIndex:1,fillIndex:1,paletteSource:$paletteSource,colorHex:$colorHex,orangeHex:$orangeHex},
       parentMetadataFound:true,
@@ -668,7 +677,8 @@ if [[ "$create_mode" == "bundle" ]]; then
       --arg body "$(jq -j '.body' <<<"$card_json")" \
       --arg question "$(jq -j '.question // ""' <<<"$card_json")" \
       --argjson imageCount "$image_count" \
-      '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount}' >> "$expected_file"
+      --argjson skipReviewDeck "$(jq -r 'if .skipReviewDeck == true then true else false end' <<<"$card_json")" \
+      '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount,skipReviewDeck:$skipReviewDeck}' >> "$expected_file"
     jq -cn \
       --arg noteid "$note_id" \
       --argjson index "$index" \
@@ -750,7 +760,8 @@ else
       --arg body "$card_body" \
       --arg question "$(jq -j '.question // ""' <<<"$card_json")" \
       --argjson imageCount "$image_count" \
-      '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount}' >> "$expected_file"
+      --argjson skipReviewDeck "$(jq -r 'if .skipReviewDeck == true then true else false end' <<<"$card_json")" \
+      '{noteid:$noteid,body:$body,question:$question,imageCount:$imageCount,skipReviewDeck:$skipReviewDeck}' >> "$expected_file"
     jq -cn \
       --arg noteid "$note_id" \
       --argjson index "$index" \
@@ -819,7 +830,7 @@ if [[ "$verified_count" -ne "$card_count" ]]; then
 fi
 
 deck_verification='[]'
-if ((skip_review_deck == 0)); then
+if ((effective_skip_review_deck == 0)); then
   active_step="snapshot-review-deck"
   create_snapshot "$deck_id" "mn-distill 同步复习卡前"
 
@@ -828,6 +839,7 @@ if ((skip_review_deck == 0)); then
     {
       cards: [
         .[]
+        | select(.skipReviewDeck != true)
         | if (.question // "") != "" then
             {sourceNoteId:.noteid, question:.question}
           else
@@ -847,7 +859,7 @@ if ((skip_review_deck == 0)); then
     '
     {
       noteIds: [
-        $expected[] as $e
+        $expected[] | select(.skipReviewDeck != true) | . as $e
         | ($deck[0].items[]? | select(.sourceNoteId == $e.noteid) | .cardNoteId)
         | select(. != null and . != "")
       ] | unique
@@ -868,7 +880,7 @@ if ((skip_review_deck == 0)); then
     '
     def norm: gsub("\r"; "") | sub("\\n+$"; "") | gsub("\\{\\{|\\}\\}|\\*\\*"; "");
     [
-      $expected[] as $e
+      $expected[] | select(.skipReviewDeck != true) | . as $e
       | ($deck[0].items[]? | select(.sourceNoteId == $e.noteid)) as $d
       | (if $d and ($d.cardNoteId // "") != "" then ($fronts[0].items[]? | select(.noteid == $d.cardNoteId)) else null end) as $f
       | (($e.question // "") != "") as $is_custom
@@ -901,7 +913,7 @@ if ((skip_review_deck == 0)); then
   fi
 
   deck_verified_count=$(jq '[.[] | select(.valid == true)] | length' <<<"$deck_verification")
-  if [[ "$deck_verified_count" -ne "$card_count" ]]; then
+  if [[ "$deck_verified_count" -ne "$deck_sync_count" ]]; then
     jq -n \
       --argjson reviewDeck "$(jq -cn --arg deckId "$deck_id" --arg title "$deck_title" '{deckId:$deckId,title:$title}')" \
       --argjson verification "$verification" \
@@ -1069,7 +1081,9 @@ active_note=""
 jq -n \
   --arg sourceNoteId "$source_note" \
   --arg createMode "$create_mode" \
-  --argjson skipReviewDeck "$skip_review_deck" \
+  --argjson skipReviewDeck "$effective_skip_review_deck" \
+  --argjson deckSyncCount "$deck_sync_count" \
+  --argjson treeOnlyCount "$tree_only_count" \
   --arg deckId "$deck_id" \
   --arg deckTitle "$deck_title" \
   --argjson skipInbox "$skip_inbox" \
@@ -1088,6 +1102,8 @@ jq -n \
     verified:true,
     sourceNoteId:$sourceNoteId,
     createMode:$createMode,
+    deckSyncCount:$deckSyncCount,
+    treeOnlyCount:$treeOnlyCount,
     reviewDeck:(if $skipReviewDeck == 1 then null else {deckId:$deckId,title:$deckTitle} end),
     inboxTarget:(if $skipInbox == 1 then null else {noteid:$inboxNoteId,topicid:$inboxTopicId,studySetTitle:$inboxStudySetTitle,title:$inboxTitle} end),
     cards:$cards,

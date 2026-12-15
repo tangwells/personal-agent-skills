@@ -178,6 +178,107 @@ class TestScanGuides(unittest.TestCase):
         self.assertEqual(len(chk["sections"]), 1)
         self.assertIn("独立校验脚本", chk["sections"][0]["content"])
 
+    def test_split_table_row_handles_escaped_pipes_code_and_wikilinks(self) -> None:
+        row = r"| 症状 `a | b` | [[20261214-Building effective AI agents\|底座]] | **01** | Sec. 2 \| Fig. 1 | 跳过 |"
+        cells = scan_guides.split_table_row(row)
+        self.assertEqual(len(cells), 5)
+        self.assertEqual(cells[0], "症状 `a | b`")
+        self.assertEqual(cells[1], "[[20261214-Building effective AI agents|底座]]")
+        self.assertEqual(cells[2], "**01**")
+        self.assertEqual(cells[3], "Sec. 2 | Fig. 1")
+        self.assertEqual(cells[4], "跳过")
+
+        row_unescaped_wl = "| 症状 | [[NoteName|Alias]] | **02** | Sec. 3 | 跳过 |"
+        cells2 = scan_guides.split_table_row(row_unescaped_wl)
+        self.assertEqual(len(cells2), 5)
+        self.assertEqual(cells2[1], "[[NoteName|Alias]]")
+
+    def test_clips_scan_and_tier_classification(self) -> None:
+        clips_dir = self.guides_dir / "Clips"
+        clips_dir.mkdir()
+        (clips_dir / "20261214-Building effective AI agents.md").write_text(
+            "---\n"
+            "title: Building effective AI agents\n"
+            "source: https://www.anthropic.com/research/building-effective-agents\n"
+            "published: 2024-12-19\n"
+            "tags:\n"
+            "  - AI-Agent\n"
+            "---\n"
+            "## 摘要\nSummary\n"
+            "## What are agents?\nBody\n"
+            "### Workflow: Routing\nBody\n",
+            encoding="utf-8",
+        )
+        (clips_dir / "20261207-工程复盘.md").write_text(
+            "---\n"
+            "title: Harness Engineering 实践\n"
+            "source: https://zhuanlan.zhihu.com/p/123456\n"
+            "---\n"
+            "## 核心公式\nBody\n",
+            encoding="utf-8",
+        )
+        (clips_dir / "20261030-澳门一日游.md").write_text(
+            "---\ntitle: 澳门美食\nsource: https://example.com/macau\n---\n## 美食\n",
+            encoding="utf-8",
+        )
+
+        hits = scan_guides.search_clips(clips_dir, query="agent harness", top_k=10)
+        self.assertEqual(len(hits), 2)
+        by_file = {h["file"]: h for h in hits}
+        self.assertEqual(by_file["20261214-Building effective AI agents.md"]["tier"], "T1")
+        self.assertEqual(
+            by_file["20261214-Building effective AI agents.md"]["headings"],
+            ["What are agents?", "Workflow: Routing"],
+        )
+        self.assertEqual(by_file["20261207-工程复盘.md"]["tier"], "T2")
+
+        script = str(SCRIPT_DIR / "scan_guides.py")
+        proc = subprocess.run(
+            [sys.executable, script, "clips", "--clips-dir", str(clips_dir), "-q", "agent", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["clips"][0]["tier"], "T1")
+
+    def test_verify_wikilinks_pass_and_fail(self) -> None:
+        vault = Path(self.tmp.name) / "vault"
+        personal = vault / "07_Resource" / "Personal"
+        clips = vault / "07_Resource" / "Clips"
+        personal.mkdir(parents=True)
+        clips.mkdir(parents=True)
+        (clips / "20261214-Valid Clip.md").write_text("# Valid\n", encoding="utf-8")
+
+        good_guide = ARCHITECT_SAMPLE + "\n## 5. 材料索引\n1. [[20261214-Valid Clip#Valid]]\n"
+        (personal / "20261214-Good.md").write_text(good_guide, encoding="utf-8")
+
+        script = str(SCRIPT_DIR / "scan_guides.py")
+        ok_proc = subprocess.run(
+            [sys.executable, script, "--vault", str(vault), "verify", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(ok_proc.returncode, 0)
+        ok_data = json.loads(ok_proc.stdout)
+        self.assertTrue(ok_data["ok"])
+        self.assertEqual(ok_data["wikilinks_checked"], 1)
+
+        bad_guide = ARCHITECT_SAMPLE + "\n## 5. 材料索引\n1. [[20261214-Missing Clip]]\n"
+        (personal / "20261214-Bad.md").write_text(bad_guide, encoding="utf-8")
+
+        bad_proc = subprocess.run(
+            [sys.executable, script, "--vault", str(vault), "verify", "-t", "Bad", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad_proc.returncode, 1)
+        bad_data = json.loads(bad_proc.stdout)
+        self.assertFalse(bad_data["ok"])
+        self.assertEqual(bad_data["issues"][0]["kind"], "broken_wikilink")
+        self.assertIn("20261214-Missing Clip", bad_data["issues"][0]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

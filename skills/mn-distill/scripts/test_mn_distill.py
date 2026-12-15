@@ -22,6 +22,7 @@ RENDER_HTML_PY = os.path.join(SCRIPT_DIR, "render-review-html.py")
 PATCH_PY = os.path.join(SCRIPT_DIR, "patch-atomic-card.py")
 FETCH_PAGES_SH = os.path.join(SCRIPT_DIR, "fetch-pages.sh")
 APPLY_REPLY_PY = os.path.join(SCRIPT_DIR, "apply-review-reply.py")
+FINALIZE_SH = os.path.join(SCRIPT_DIR, "finalize-distill.sh")
 
 SOURCE_TOPIC_ID = "TOPIC-2026"
 SOURCE_STUDY_SET_TITLE = "2026"
@@ -985,6 +986,38 @@ class MnDistillTests(unittest.TestCase):
         self.assertEqual(card1_texts[1]["text"], "marginnote4app://note/IMG-SUB-1")
         self.assertEqual(card1_texts[2]["text"], META_COMMENT)
 
+    def test_per_card_skip_review_deck_end_to_end(self):
+        ir = {
+            "sourceNoteId": SOURCE_NOTE_ID,
+            "cards": [
+                {
+                    "question": "[CAP] 如何消去横坐标变量？",
+                    "body": "在走廊分配问题建模中，通过**相对位置线性约束**即可消去横坐标变量。",
+                },
+                {
+                    "question": "[CAP] 查表级参数有哪些？",
+                    "body": "该综述列出了**五类辅助参数**供查表参考。",
+                    "skipReviewDeck": True,
+                },
+            ],
+        }
+        ir_path = self._write_ir(ir)
+        _, audit_data = self._run(["ruby", AUDIT_RB, "--ir", ir_path])
+        self.assertTrue(audit_data["ok"], audit_data)
+        self.assertEqual(audit_data["deckSyncCount"], 1)
+        self.assertEqual(audit_data["treeOnlyCount"], 1)
+        self.assertEqual(audit_data["frontSyncCount"], 1)
+
+        _, write_res = self._run(["bash", WRITE_SH, "--ir", ir_path])
+        self.assertTrue(write_res["ok"], write_res)
+        self.assertTrue(write_res["verified"])
+        self.assertEqual(write_res["deckSyncCount"], 1)
+        self.assertEqual(write_res["treeOnlyCount"], 1)
+        self.assertEqual(len(write_res["cards"]), 2)
+        self.assertEqual(len(write_res["deckVerification"]), 1)
+        self.assertEqual(len(write_res["inboxVerification"]), 2)
+        self.assertEqual(write_res["deckVerification"][0]["sourceNoteId"], write_res["cards"][0]["noteid"])
+
     def test_preflight_includes_sibling_color_index(self):
         self.state.notes["SIB-YELLOW"] = {
             "noteid": "SIB-YELLOW",
@@ -1176,6 +1209,119 @@ class MnDistillTests(unittest.TestCase):
         comment_reqs = [b for m, p, b in self.state.requests if m == "POST" and p.endswith("/comments")]
         self.assertEqual(len(comment_reqs), 2)
         self.assertTrue(all(r.get("format") == "markdown" for r in comment_reqs))
+
+    def test_compact_preflight_v2_draft_and_finalize_pipeline(self):
+        self.state.notes[SOURCE_NOTE_ID]["texts"][0]["text"] = (
+            "相关系数仅衡量线性相关性（“随着x上升，y通常上升/下降”）。"
+            "它可能会完全错过非线性关系。此外，这与斜率无关，例如身高换算单位后相关系数仍为1。"
+        )
+        # 1. preflight --compact writes full JSON to --out and prints compact JSON to stdout
+        pf_path = os.path.join(self.tmp_root, f"{uuid.uuid4().hex[:6]}-pf-compact.json")
+        _, compact_pf = self._run(["bash", PREFLIGHT_SH, "--note", SOURCE_NOTE_ID, "--out", pf_path, "--compact"])
+        self.assertTrue(compact_pf["ok"])
+        c_note = compact_pf["notes"][0]
+        self.assertTrue(c_note["preflightOk"])
+        self.assertNotIn("palette", c_note)
+        self.assertNotIn("reviewDeck", c_note)
+        self.assertEqual(len(c_note["texts"]), 1)
+        with open(pf_path, encoding="utf-8") as fh:
+            full_pf = json.load(fh)
+        self.assertIn("palette", full_pf["notes"][0])
+        self.assertIn("reviewDeck", full_pf["notes"][0])
+
+        # 2. Compact v2 review-draft: no id/type/scope/excerpts/evaluation/recommended/keep-coverage,
+        #    uses "start…end" range anchor + excluded shorthand
+        draft_path = self._write_ir(
+            {
+                "sourceNoteId": SOURCE_NOTE_ID,
+                "cards": [
+                    {
+                        "title": "相关系数仅衡量线性相关性",
+                        "role": "边界",
+                        "question": "标准相关系数在衡量变量关系时有何核心局限？",
+                        "body": "标准相关系数**仅衡量线性相关性**，可能会**完全错过非线性关系**。",
+                        "quotes": ["相关系数仅衡量线性相关性…完全错过非线性关系"],
+                    },
+                    {
+                        "title": "相关系数与斜率无关",
+                        "role": "性质",
+                        "body": "标准相关系数与**斜率**无关，换算度量单位后相关系数仍为 **1**。",
+                        "quotes": ["这与斜率无关…仍为1"],
+                    },
+                ],
+                "excluded": [
+                    {
+                        "judgement": "身高单位换算具体举例",
+                        "role": "背景",
+                        "reason": "辅助示例不单独建卡",
+                        "quotes": ["身高换算单位"],
+                    }
+                ],
+            },
+            name="draft-v2.json",
+        )
+        html_path = os.path.join(self.tmp_root, f"{uuid.uuid4().hex[:6]}-review-v2.html")
+        _, ren = self._run(["python3", RENDER_HTML_PY, "--preflight", pf_path, "--draft", draft_path, "--out", html_path])
+        self.assertTrue(ren["ok"])
+        self.assertEqual(ren["cardCount"], 2)
+        self.assertEqual(ren["typeCounts"], {"qa": 1, "choice": 0, "cloze": 1})
+        self.assertEqual(ren["unmatchedQuotes"], [])
+        self.assertEqual(ren["mechanicIssues"], [])
+        with open(html_path, encoding="utf-8") as fh:
+            html_txt = fh.read()
+        self.assertIn("cov-A", html_txt)
+        self.assertIn("cov-B", html_txt)
+        self.assertIn("身高单位换算具体举例", html_txt)
+        self.assertIn("p.42", html_txt)
+
+        # 3. finalize-distill.sh handles needs_revision (exit 10) and empty_keep (exit 3)
+        ir_out = os.path.join(self.tmp_root, f"{uuid.uuid4().hex[:6]}-ir.json")
+        receipt_out = os.path.join(self.tmp_root, f"{uuid.uuid4().hex[:6]}-receipt.json")
+        rev_proc, rev_res = self._run(
+            [
+                "bash",
+                FINALIZE_SH,
+                "--draft",
+                draft_path,
+                "--reply-text",
+                "## 评审回执（需 AI 修订并重新生成 HTML）\n\n- **来源卡**：`" + SOURCE_NOTE_ID + "`\n  - 保留：A\n",
+                "--ir-out",
+                ir_out,
+            ],
+            expect_ok=False,
+        )
+        self.assertEqual(rev_proc.returncode, 10)
+        self.assertEqual(rev_res["mode"], "needs_revision")
+
+        # 4. finalize-distill.sh executes full default approval -> compact stdout + full receipt file
+        _, fin = self._run(
+            [
+                "bash",
+                FINALIZE_SH,
+                "--draft",
+                draft_path,
+                "--reply-text",
+                "采用默认",
+                "--ir-out",
+                ir_out,
+                "--receipt-out",
+                receipt_out,
+            ]
+        )
+        self.assertTrue(fin["ok"])
+        self.assertTrue(fin["verified"])
+        self.assertEqual(fin["createMode"], "bundle")
+        self.assertEqual(fin["keptCount"], 2)
+        self.assertEqual(fin["verifiedCards"], 2)
+        self.assertEqual(fin["deckVerified"], 2)
+        self.assertEqual(fin["deckCustomCount"], 1)
+        self.assertEqual(fin["deckAutoCount"], 1)
+        self.assertEqual(fin["inboxVerified"], 2)
+        self.assertTrue(os.path.isfile(receipt_out))
+        with open(receipt_out, encoding="utf-8") as fh:
+            full_receipt = json.load(fh)
+        self.assertTrue(full_receipt["ok"])
+        self.assertEqual(len(full_receipt["cards"]), 2)
 
 
 class TestRenderReviewHtml(unittest.TestCase):
@@ -1827,11 +1973,107 @@ print("JSC_RUNTIME_OK");
             },
             {
                 "name": "explained_author_label",
-                "type": "cloze",
+                "type": "qa",
+                "question": "[CAP] 模型 M1 消去了什么变量？",
                 "body": "在模型 M1 中，系统**消去了横坐标**。[^1]\n\n[^1]: M1 为 Amaral (2012) 简称。",
                 "expect_ok": True,
                 "issue_kw": None,
                 "warn_kw": None,
+            },
+            {
+                "name": "cloze_with_footnote",
+                "type": "cloze",
+                "body": "在模型 M1 中，系统**消去了横坐标**。[^1]\n\n[^1]: M1 为 Amaral (2012) 简称。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "Cloze contains footnote definitions",
+            },
+            {
+                "name": "cloze_long_main",
+                "type": "cloze",
+                "body": (
+                    "在混流或多品种节拍装配线平衡问题中，当系统不允许各工作站仅按照所有工件的每周期平均作业量来满足统一节拍时间，而是严格要求每个单一产品型号都在各工站单独满足节拍时间限制时，分类体系中应采用 **逐型号节拍** 约束。"
+                ),
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "Cloze main sentence is long",
+            },
+            {
+                "name": "cloze_long_blank",
+                "type": "cloze",
+                "body": "在节拍装配线中，可行平衡方案要求 **任意工作站内所有被分配任务的加工时间之和不得超过固定节拍时间**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "Cloze contains a long blank",
+            },
+            {
+                "name": "qa_multi_question",
+                "type": "qa",
+                "question": "可行平衡方案满足哪两项约束？为什么工站时间不能超过节拍？",
+                "body": "可行平衡方案须满足**全任务分配与优先顺序**且工站时间不超过节拍。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "multiple question marks",
+            },
+            {
+                "name": "qa_set_enum",
+                "type": "qa",
+                "question": "[装配设计] 初步设计阶段需确定哪五项关键决策变量？",
+                "body": "初步设计阶段需确定**布局配置与节拍等五项决策变量**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "multi-item set/enumeration",
+            },
+            {
+                "name": "qa_compound_dims",
+                "type": "qa",
+                "question": "[ALB] 确定性、随机与动态任务时间分别适用于什么条件？",
+                "body": "三类任务时间假设按方差与变化特征**分别对应不同稳定边界**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "asks multiple dimensions",
+            },
+            {
+                "name": "qa_long_question",
+                "type": "qa",
+                "question": "在 Boysen 等（2007）提出的广义装配线平衡问题分类体系以及附加线体配置决策框架之中，当生产线在工作站间引入有限容量缓冲区时核心优化目标是什么？",
+                "body": "引入缓冲区时须同步决定**缓冲位置与容量规模**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "QA question is long",
+            },
+            {
+                "name": "qa_many_bold_spans",
+                "type": "qa",
+                "question": "[ALB] 哪些维度会影响平衡模型？",
+                "body": "平衡模型同时受**产品结构**、**工位拓扑**、**节拍控制**与**分配约束**影响。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "bold spans",
+            },
+            {
+                "name": "qa_long_bold_chars",
+                "type": "qa",
+                "question": "[ALB] 混流装配线的核心特征是什么？",
+                "body": "混流装配线是指**在同一条装配线上以任意交错顺序连续生产多种同系列不同型号产品并且由于各型号单站作业时间差异显著而必须联合求解型号投产排序问题的生产组织方式**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "QA back bold core text is long",
+            },
+            {
+                "name": "choice_long_front",
+                "type": "choice",
+                "question": (
+                    "Q: 在广义装配线平衡问题的平滑目标函数中，关于水平平衡与垂直平衡的定义及适用场景差异，下列哪一项表述最为准确且完整？（**B**）\n\n"
+                    "A. 水平平衡指在整条装配线的全部工作站之间均匀分配各站的总作业时间负荷，从而尽量减少瓶颈工站与空闲工站之间的时间差\n"
+                    "B. 水平平衡针对混流装配线中同一工作站在不同产品型号之间的作业时间波动进行平滑，垂直平衡则在整条线的各工作站之间均衡负荷\n"
+                    "C. 水平平衡仅适用于单品种固定节拍装配线，而垂直平衡仅适用于存在随机作业时间波动的混流异步非定拍装配线场景\n"
+                    "D. 水平平衡与垂直平衡在数学形式上完全等价，均只通过最小化各工作站总负荷方差实现平滑目标"
+                ),
+                "body": "水平平衡平滑**同站跨型号时间波动**，垂直平衡均衡**整线跨工站负荷**。",
+                "expect_ok": True,
+                "issue_kw": None,
+                "warn_kw": "Choice front is long",
             },
             {
                 "name": "inverted_tail_cause",
@@ -2186,7 +2428,28 @@ body:
         self.assertEqual(p4.returncode, 10)
         self.assertFalse(os.path.exists(out_rev))
 
-        # 5. Empty keep -> exit 3, no file written
+        # 5. Per-card skipReviewDeck ("仅入知识树") in finalized reply
+        tree_only_reply = f"""## 评审回执（定稿，可直接校验写入）
+
+- **来源卡**：`{SOURCE_NOTE_ID}`
+  - 保留：A, B
+  - 仅入知识树（不同步复习卡组）：B
+"""
+        out_tree = os.path.join(self.tmp_dir, "cards_tree_only.json")
+        p_tree = subprocess.run(
+            ["python3", APPLY_REPLY_PY, "--draft", draft_path, "--reply-text", tree_only_reply, "--out", out_tree],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p_tree.returncode, 0, msg=p_tree.stderr or p_tree.stdout)
+        tree_receipt = json.loads(p_tree.stdout)
+        self.assertEqual(tree_receipt["treeOnlyCount"], 1)
+        with open(out_tree, encoding="utf-8") as fh:
+            ir_tree = json.load(fh)
+        self.assertNotIn("skipReviewDeck", ir_tree["cards"][0])
+        self.assertTrue(ir_tree["cards"][1]["skipReviewDeck"])
+
+        # 6. Empty keep -> exit 3, no file written
         empty_reply = f"""## 评审回执（定稿，可直接校验写入）
 
 - **来源卡**：`{SOURCE_NOTE_ID}`

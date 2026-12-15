@@ -24,6 +24,7 @@ BLOCKER_HEADING = "### 阻塞项决议"
 
 SOURCE_HEADER_RE = re.compile(r"^- \*\*来源卡\*\*：\s*(.+?)\s*$", re.MULTILINE)
 KEEP_LINE_RE = re.compile(r"^\s*-\s*保留：(.*?)\s*$", re.MULTILINE)
+TREE_ONLY_LINE_RE = re.compile(r"^\s*-\s*仅入知识树（不同步复习卡组）：(.*?)\s*$", re.MULTILINE)
 EDITED_BLOCK_RE = re.compile(
     r"^### 候选\s+([^\s（(]+)\s*（人工定稿）\s*\n(.*?)(?=^### 候选\s+|\Z)",
     re.MULTILINE | re.DOTALL,
@@ -94,7 +95,11 @@ def _normalize_draft(draft: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[
     return groups, flags
 
 
-def _build_ir_card(card: dict[str, Any], override: dict[str, str] | None = None) -> dict[str, Any]:
+def _build_ir_card(
+    card: dict[str, Any],
+    override: dict[str, str] | None = None,
+    skip_review_deck: bool | None = None,
+) -> dict[str, Any]:
     ov = override or {}
     body = str(ov["body"] if "body" in ov else (card.get("body") or "")).strip()
     ctype = str(card.get("type") or "").strip().lower()
@@ -110,6 +115,10 @@ def _build_ir_card(card: dict[str, Any], override: dict[str, str] | None = None)
         out["imageNoteIds"] = [clean_note_id(x) for x in img_ids if clean_note_id(x)]
         if not out["imageNoteIds"]:
             out.pop("imageNoteIds", None)
+
+    effective_skip = bool(card.get("skipReviewDeck", False)) if skip_review_deck is None else bool(skip_review_deck)
+    if effective_skip:
+        out["skipReviewDeck"] = True
     return out
 
 
@@ -251,6 +260,13 @@ def main() -> None:
             else:
                 kept_ids = [tok.strip() for tok in re.split(r"[,，]", keep_raw) if tok.strip()]
 
+            tree_only_ids: set[str] = set()
+            tree_m = TREE_ONLY_LINE_RE.search(sec_text)
+            if tree_m:
+                tree_raw = tree_m.group(1).strip()
+                if tree_raw and tree_raw != "无":
+                    tree_only_ids = {tok.strip() for tok in re.split(r"[,，]", tree_raw) if tok.strip()}
+
             overrides: dict[str, dict[str, str]] = {}
             for em in EDITED_BLOCK_RE.finditer(sec_text):
                 cid = em.group(1).strip()
@@ -273,7 +289,13 @@ def main() -> None:
                         },
                         2,
                     )
-                cards_out.append(_build_ir_card(draft_grp["cardsById"][cid], overrides.get(cid)))
+                cards_out.append(
+                    _build_ir_card(
+                        draft_grp["cardsById"][cid],
+                        overrides.get(cid),
+                        skip_review_deck=(cid in tree_only_ids) if tree_m else None,
+                    )
+                )
 
             if cards_out:
                 kept_groups.append({"sourceNoteId": draft_grp["sourceNoteId"], "cards": cards_out})
@@ -309,6 +331,9 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(ir_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    total_tree_only = sum(
+        1 for g in kept_groups for c in g["cards"] if bool(c.get("skipReviewDeck", False))
+    )
     _emit_and_exit(
         {
             "ok": True,
@@ -316,6 +341,7 @@ def main() -> None:
             "out": str(out_path),
             "groupCount": len(kept_groups),
             "keptCount": total_kept,
+            "treeOnlyCount": total_tree_only,
             "editedIds": edited_ids,
             "blockerResolutions": blocker_resolutions,
             "controlFlags": flags,

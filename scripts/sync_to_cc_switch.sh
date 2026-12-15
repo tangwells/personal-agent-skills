@@ -7,9 +7,10 @@ CC_SKILLS="${CC_SWITCH_SKILLS_DIR:-$HOME/Library/Mobile Documents/com~apple~Clou
 DRY_RUN=0
 if [ "${1:-}" = "--dry-run" ]; then
   DRY_RUN=1
-elif [ "$#" -gt 0 ]; then
-  echo "Usage: $0 [--dry-run]" >&2
-  exit 2
+  shift
+elif [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: $0 [--dry-run] [skill ...]" >&2
+  exit 0
 fi
 
 if [ ! -d "$CC_SKILLS" ]; then
@@ -23,8 +24,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 count=0
-for skill_dir in "$REPO_ROOT"/skills/*; do
-  [ -d "$skill_dir" ] || continue
+sync_one() {
+  skill_dir="$1"
   name="$(basename "$skill_dir")"
   if [ "$DRY_RUN" -eq 0 ]; then
     mkdir -p "$CC_SKILLS/$name"
@@ -32,12 +33,39 @@ for skill_dir in "$REPO_ROOT"/skills/*; do
   # shellcheck disable=SC2086
   rsync $RSYNC_FLAGS "$skill_dir/" "$CC_SKILLS/$name/"
   count=$((count + 1))
-done
+}
 
-if [ "$DRY_RUN" -eq 1 ]; then
-  echo "[dry-run] Would copy $REPO_ROOT/check_skills.py -> $CC_SKILLS/check_skills.py"
-  echo "[dry-run] Checked $count personal skills."
+if [ "$#" -gt 0 ]; then
+  for name in "$@"; do
+    case "$name" in
+      -*|*/*)
+        echo "Error: invalid skill name '$name'. Usage: $0 [--dry-run] [skill ...]" >&2
+        exit 2
+        ;;
+    esac
+    skill_dir="$REPO_ROOT/skills/$name"
+    if [ ! -d "$skill_dir" ]; then
+      echo "Error: skill not found in repo: $skill_dir" >&2
+      exit 1
+    fi
+    sync_one "$skill_dir"
+  done
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] Checked $count targeted skill(s)."
+  else
+    echo "Synced $count targeted skill(s) -> $CC_SKILLS"
+  fi
 else
-  cp "$REPO_ROOT/check_skills.py" "$CC_SKILLS/check_skills.py"
-  echo "Synced $count personal skills and check_skills.py -> $CC_SKILLS"
+  for skill_dir in "$REPO_ROOT"/skills/*; do
+    [ -d "$skill_dir" ] || continue
+    sync_one "$skill_dir"
+  done
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] Would copy $REPO_ROOT/check_skills.py -> $CC_SKILLS/check_skills.py"
+    echo "[dry-run] Checked $count personal skills."
+  else
+    cp "$REPO_ROOT/check_skills.py" "$CC_SKILLS/check_skills.py"
+    echo "Synced $count personal skills and check_skills.py -> $CC_SKILLS"
+  fi
 fi

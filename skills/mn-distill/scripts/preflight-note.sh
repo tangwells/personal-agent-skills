@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: preflight-note.sh [--note <noteId_or_url> ...] [--parent <parentNoteId_or_url> ...] [--inbox-note <noteId_or_url>] [--inbox-study-set <title>] [--inbox-title <title>] [--out <path>]
+Usage: preflight-note.sh [--note <noteId_or_url> ...] [--parent <parentNoteId_or_url> ...] [--inbox-note <noteId_or_url>] [--inbox-study-set <title>] [--inbox-title <title>] [--out <path>] [--compact]
 
 Reads existing mn-bridge base/token and performs a read-only preflight check for
 one or more MarginNote source cards (anchor, tree context & siblings, excerpts,
@@ -28,6 +28,7 @@ inbox_note_arg=""
 inbox_study_set="知识树"
 inbox_title="inbox"
 out_path=""
+compact_stdout=0
 while (($#)); do
   case "$1" in
     --note)
@@ -60,6 +61,10 @@ while (($#)); do
       [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       out_path=$2
       shift 2
+      ;;
+    --compact)
+      compact_stdout=1
+      shift
       ;;
     -h|--help)
       usage
@@ -620,4 +625,53 @@ if [[ -n "$out_path" ]]; then
   mkdir -p "$(dirname "$out_path")"
   cp "$tmp_dir/preflight-out.json" "$out_path"
 fi
-cat "$tmp_dir/preflight-out.json"
+if ((compact_stdout)); then
+  jq '{
+    ok,
+    noteCount,
+    sameSectionBatchable,
+    notes: [
+      .notes[]
+      | if .found != true then {noteid, found: false, blockers}
+        else
+          ({
+            noteid,
+            studySetTitle,
+            section,
+            parentTitle: .treeContext.parentTitle,
+            page: .sourceAnchor.page,
+            writeMode,
+            preflightOk: ((.blockers | length) == 0),
+            sourceColor: (
+              if .sourceColor.isLightYellow then "lightYellow(0)"
+              elif .sourceColor.isOrange then "orange(8)"
+              else ("colorIndex=" + (.sourceColor.colorIndex | tostring)) end
+            ),
+            texts: (
+              if (.excerpts | length) > 0 then
+                [.excerpts[] | if .isImageOcr == true then {index, isImageOcr: true} else {index, text} end]
+              else
+                (.metadata.text // "") as $mt
+                | [.comments[] | select((.text // "") != "" and .text != $mt) | {index, text}]
+              end
+            )
+          }
+          + (if (.blockers | length) > 0 then {blockers} else {} end)
+          + (if .sourceColorWarning != null then {sourceColorWarning} else {} end)
+          + (if (.excerptImages | length) > 0 then {excerptImages: [.excerptImages[] | {noteid, width, height}]} else {} end)
+          + (if (.suspiciousChars | length) > 0 then {suspiciousChars} else {} end)
+          + (if (.formulaWarnings | length) > 0 then {formulaWarnings} else {} end)
+          + (if .metadata.complete != true then {metadata: {complete: false, adjacentCandidate: .metadata.adjacentCandidate}} else {} end)
+          + (if .reviewDeck.status != "unique" then {reviewDeck} else {} end)
+          + (if .inboxTarget.status != "unique" then {inboxTarget} else {} end)
+          + (
+              [.treeContext.siblings[]? | select(.colorIndex == 0) | {noteid, preview}] as $ly
+              | if ($ly | length) > 0 then {lightYellowSiblings: $ly} else {} end
+            )
+          )
+        end
+    ]
+  }' "$tmp_dir/preflight-out.json"
+else
+  cat "$tmp_dir/preflight-out.json"
+fi

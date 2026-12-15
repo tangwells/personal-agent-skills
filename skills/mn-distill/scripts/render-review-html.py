@@ -52,6 +52,53 @@ FOOTNOTE_DEF_RE = re.compile(r"^\[\^\d+\]:.*$", re.MULTILINE)
 INVERTED_CAUSE_RE = re.compile(r"(?:这也|这正是|这就是)[^。\n]{2,40}的原因")
 LIST_OR_OPTION_LINE_RE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)、]\s|[A-D]\.\s|Q:\s|\$\$)")
 MAX_PROSE_SENTENCE_CHARS = 120
+QA_QUESTION_MAX_CHARS = 65
+QA_MAX_BOLD_SPANS = 3
+QA_MAX_BOLD_CHARS = 60
+CLOZE_MAX_MAIN_CHARS = 100
+CLOZE_MAX_BLANK_CHARS = 20
+CHOICE_MAX_FRONT_CHARS = 160
+SET_ENUM_Q_RE = re.compile(r"(?:哪[三四五六七八九十几]\s*[项个类种条步]|列出全部|包括哪(?:些|几))")
+COMPOUND_Q_RE = re.compile(
+    r"(?:分别[^。？！?\n]*(?:什么|哪|如何|为何|有何)|(?:什么|哪|如何|为何|有何)[^。？！?\n]*[，,；;][^。？！?\n]*(?:什么|哪|如何|为何|有何))"
+)
+
+
+def _clean_prose_len(text: str) -> int:
+    cleaned = re.sub(r"\$\$[^$]*?\$\$|\$[^$\n]+\$|\[\^\d+\]|\*\*|`", "", text or "")
+    return len(re.sub(r"\s+", " ", cleaned).strip())
+
+
+def _check_qa_atomicity(question: str, body: str, label: str, warnings: list[str]) -> None:
+    if question:
+        if len(re.findall(r"[?？]", question)) >= 2:
+            warnings.append(
+                f"{label}: QA question contains multiple question marks; split compound questions into separate atomic cards"
+            )
+        if SET_ENUM_Q_RE.search(question):
+            warnings.append(
+                f"{label}: QA question asks for a multi-item set/enumeration; keep unordered sets ≤ 2–3 items, split into atomic cards, or mark skipReviewDeck"
+            )
+        if COMPOUND_Q_RE.search(question):
+            warnings.append(
+                f"{label}: QA question asks multiple dimensions at once; consider splitting into single-target atomic cards"
+            )
+        q_len = _clean_prose_len(question)
+        if q_len > QA_QUESTION_MAX_CHARS:
+            warnings.append(
+                f"{label}: QA question is long ({q_len} chars > {QA_QUESTION_MAX_CHARS}); use a concise context tag + single short question while keeping full self-containment on the back"
+            )
+    main_body = FOOTNOTE_DEF_RE.sub("", body or "")
+    bold_spans = re.findall(r"\*\*([^*\n]+)\*\*", main_body)
+    if len(bold_spans) > QA_MAX_BOLD_SPANS:
+        warnings.append(
+            f"{label}: QA back has {len(bold_spans)} bold spans (>{QA_MAX_BOLD_SPANS}); keep bold core recall targets to 1–2 focused points"
+        )
+    bold_chars = sum(_clean_prose_len(s) for s in bold_spans)
+    if bold_chars > QA_MAX_BOLD_CHARS:
+        warnings.append(
+            f"{label}: QA back bold core text is long ({bold_chars} chars > {QA_MAX_BOLD_CHARS}); keep recalled core minimal while leaving context unbolded"
+        )
 
 
 def clean_note_id(raw: str) -> str:
@@ -96,7 +143,7 @@ def _normalize_with_map(text: str) -> tuple[str, list[int]]:
     return "".join(norm_chars), idx_map
 
 
-def find_quote_span(text: str, quote: str) -> tuple[int, int] | None:
+def _find_direct_span(text: str, quote: str) -> tuple[int, int] | None:
     if not text or not quote:
         return None
 
@@ -121,6 +168,48 @@ def find_quote_span(text: str, quote: str) -> tuple[int, int] | None:
             end = idx_map[npos + len(norm_cand) - 1] + 1
             return (start, end)
     return None
+
+
+def find_quote_span(text: str, quote: str) -> tuple[int, int] | None:
+    if not text or not quote:
+        return None
+
+    direct = _find_direct_span(text, quote)
+    if direct is not None:
+        return direct
+
+    # Support compact range-anchor syntax: "start anchor…end anchor" or "start anchor...end anchor"
+    stripped = re.sub(r"^(?:\.\.\.|…)+\s*|\s*(?:\.\.\.|…)+$", "", quote).strip()
+    parts = re.split(r"\s*(?:…|\.\.\.)\s*", stripped, maxsplit=1)
+    if len(parts) == 2:
+        head, tail = parts[0].strip(), parts[1].strip()
+        if len(head) >= 2 and len(tail) >= 2:
+            head_span = _find_direct_span(text, head)
+            if head_span is not None:
+                tail_span = _find_direct_span(text[head_span[1] :], tail)
+                if tail_span is not None:
+                    return (head_span[0], head_span[1] + tail_span[1])
+    return None
+
+
+def _normalize_source_items(raw_sources: Any) -> list[dict[str, Any]]:
+    if not raw_sources:
+        return []
+    if isinstance(raw_sources, str):
+        raw_sources = [raw_sources]
+    out: list[dict[str, Any]] = []
+    for item in raw_sources:
+        if isinstance(item, str):
+            out.append({"excerptIndex": 0, "quote": item, "role": "当前摘录"})
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            loc, q = item[0], str(item[1] or "")
+            if isinstance(loc, int):
+                out.append({"excerptIndex": loc, "quote": q, "role": "当前摘录"})
+            else:
+                out.append({"contextId": str(loc), "quote": q, "role": "补充上下文"})
+        elif isinstance(item, dict):
+            out.append(dict(item))
+    return out
 
 
 def _split_markdown_blocks(body: str) -> list[str]:
@@ -255,6 +344,11 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
         body_lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
         if body.startswith("Q:") or any(OPTION_RE.match(ln) for ln in body_lines):
             issues.append(f"{label}: split Choice back (body) must be a declarative proposition, not a multiple-choice question")
+        front_len = _clean_prose_len(question)
+        if front_len > CHOICE_MAX_FRONT_CHARS:
+            warnings.append(
+                f"{label}: Choice front is long ({front_len} chars > {CHOICE_MAX_FRONT_CHARS}); keep stem and options concise or convert to split QA"
+            )
     elif has_question:
         if not BOLD_RE.search(body):
             issues.append(f"{label}: QA back (body) has no bold core information")
@@ -265,6 +359,7 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
             warnings.append(f"{label}: QA back (body) still looks like Q&A; back should be a declarative proposition")
         if not FRONT_HINT_RE.search(question):
             warnings.append(f"{label}: question contains neither a question mark nor '{{{{...}}}}' cloze")
+        _check_qa_atomicity(question, body, label, warnings)
     else:
         if ctype == "choice" or body.startswith("Q:"):
             lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
@@ -276,6 +371,7 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
                 answers = m.group(1).split(",")
                 found_opts = {}
                 exp_found = False
+                front_lines = [header]
                 for line in lines[1:]:
                     if ANSWER_LINE_RE.match(line):
                         issues.append(f"{label}: Choice must not contain a standalone 'Answer:' line")
@@ -283,6 +379,7 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
                     if line.startswith("解析："):
                         exp_found = bool(line[len("解析：") :].strip())
                         continue
+                    front_lines.append(line)
                     om = OPTION_RE.match(line)
                     if not om:
                         continue
@@ -300,17 +397,39 @@ def audit_card_mechanics(card: dict[str, Any], label: str) -> tuple[list[str], l
                     issues.append(f"{label}: marked answer repeats or references a missing option")
                 if not exp_found:
                     issues.append(f"{label}: Choice needs a non-empty 解析： line")
+                front_len = _clean_prose_len(" ".join(front_lines))
+                if front_len > CHOICE_MAX_FRONT_CHARS:
+                    warnings.append(
+                        f"{label}: Choice front is long ({front_len} chars > {CHOICE_MAX_FRONT_CHARS}); keep stem and options concise or convert to split QA"
+                    )
         else:
             blocks = _split_markdown_blocks(body)
             if len(blocks) > 1 and ("?" in blocks[0] or "？" in blocks[0]):
                 if not BOLD_RE.search(blocks[1]):
                     issues.append(f"{label}: QA answer has no bold core information")
+                _check_qa_atomicity(blocks[0], blocks[1], label, warnings)
             else:
-                blanks = BOLD_RE.findall(body)
+                blanks = re.findall(r"\*\*([^*\n]+)\*\*", body)
                 if not blanks:
                     issues.append(f"{label}: Cloze contains no '**…**' blank")
                 elif len(blanks) > 3:
                     warnings.append(f"{label}: Cloze has {len(blanks)} bold blanks (>3)")
+                if not bool(card.get("skipReviewDeck", False)):
+                    main_text = FOOTNOTE_DEF_RE.sub("", body).strip()
+                    main_len = _clean_prose_len(main_text)
+                    if main_len > CLOZE_MAX_MAIN_CHARS:
+                        warnings.append(
+                            f"{label}: Cloze main sentence is long ({main_len} chars > {CLOZE_MAX_MAIN_CHARS}); shorten it or route to split QA so the flashcard front stays concise"
+                        )
+                    max_blank_len = max((_clean_prose_len(b) for b in blanks), default=0)
+                    if max_blank_len > CLOZE_MAX_BLANK_CHARS:
+                        warnings.append(
+                            f"{label}: Cloze contains a long blank ({max_blank_len} chars > {CLOZE_MAX_BLANK_CHARS}); shorten the blank or convert to split QA"
+                        )
+                    if FOOTNOTE_DEF_RE.search(body):
+                        warnings.append(
+                            f"{label}: Cloze contains footnote definitions that appear on the front; prefer routing footnote-dependent propositions to split QA"
+                        )
 
     return issues, warnings
 
@@ -558,25 +677,29 @@ def prepare_payload(
     preflight: dict[str, Any] | None,
     revision: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    raw_groups = draft.get("groups")
-    if not isinstance(raw_groups, list):
-        raw_groups = [
-            {
-                "sourceNoteId": draft.get("sourceNoteId", ""),
-                "groupLabel": draft.get("groupLabel") or draft.get("title") or "当前材料",
-                "excerpts": draft.get("excerpts"),
-                "extraContext": draft.get("extraContext", []),
-                "coverage": draft.get("coverage", []),
-                "cards": draft.get("cards", []),
-            }
-        ]
-
     pf_notes: dict[str, dict[str, Any]] = {}
+    pf_note_order: list[str] = []
     if preflight and isinstance(preflight.get("notes"), list):
         for n in preflight["notes"]:
             nid = clean_note_id(n.get("noteid", ""))
             if nid:
                 pf_notes[nid] = n
+                pf_note_order.append(nid)
+
+    raw_groups = draft.get("groups")
+    if not isinstance(raw_groups, list):
+        default_nid = draft.get("sourceNoteId") or (pf_note_order[0] if len(pf_note_order) == 1 else "")
+        raw_groups = [
+            {
+                "sourceNoteId": default_nid,
+                "groupLabel": draft.get("groupLabel") or draft.get("title") or "",
+                "excerpts": draft.get("excerpts"),
+                "extraContext": draft.get("extraContext", []),
+                "coverage": draft.get("coverage"),
+                "excluded": draft.get("excluded"),
+                "cards": draft.get("cards", []),
+            }
+        ]
 
     unmatched_quotes: list[dict[str, Any]] = []
     mechanic_issues: list[str] = []
@@ -670,7 +793,8 @@ def prepare_payload(
             mechanic_warnings.extend(c_warnings)
 
             sources_out: list[dict[str, Any]] = []
-            for s_idx, src in enumerate(c.get("sources") or []):
+            raw_card_sources = _normalize_source_items(c.get("sources") if c.get("sources") is not None else c.get("quotes"))
+            for s_idx, src in enumerate(raw_card_sources):
                 quote = src.get("quote") or ""
                 ctx_id = src.get("contextId")
                 ex_idx = src.get("excerptIndex", 0)
@@ -710,6 +834,7 @@ def prepare_payload(
                     "question": c.get("question"),
                     "body": c.get("body") or "",
                     "imageNoteIds": img_ids_out,
+                    "skipReviewDeck": bool(c.get("skipReviewDeck", False)),
                     "evaluation": c.get("evaluation") or {"status": "通过", "reason": ""},
                     "recommended": bool(c.get("recommended", True)),
                     "color": color,
@@ -722,11 +847,21 @@ def prepare_payload(
         cov_out: list[dict[str, Any]] = []
         cov_spans_by_ex: dict[int, list[dict[str, Any]]] = {}
         cov_spans_by_ctx: dict[str, list[dict[str, Any]]] = {}
-        for v_idx, cov in enumerate(g.get("coverage") or []):
+        raw_coverage = list(g.get("coverage") or [])
+        for ex_item in g.get("excluded") or []:
+            if isinstance(ex_item, dict):
+                raw_coverage.append(
+                    {
+                        **ex_item,
+                        "disposition": ex_item.get("disposition") or "exclude",
+                    }
+                )
+        for v_idx, cov in enumerate(raw_coverage):
             cov_id = str(cov.get("id") or f"cov-{v_idx+1}")
             disp = cov.get("disposition") or "keep"
             cov_sources_out: list[dict[str, Any]] = []
-            for src in cov.get("sources") or []:
+            raw_cov_sources = _normalize_source_items(cov.get("sources") if cov.get("sources") is not None else cov.get("quotes"))
+            for src in raw_cov_sources:
                 quote = src.get("quote") or ""
                 ctx_id = src.get("contextId")
                 ex_idx = src.get("excerptIndex", 0)
@@ -752,15 +887,45 @@ def prepare_payload(
             cov_out.append(
                 {
                     "id": cov_id,
-                    "judgement": cov.get("judgement") or "",
+                    "judgement": cov.get("judgement") or cov.get("title") or "",
                     "evidenceRole": cov.get("evidenceRole") or "当前摘录",
-                    "cognitiveRole": cov.get("cognitiveRole") or "",
+                    "cognitiveRole": cov.get("cognitiveRole") or cov.get("role") or "",
                     "disposition": disp,
                     "targetCardIds": [str(x) for x in (cov.get("targetCardIds") or [])],
                     "reason": cov.get("reason") or "",
                     "sources": cov_sources_out,
                 }
             )
+
+        # Auto-synthesize keep coverage items for any card not already explicitly covered
+        covered_keep_ids: set[str] = set()
+        for cov in cov_out:
+            if cov.get("disposition") == "keep":
+                covered_keep_ids.update(cov.get("targetCardIds") or [])
+        auto_keep_cov: list[dict[str, Any]] = []
+        for raw_c, built_c in zip(raw_cards, cards_out):
+            cid = built_c["id"]
+            if cid in covered_keep_ids:
+                continue
+            c_sources = built_c.get("sources") or []
+            ev_role = raw_c.get("evidenceRole") or (c_sources[0].get("role") if c_sources else "当前摘录")
+            eval_reason = ""
+            if isinstance(built_c.get("evaluation"), dict):
+                eval_reason = built_c["evaluation"].get("reason") or ""
+            auto_keep_cov.append(
+                {
+                    "id": f"cov-{cid}",
+                    "judgement": raw_c.get("judgement") or built_c.get("title") or f"候选 {cid}",
+                    "evidenceRole": ev_role,
+                    "cognitiveRole": raw_c.get("cognitiveRole") or raw_c.get("role") or "",
+                    "disposition": "keep",
+                    "targetCardIds": [cid],
+                    "reason": raw_c.get("reason") or eval_reason or "核心独立判断",
+                    "sources": c_sources,
+                }
+            )
+        if auto_keep_cov:
+            cov_out = auto_keep_cov + cov_out
 
         excerpts_segmented = []
         for ex in excerpts:
@@ -825,10 +990,23 @@ def prepare_payload(
         "blockers": all_blockers,
     }
 
+    auto_scope = ""
+    if not draft.get("scope") and processed_groups:
+        g0 = processed_groups[0]
+        pf0 = pf_notes.get(g0["sourceNoteId"]) or {}
+        ss = g0.get("studySetTitle") or ""
+        sec = g0.get("section") or ""
+        pt = (pf0.get("treeContext") or {}).get("parentTitle") or ""
+        pg = (g0.get("sourceAnchor") or {}).get("page")
+        parts_s = [p for p in [f"学习集「{ss}」" if ss else "", sec, pt] if p]
+        auto_scope = " · ".join(parts_s[:2]) + (f" > {parts_s[2]}" if len(parts_s) > 2 else "")
+        if pg is not None:
+            auto_scope = f"{auto_scope}（p.{pg}）" if auto_scope else f"p.{pg}"
+
     payload = {
-        "title": draft.get("title") or "MarginNote 蒸馏候选评审",
-        "scope": draft.get("scope") or "未指定范围",
-        "promptVersion": str(draft.get("promptVersion") or "5"),
+        "title": draft.get("title") or (processed_groups[0]["groupLabel"] if processed_groups else "") or "MarginNote 蒸馏候选评审",
+        "scope": draft.get("scope") or auto_scope or "未指定范围",
+        "promptVersion": str(draft.get("promptVersion") or "5.6"),
         "learningGoal": draft.get("learningGoal") or "",
         "readerLevel": draft.get("readerLevel") or "",
         "excludedBackground": draft.get("excludedBackground") or [],
@@ -1955,6 +2133,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         <div class="kbd-row"><span>返回命题 / 上一张卡</span><span><kbd>K</kbd> / <kbd>←</kbd></span></div>
         <div class="kbd-row"><span>下一张卡</span><span><kbd>J</kbd> / <kbd>→</kbd></span></div>
         <div class="kbd-row"><span>原位编辑当前阶段文本</span><span><kbd>E</kbd></span></div>
+        <div class="kbd-row"><span>切换仅入知识树（不同步复习卡组）</span><span><kbd>R</kbd></span></div>
         <div class="kbd-row"><span>阶段2 切换遮罩 / 明文</span><span><kbd>M</kbd></span></div>
         <div class="kbd-row"><span>阶段1 切换聚焦 / 全标</span><span><kbd>H</kbd></span></div>
         <div class="kbd-row"><span>原因框内保存并下一张</span><span><kbd>⌘</kbd>+<kbd>↵</kbd></span></div>
@@ -2001,6 +2180,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           edited: false,
           question: c.question || "",
           body: c.body || "",
+          skipReviewDeck: Boolean(c.skipReviewDeck),
           aiRemark: "",
           dropReason: ""
         };
@@ -2537,6 +2717,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           reviewStatusText
         ];
         if (cs.edited) meta1.push('<span style="color:var(--accent);font-weight:600;">已编辑</span>');
+        if (cs.skipReviewDeck) meta1.push('<span style="color:var(--warn);font-weight:600;">仅入知识树</span>');
         if (card.imageNoteIds && card.imageNoteIds.length > 0) meta1.push('<span style="color:var(--accent);font-weight:600;">附图 ' + card.imageNoteIds.length + ' 张</span>');
         if (unmatchedCnt > 0) meta1.push('<span style="color:var(--danger);font-weight:600;">引用待核对(' + unmatchedCnt + ")</span>");
 
@@ -2740,9 +2921,11 @@ HTML_TEMPLATE = r"""<!doctype html>
         : "";
 
       var showEval = (state.stage === 1) || state.stage2Flipped;
+      var mechWarns = (card.mechanicWarnings || []);
       var evalHtml =
         '<div class="console-eval">' +
           (showEval && card.evaluation.reason ? ("<span>评估：" + escHtml(card.evaluation.reason) + "</span>") : "") +
+          (showEval && mechWarns.length > 0 ? ('<span style="color:var(--warn);">制卡提示：' + escHtml(mechWarns.join("；")) + "</span>") : "") +
           '<span class="live-audit" data-live-audit="1" style="' + (liveIssues.length > 0 ? "" : "display:none;") + '">' +
             (liveIssues.length > 0 ? "格式提醒：" + escHtml(liveIssues.join("；")) : "") +
           "</span>" +
@@ -2759,6 +2942,7 @@ HTML_TEMPLATE = r"""<!doctype html>
             '<button type="button" class="btn btn-ok" data-act="anki-pass">' + passLabel + "</button>" +
             '<button type="button" class="btn' + (cs.status === "revise" ? " btn-warn" : "") + '" data-act="anki-revise">' + reviseLabel + "</button>" +
             '<button type="button" class="btn' + (cs.status === "drop" ? " active" : "") + '" data-act="anki-drop">舍弃 <span class="kbd-hint">3</span></button>' +
+            '<button type="button" class="btn' + (cs.skipReviewDeck ? " btn-warn" : "") + '" data-act="toggle-tree-only" title="仅写入 MarginNote 知识树与 Inbox，不同步至复习卡组">' + (cs.skipReviewDeck ? "仅入树 ✓" : "仅入树") + ' <span class="kbd-hint">R</span></button>' +
           "</div>" +
           '<button type="button" class="btn" data-act="next-card">下一张 <span class="kbd-hint">J</span> →</button>' +
         "</div>";
@@ -2814,6 +2998,11 @@ HTML_TEMPLATE = r"""<!doctype html>
             markReviseCurrent();
           } else if (act === "anki-drop") {
             markDropCurrent();
+          } else if (act === "toggle-tree-only") {
+            cs.skipReviewDeck = !cs.skipReviewDeck;
+            renderStagePane();
+            renderReviewConsole();
+            renderBottomStatus();
           } else if (act === "step-back") {
             stepBackward();
           } else if (act === "next-card") {
@@ -3207,6 +3396,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       var hasSelectionChange = false;
       var hasDropReason = false;
 
+      var hasReviewDeckChange = false;
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
@@ -3215,6 +3405,9 @@ HTML_TEMPLATE = r"""<!doctype html>
           if (cs.status === "drop" && cs.dropReason.trim()) hasDropReason = true;
           var defStatus = c.recommended ? "keep" : "drop";
           if (cs.status !== defStatus) hasSelectionChange = true;
+          if (cs.status !== "drop" && Boolean(cs.skipReviewDeck) !== Boolean(c.skipReviewDeck)) {
+            hasReviewDeckChange = true;
+          }
         });
       });
 
@@ -3222,7 +3415,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         return state.blockerChoices[b.id] !== b.recommended;
       });
 
-      if (!needsAi && !hasInlineEdits && !hasSelectionChange && !hasDropReason && !blockerChanged) {
+      if (!needsAi && !hasInlineEdits && !hasSelectionChange && !hasDropReason && !hasReviewDeckChange && !blockerChanged) {
         return "采用默认";
       }
 
@@ -3236,12 +3429,18 @@ HTML_TEMPLATE = r"""<!doctype html>
 
       PAYLOAD.groups.forEach(function (g) {
         var keeps = [];
+        var treeOnly = [];
+        var hadDefaultTreeOnly = false;
         var drops = [];
         var revises = [];
         var editedBlocks = [];
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
-          if (cs.status === "keep") keeps.push(c.id);
+          if (c.skipReviewDeck) hadDefaultTreeOnly = true;
+          if (cs.status === "keep") {
+            keeps.push(c.id);
+            if (cs.skipReviewDeck) treeOnly.push(c.id);
+          }
           if (cs.status === "drop") {
             drops.push(cs.dropReason.trim() ? (c.id + "（原因：" + cs.dropReason.trim() + "）") : c.id);
           }
@@ -3262,6 +3461,9 @@ HTML_TEMPLATE = r"""<!doctype html>
         });
         lines.push("- **来源卡**：`" + (g.sourceNoteId || g.groupLabel) + "`");
         lines.push("  - 保留：" + (keeps.length ? keeps.join(", ") : "无"));
+        if (treeOnly.length || hadDefaultTreeOnly) {
+          lines.push("  - 仅入知识树（不同步复习卡组）：" + (treeOnly.length ? treeOnly.join(", ") : "无"));
+        }
         if (drops.length) lines.push("  - 舍弃：" + drops.join("；"));
         if (revises.length) lines.push("  - 需 AI 改写：\n    - " + revises.join("\n    - "));
         if (editedBlocks.length) {
@@ -3282,13 +3484,14 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
 
     function renderBottomStatus() {
-      var keepCnt = 0, revCnt = 0, dropCnt = 0, invalidKeepCnt = 0, missingReasonCnt = 0;
+      var keepCnt = 0, treeOnlyCnt = 0, revCnt = 0, dropCnt = 0, invalidKeepCnt = 0, missingReasonCnt = 0;
       PAYLOAD.groups.forEach(function (g) {
         g.cards.forEach(function (c) {
           var cs = state.cardStates[g.index + "::" + c.id];
           var st = cs.status;
           if (st === "keep") {
             keepCnt++;
+            if (cs.skipReviewDeck) treeOnlyCnt++;
             if (auditCardClient(c, cs).length > 0) invalidKeepCnt++;
           } else if (st === "revise") {
             revCnt++;
@@ -3310,8 +3513,9 @@ HTML_TEMPLATE = r"""<!doctype html>
       } else {
         modeText = "可直接校验并写入";
       }
+      var treeSuffix = treeOnlyCnt > 0 ? ("（含仅入树 " + treeOnlyCnt + "）") : "";
       document.getElementById("bottom-status").textContent =
-        "本轮未写入 · 保留 " + keepCnt + " · 改写 " + revCnt + " · 舍弃 " + dropCnt + " · " + modeText;
+        "本轮未写入 · 保留 " + keepCnt + treeSuffix + " · 改写 " + revCnt + " · 舍弃 " + dropCnt + " · " + modeText;
     }
 
     function validateBeforeReply() {
@@ -3634,6 +3838,17 @@ HTML_TEMPLATE = r"""<!doctype html>
         cs.editing = !cs.editing;
         renderStagePane();
         scheduleConnectors();
+      } else if (keyLower === "r") {
+        ev.preventDefault();
+        var curR = activeCard();
+        if (!curR) return;
+        var gR = activeGroup();
+        var csR = state.cardStates[gR.index + "::" + curR.id];
+        if (!csR) return;
+        csR.skipReviewDeck = !csR.skipReviewDeck;
+        renderStagePane();
+        renderReviewConsole();
+        renderBottomStatus();
       } else if (keyLower === "v" && state.stage === 2) {
         ev.preventDefault();
         state.stage2Flipped = !state.stage2Flipped;

@@ -162,6 +162,34 @@ class ReconcileSyncTest(unittest.TestCase):
         self.assertNotIn("解析", f4[1])
         self.assertIn("解析：这是背面解析", f4[3])
 
+    def test_cloze_footnote_stripped_on_front_preserved_on_back(self):
+        docs = {"B1": "TestBook"}
+        body_with_fn = (
+            "混流线要求单一型号严格满足节拍时应采用 **$\\lambda = \\text{each}$**[^1]。\n\n"
+            "[^1]: 该参数位于节拍线属性 $\\beta_1$，默认值为 $\\lambda = o$。"
+        )
+        c_note = {"noteid": "C_FN", "found": True, "texts": [{"excerpt": True, "text": body_with_fn}]}
+        s_note = {
+            "noteid": "S_FN",
+            "found": True,
+            "topicid": "T1",
+            "sourceAnchor": {"bookmd5": "B1", "page": 16},
+            "texts": [
+                {"excerpt": True, "text": body_with_fn},
+                {"excerpt": False, "text": "- *Reference*：Book1"},
+            ],
+        }
+        ct, fields, _, _ = sync_missing.render_fields(c_note, s_note, docs)
+        self.assertEqual("cloze", ct)
+        self.assertIn("<strong>{{c1::$\\lambda = \\text{each}$}}</strong>", fields[1])
+        self.assertNotIn("[^1]", fields[1])
+        self.assertNotIn("默认值为", fields[1])
+        self.assertIn("[^1]: 该参数位于节拍线属性", fields[3])
+
+        # Fallback: if the only bold cloze lives inside a footnote, keep original text intact
+        edge = "说明见脚注[^1]。\n\n[^1]: 核心参数为 **each**。"
+        self.assertEqual(edge, sync_missing.strip_cloze_footnotes(edge))
+
     def test_excerpt_image_filters_ocr_and_routes_by_type(self):
         docs = {"B1": "TestBook"}
         src = {

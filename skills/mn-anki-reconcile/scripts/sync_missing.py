@@ -31,6 +31,8 @@ EXPECTED_FIELDS = [
 SUPPORTED_PART_KINDS = {"text", "excerpt_image"}
 BOLD_CLOZE_RE = re.compile(r"\*\*([^*\n]+?)\*\*")
 CHOICE_EXPLANATION_RE = re.compile(r"\n\s*解析[：:]")
+FOOTNOTE_DEF_LINE_RE = re.compile(r"^\[\^\d+\]:")
+FOOTNOTE_REF_RE = re.compile(r"\[\^\d+\]")
 TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -132,6 +134,32 @@ def unsupported_reasons(card_note, source_note):
 def to_plain_html(text):
     escaped = html.escape(text.strip(), quote=True)
     return escaped.replace("\r\n", "\n").replace("\n", "<br/>")
+
+
+def strip_cloze_footnotes(text):
+    """Strip Markdown footnote definitions (and inline refs) from Cloze front while keeping ClozeBack full."""
+    lines = text.replace("\r\n", "\n").splitlines()
+    kept = []
+    in_footnote = False
+    removed_any = False
+    for line in lines:
+        if FOOTNOTE_DEF_LINE_RE.match(line):
+            in_footnote = True
+            removed_any = True
+            continue
+        if in_footnote:
+            if line.strip() == "" or line.startswith((" ", "\t")):
+                continue
+            in_footnote = False
+        kept.append(line)
+    if not removed_any:
+        return text
+    stripped = FOOTNOTE_REF_RE.sub("", "\n".join(kept)).strip()
+    if not stripped:
+        return text
+    if BOLD_CLOZE_RE.search(text) and not BOLD_CLOZE_RE.search(stripped):
+        return text
+    return stripped
 
 
 def to_cloze_html(text):
@@ -255,6 +283,7 @@ def render_fields(card_note, source_note, doc_titles):
             )[0].strip()
         else:
             card_type = "cloze"
+            front_source = strip_cloze_footnotes(source_body)
         front_html = wrap_noteblock(meta_html)
         cloze_front = to_cloze_html(front_source) + "<br/>"
         if card_type == "cloze" and images_html:

@@ -38,8 +38,9 @@ This repository intentionally excludes third-party skills (such as `mattpocock/s
   ```
 - **Self-check & pre-commit guardrail**: `.githooks/pre-commit` runs `check_skills.py` automatically on every commit (all `test_*.py` unit tests, symlink integrity, `SKILL.md` path checks, `py_compile`, and repo ↔ CC Switch drift check):
   ```bash
-  python3 ~/Developer/agent-skills/check_skills.py
-  python3 ~/Developer/agent-skills/check_skills.py --ci   # GitHub Actions mode
+  python3 ~/Developer/agent-skills/check_skills.py --filter <skill>  # fast loop while iterating
+  python3 ~/Developer/agent-skills/check_skills.py                   # full check before commit
+  python3 ~/Developer/agent-skills/check_skills.py --ci              # GitHub Actions mode
   ```
 
 ## Update workflow
@@ -47,9 +48,11 @@ This repository intentionally excludes third-party skills (such as `mattpocock/s
 ```bash
 cd ~/Developer/agent-skills
 # 1. Edit skills under ~/Developer/agent-skills/skills/
-# 2. Sync to CC Switch runtime directory
-./scripts/sync_to_cc_switch.sh
-# 3. Commit (runs .githooks/pre-commit) and push
+# 2. Sync to CC Switch runtime directory (pass skill names for targeted sync, or omit for all)
+./scripts/sync_to_cc_switch.sh [skill ...]
+# 3. Run fast check during iteration, full check before commit
+python3 ~/Developer/agent-skills/check_skills.py --filter <skill>
+# 4. Commit (runs .githooks/pre-commit) and push
 git add .
 git commit -m "Update skills"
 git push
