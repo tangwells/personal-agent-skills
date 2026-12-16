@@ -14,6 +14,7 @@ argument-hint: "要蒸馏的材料、摘录范围或学习目标"
 - **唯一必读规范**：首次进入本流程只完整读取 [references/cognitive-card-prompt.md](references/cognitive-card-prompt.md)（当前唯一认知制卡规范；不可读时停止制卡，不凭记忆重写）。
 - **日常免加载**：不要预先读取 `mn-bridge/SKILL.md`、`GET /guide`、`GET /capabilities`、`references/html-review-spec.md`、`references/candidate-coverage.md` 或 `references/mn-output-contract.md`；仅在对应异常/低频场景按需读取：
   - 轻量模型遇到长难/公式/多卡需派强档子代理 → [references/subagent-delegation.md](references/subagent-delegation.md)（Neon/Carbon 主对话直接执行，不派子代理）；
+  - 复杂草稿触发独立语义复核（多卡批处理 / 候选 ≥3 张 / 含公式或长难摘录 ≥300 字 / 用户要求复核）→ [references/semantic-review.md](references/semantic-review.md)；
   - 环境无法打开 HTML 或用户要求纯文本 → [references/candidate-review-template.md](references/candidate-review-template.md)；
   - 脚本报错需手工回退 HTTP 接口或查阅完整写入契约 → [references/mn-output-contract.md](references/mn-output-contract.md) 与 `mn-bridge`。
 
@@ -32,10 +33,10 @@ bash ~/.gemini/config/skills/mn-distill/scripts/preflight-note.sh \
 
 - `<work_dir>` 置于会话临时目录（如 `<artifact dir>/scratch/`），不落入知识库或技能目录。
 - **同章批处理**：同学习集/章节/父分支有多张浅黄摘录卡（`sameSectionBatchable: true`）时，合并传入多个 `--note` 分组评审；单卡若检出 `lightYellowSiblings`，暂不打断当前评审，留在第 4 步交接提示。
-- **上下文核对**：仅当出现 `suspiciousChars`、`formulaWarnings`、扫描文字可疑或概念缺前文定义时，运行 `bash ~/.gemini/config/skills/mn-distill/scripts/fetch-pages.sh --note <noteId> --before 1 --after 1` 核对原书相邻页（不要猜 `/search`）。
+- **上下文核对**：仅当出现 `suspiciousChars`、`formulaWarnings`、扫描文字可疑或概念缺前文定义时，运行 `bash ~/.gemini/config/skills/mn-distill/scripts/fetch-pages.sh --note <noteId> --before 1 --after 1` 核对原书相邻页（不要猜 `/search`）；可能触发独立语义复核时将输出重定向至 `<work_dir>/pages.json` 供复核子代理读取。
 - **证据角色**：当前摘录/纯脑图正文是默认直接证据；`isImageOcr: true` 的乱序图片文字层不拆卡，改在有助理解的原子卡中用 `imageNoteIds` 内联附带 `excerptImages[].noteid`；兄弟卡属人工蒸馏结果，非原书直接陈述，若判断仅能由其支持须先扩大材料边界。
 
-## 2. 覆盖盘点、制卡与单轮渲染评审页
+## 2. 覆盖盘点、制卡、独立语义复核与渲染评审页
 
 严格按 `cognitive-card-prompt.md` 生成高质量正背面卡片，并遵循以下覆盖与路由底线：
 1. **先盘点再合并**：逐段盘点真值判断（定义、事实、机制、比较、误解、边界、应用、背景）；卡片数量是盘点结果而非预设目标，不凑数也不为少卡而删除独立判断。
@@ -69,7 +70,10 @@ bash ~/.gemini/config/skills/mn-distill/scripts/preflight-note.sh \
 }
 ```
 
-**单轮落盘并启动评审页**（将写草稿与渲染合并在同一次 `run_command` 中完成，避免多余上下文重放；`WaitMsBeforeAsync: 2500`、`IsDaemon: false` 后台等待 `Space` 自动回传）：
+**落盘、按需独立语义复核并启动评审页**：
+
+- **复杂草稿触发独立语义复核**（多卡批处理 / 候选 `≥3` 张 / 含公式或长难摘录 `≥300` 字 / `suspiciousChars` 或 `formulaWarnings` / 用户要求复核，除非用户明确跳过）：先单独写入 `<work_dir>/review-draft.json`，按 [references/semantic-review.md](references/semantic-review.md) 派独立只读 `research` 子代理（`Model: "inherit"`）复核；若有 `blocking` 项，对照原文最多修订 1 轮后更新 `review-draft.json`，再运行下方 `render-review-html.py --serve --open`。
+- **轻量单卡快速路径**（未命中上述条件）：将写草稿与渲染合并在同一次 `run_command` 中完成，避免多余上下文重放（`WaitMsBeforeAsync: 2500`、`IsDaemon: false` 后台等待 `Space` 自动回传）：
 
 ```sh
 cat <<'EOF' > <work_dir>/review-draft.json
@@ -91,6 +95,7 @@ python3 ~/.gemini/config/skills/mn-distill/scripts/render-review-html.py \
 - **材料范围**：<scope>（<groupCount> 组来源卡）
 - **候选分布**：共 <N> 张（QA <x> / Choice <y> / Cloze <z>）
 - **前置预检**：<7 项全部通过。 / 存在 M 项阻塞：Q4 …>
+- **语义复核**：<未触发（轻量单卡） / 通过（独立子代理） / 已修订 K 项（附建议：…）>
 
 本轮没有写入卡片。请在浏览器完成核验与盲测后按 `Space` 自动回传，或直接回复 **“采用默认”** 校验写入。
 ```
