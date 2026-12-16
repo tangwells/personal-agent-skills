@@ -1,69 +1,35 @@
-# 独立语义复核规程（按需触发）
+# 独立语义复核规程（前置探针 + 分级内联复核）
 
-在渲染 HTML 评审页之前，由独立上下文的只读子代理对照原文与制卡规范执行语义挑刺，避免制卡模型“自己审自己”的盲区。
+在渲染 HTML 评审页之前，先用 0-Token 确定性探针打包最小评审上下文，再按复杂度分级派发独立只读子代理执行「对抗盲测」，兼顾低耗时、低 Token 与高检出质量。
 
-## 触发与跳过
+## 1. 触发与分级路由
 
-命中以下任一条件即执行本规程（除非用户明确要求跳过）：
-- 多卡批处理（`noteCount >= 2`）；
-- 候选卡片数 `>= 3`；
-- 含数学公式、`formulaWarnings` / `suspiciousChars`，或单段摘录 `>= 300` 字 / 论证复杂；
-- 用户显式要求做独立语义复核。
+先对已落盘的 `<work_dir>/review-draft.json` 运行前置探针与输入打包（耗时 ~50ms，0 Token）：
 
-未命中上述任一条件（轻量单卡短摘录），或仅按用户意见做局部措辞微调的二审小改时，跳过本规程，保持单轮直接渲染 HTML。
-
-## 派单与隔离边界
-
-1. **先落盘草稿**：主对话先将 `review-draft.json` 写入 `<work_dir>/review-draft.json`（此时尚不调用 `render-review-html.py`）；若第 1 步调用过 `fetch-pages.sh`，一并将输出保存到 `<work_dir>/pages.json`。
-2. **启动独立复核子代理**：使用 `invoke_subagent`（`TypeName: "research"`、`Model: "inherit"`、`Role: "Card Semantic Reviewer"`）。
-3. **只传原始输入路径**（严禁传入主对话的制卡推理过程）：
-   - `<work_dir>/preflight.json`（原文边界与预检状态）；
-   - `<work_dir>/review-draft.json`（待复核候选与 `excluded`）；
-   - `~/.gemini/config/skills/mn-distill/references/cognitive-card-prompt.md`（唯一认知制卡规范）；
-   - `<work_dir>/pages.json`（仅当已抓取原书相邻页时传入）。
-4. **只读边界**：复核子代理不修改文件、不调用 MarginNote，只通过单条最终消息返回一个紧凑 JSON 对象。
-
-## 复核维度与分级标准
-
-以 `cognitive-card-prompt.md`（尤其是 D 节 5 条终检底线）为唯一规范依据。逐一核对每张候选卡与每条 `excluded` 项（含无问题时返回空数组，不为交差凑意见），按以下标准区分严重级别：
-
-### `blocking`（必须修订后再渲染 HTML）
-1. **忠实度越界（`faithfulness`）**：无中生有、篡改因果方向/适用条件/确定程度、用外部常识填补原文逻辑缺口，或把兄弟卡人工蒸馏结果当原书直接陈述。
-2. **覆盖缺口（`coverage`）**：原文独立真值判断被遗漏、重要定义/比较关系/边界仅藏在另一张卡的答案或脚注中，或 `excluded` 误删独立判断。
-3. **单卡不自足或正面过载（`self_sufficiency` / `front_clarity`）**：遮住正面、兄弟卡与原书后背面仍悬空（含悬空原文编号、未在脚注说明出处的作者临时代号、未在本卡释义的公式符号、生造伪术语）；正面存在复合提问或超限无序集合默写；长句或带脚注命题误做 Cloze；Choice 正面含 `解析：` 或背面重复 `Q:`/选项。
-4. **泄密或冗余（`leakage_or_redundancy`）**：题干、空位语境或选项泄露答案；同批兄弟卡互相透题；同方向同义重复卡；Choice 干扰项劣质可秒排。
-5. **低价值枚举混入复习队列（`priority`）**：仅有成员名单或纯术语对照的卡片未标 `skipReviewDeck: true` 且未移入 `excluded`。
-
-### `advisory`（不阻塞，带入对话摘要供人工在 HTML 中取舍）
-- 措辞精简、语序润色、可选助记脚注，或边缘卡是否改标 `skipReviewDeck: true` 的取舍建议。
-
-## 输出契约
-
-复核子代理在全部卡片与 `excluded` 项逐一对照原文核验完毕后，仅输出单个合法 JSON 对象：
-
-```json
-{
-  "verdict": "PASS | REVISE",
-  "blocking": [
-    {
-      "target": "cards[0] | excluded[1] | coverage",
-      "dimension": "faithfulness | coverage | self_sufficiency | front_clarity | leakage_or_redundancy | priority",
-      "issue": "具体问题（指出违背哪条原则或与原文何处冲突）",
-      "fix": "可执行的修订建议"
-    }
-  ],
-  "advisory": [
-    {
-      "target": "cards[1]",
-      "suggestion": "一句话非阻断建议"
-    }
-  ],
-  "summary": "一句总结复核结论"
-}
+```sh
+python3 ~/.gemini/config/skills/mn-distill/scripts/build-review-packet.py \
+  --preflight <work_dir>/preflight.json \
+  --draft <work_dir>/review-draft.json \
+  [--pages <work_dir>/pages.json] \
+  --out <work_dir>/review-packet.md
 ```
 
-## 主对话落地与回退
+- **跳过 LLM 复核（仅走 L0 静态探针）**：单来源短摘录且候选 `< 3` 张、无 `suspiciousChars`/`formulaWarnings`、无复杂公式、探针 `mechanicIssues`/`suspects` 全空，或仅按用户意见做局部措辞微调的二审小改 → 直接渲染 HTML（摘要记 `未触发（轻量单卡，L0 探针通过）`）。
+- **触发 LLM 语义复核**（命中多卡批处理 / 候选 `≥ 3` 张 / 含公式或长摘录 / `suspiciousChars` 或 `formulaWarnings` / 探针有 `suspects` / 用户要求复核，除非用户明确跳过）：按打包脚本返回的 `recommendedTier` 分级派单：
+  - **L1 轻量复核（`Model: "flash"`，默认主力档位）**：常规单卡或 2 组批处理（候选 ≤ 6 张、单段原文 < 1,500 字符、无复杂数学不等式/推导或扫描告警）。
+  - **L2 深度复核（`Model: "inherit"`）**：大批量批处理（`groupCount >= 3` 或候选 `≥ 7` 张）、长难摘录（≥ 1,500 字符）、复杂数学公式/不等式推导、`suspiciousChars`/`formulaWarnings`、`mechanicIssues` 非空，或用户显式要求深度复核。
 
-- **`verdict == "PASS"` 且 `blocking == []`**：直接运行 `render-review-html.py --serve --open`，摘要记 `通过（独立子代理）`（若有 `advisory` 则简附要点）。
-- **`blocking` 非空**：主对话对照 `preflight.json` 原文逐条核实（若复核意见误读原文，以原文直接证据为准并在摘要简注未采纳原因），**最多修订 1 轮** `review-draft.json` 后直接渲染 HTML，不循环二次派单；摘要记 `已修订 K 项` 并简附值得关注的 `advisory`。
-- **回退**：若复核子代理报错、超时或未返回有效 JSON，不卡死流程——直接渲染 HTML 并在对话摘要中注明“独立语义复核未完成（原因）”，交由人工评审。
+## 2. 内联派单与隔离边界
+
+1. **先修静态硬错**：若 `build-review-packet.py` 报告 `mechanicIssues` 或 `unmatchedQuotes` 非空，主对话先修正 `review-draft.json` 并重跑一次打包，避免浪费子代理评审明显格式错。
+2. **零 `read_file` 内联派单**：使用 `invoke_subagent`（`TypeName: "research"`、`Model: "<flash 或 inherit>"`、`Role: "Card Semantic Reviewer"`），将 `<work_dir>/review-packet.md` 的完整内容**直接内联进 `Prompt`**（已自带 [semantic-review-rubric.md](semantic-review-rubric.md) 与裁剪后的原文/相邻页定义片段/草稿/探针线索），**严禁**传入主对话的制卡推理过程，也不要让子代理再去读 21 KB 的 `cognitive-card-prompt.md` 或整份 `pages.json`。
+3. **只读单轮约束**：子代理不读文件、不改文件、不调 MarginNote，单轮返回单个合法 JSON（含 `verdict`、`blocking`、`polish`、`tradeoff`、`summary`）。
+
+## 3. 主对话三档落地与回退
+
+收到子代理 JSON 后，主对话对照 `preflight.json` 原文快速核实，**最多修订 1 轮** `review-draft.json` 后直接渲染 HTML（不循环二次派单）：
+
+1. **`blocking`（必改红线）**：逐条核实原文后必须修订（若复核误读原文，以原文直接证据为准并在摘要简注未采纳原因）。
+2. **`polish`（高确定性客观润色，主动吸收）**：**即便 `verdict == "PASS"`**，凡经主对话核对属零争议提质项（如还原因果连词、去伪术语/微泄密、补全背面缩写展开、收紧加粗聚焦、消解直译），均在渲染 HTML 前直接落盘修订，不把客观瑕疵留给用户手工修改。
+3. **`tradeoff`（主观取舍）**：不擅自替用户拍板，带入对话摘要供用户在 HTML 评审页自行取舍。
+4. **回退**：若复核子代理报错、超时或未返回有效 JSON，不卡死流程——直接渲染 HTML 并在对话摘要中注明“独立语义复核未完成（原因；L0 探针已运行）”，交由人工评审。

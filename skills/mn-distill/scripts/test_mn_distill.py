@@ -23,6 +23,7 @@ PATCH_PY = os.path.join(SCRIPT_DIR, "patch-atomic-card.py")
 FETCH_PAGES_SH = os.path.join(SCRIPT_DIR, "fetch-pages.sh")
 APPLY_REPLY_PY = os.path.join(SCRIPT_DIR, "apply-review-reply.py")
 FINALIZE_SH = os.path.join(SCRIPT_DIR, "finalize-distill.sh")
+BUILD_PACKET_PY = os.path.join(SCRIPT_DIR, "build-review-packet.py")
 
 SOURCE_TOPIC_ID = "TOPIC-2026"
 SOURCE_STUDY_SET_TITLE = "2026"
@@ -2464,6 +2465,160 @@ body:
         )
         self.assertEqual(p5.returncode, 3)
         self.assertFalse(os.path.exists(out_empty))
+
+
+class BuildReviewPacketTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="mn_distill_packet_")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _run_packet(self, preflight, draft, pages=None):
+        pf_path = os.path.join(self.tmp_dir, "preflight.json")
+        dr_path = os.path.join(self.tmp_dir, "draft.json")
+        out_path = os.path.join(self.tmp_dir, "packet.md")
+        with open(pf_path, "w", encoding="utf-8") as fh:
+            json.dump(preflight, fh, ensure_ascii=False)
+        with open(dr_path, "w", encoding="utf-8") as fh:
+            json.dump(draft, fh, ensure_ascii=False)
+        cmd = ["python3", BUILD_PACKET_PY, "--preflight", pf_path, "--draft", dr_path, "--out", out_path]
+        if pages is not None:
+            pg_path = os.path.join(self.tmp_dir, "pages.json")
+            with open(pg_path, "w", encoding="utf-8") as fh:
+                json.dump(pages, fh, ensure_ascii=False)
+            cmd.extend(["--pages", pg_path])
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        receipt = json.loads(proc.stdout)
+        with open(out_path, encoding="utf-8") as fh:
+            packet_md = fh.read()
+        return receipt, packet_md
+
+    def test_probes_catch_cross_card_leak_unexpanded_acronym_and_parens(self):
+        excerpt = (
+            "In mixed-model production, setup times between models could be reduced sufficiently enough "
+            "to be ignored, so that intermixed model sequences can be assembled on the same line ($\\alpha_1=\\text{mix}$). "
+            "In spite of the tremendous efforts to make production systems more versatile, this usually requires "
+            "very homogeneous production processes. As a consequence, it is typically assumed that all models are "
+            "variations of the same base product and only differ in specific customizable product attributes, also referred to as options."
+        )
+        preflight = {
+            "ok": True,
+            "noteCount": 1,
+            "notes": [
+                {
+                    "noteid": SOURCE_NOTE_ID,
+                    "section": "ALB in dependency of the number of models",
+                    "sourceAnchor": {"page": 7},
+                    "treeContext": {"parentTitle": "Mixed-model assembly lines"},
+                    "excerpts": [{"noteid": SOURCE_NOTE_ID, "index": 0, "text": excerpt}],
+                    "metadata": {"text": "- *Reference*：Boysen 2008"},
+                    "suspiciousChars": [],
+                    "formulaWarnings": [],
+                }
+            ],
+        }
+        draft = {
+            "sourceNoteId": SOURCE_NOTE_ID,
+            "cards": [
+                {
+                    "title": "混流生产特征",
+                    "role": "定义/机制",
+                    "question": "[装配线平衡 · 混流生产] 混流生产在型号切换上有何核心特征？",
+                    "body": "在混流生产（$\\alpha_1 = \\text{mix}$）中，不同型号间**换模准备时间可忽略不计**，从而允许**不同型号以混排序列在同一条装配线上装配**[^1]。\n\n[^1]: 在 ALB 分类体系中，$\\alpha_1$ 表示产品特定优先图属性。",
+                    "quotes": ["In mixed-model production…same line ($\\alpha_1=\\text{mix}$)."],
+                },
+                {
+                    "title": "产品变体假设",
+                    "role": "假设/边界",
+                    "question": "[装配线平衡 · 混流生产] 混流装配线对参与混排的各型号差异范围作出什么假设？",
+                    "body": "混流装配线通常假设所有型号均为**同一基础产品的变体**（即仅在选项上存在差异）。",
+                    "quotes": ["As a consequence, it is typically assumed…referred to as options."],
+                },
+            ],
+            "excluded": [],
+        }
+        pages = {
+            "pages": [
+                {
+                    "page": 6,
+                    "text": "Noise line 1\n" * 60
+                    + "Product specific precedence graphs: alpha_1 in {mix, mult, o}\n"
+                    + "alpha_1 = mix: Mixed-model production\n"
+                    + "Figure 3. The classification scheme for ALB of Boysen et al. (2006a)\n"
+                    + "Noise line 2\n" * 60,
+                }
+            ]
+        }
+        receipt, packet_md = self._run_packet(preflight, draft, pages=pages)
+        self.assertEqual(receipt["recommendedTier"], "L1")
+        self.assertEqual(receipt["recommendedModel"], "flash")
+        self.assertGreaterEqual(receipt["probeSummary"]["crossCardLeaks"], 1)
+        self.assertGreaterEqual(receipt["probeSummary"]["unexpandedAcronyms"], 1)
+        self.assertGreaterEqual(receipt["probeSummary"]["forbiddenParens"], 1)
+        self.assertGreaterEqual(receipt["probeSummary"]["uncoveredSegments"], 1)
+        self.assertLess(receipt["packetBytes"], 8000)
+        self.assertIn("混排", packet_md)
+        self.assertIn("ALB", packet_md)
+        self.assertIn("Figure 3", packet_md)
+        self.assertLess(packet_md.count("Noise line 1"), 3)
+
+    def test_tier_upgrades_to_l2_for_batch_or_complex_formula(self):
+        preflight = {
+            "ok": True,
+            "noteCount": 2,
+            "notes": [
+                {
+                    "noteid": "NOTE-A",
+                    "section": "Sec",
+                    "excerpts": [{"noteid": "NOTE-A", "index": 0, "text": "Text A."}],
+                    "suspiciousChars": [],
+                    "formulaWarnings": [],
+                },
+                {
+                    "noteid": "NOTE-B",
+                    "section": "Sec",
+                    "excerpts": [{"noteid": "NOTE-B", "index": 0, "text": "Text B."}],
+                    "suspiciousChars": [],
+                    "formulaWarnings": [],
+                },
+            ],
+        }
+        draft = {
+            "groups": [
+                {
+                    "sourceNoteId": "NOTE-A",
+                    "cards": [
+                        {
+                            "title": "A",
+                            "role": "机制",
+                            "question": "A 是什么？",
+                            "body": "在某问题中，核心结论是 **A**。",
+                            "quotes": ["Text A."],
+                        }
+                    ],
+                    "excluded": [],
+                },
+                {
+                    "sourceNoteId": "NOTE-B",
+                    "cards": [
+                        {
+                            "title": "B",
+                            "role": "公式",
+                            "question": "B 的约束如何表达？",
+                            "body": "约束形式为 **$s_{m+1,j} - s_{m,j} \\geqslant t_{m,j}$**。",
+                            "quotes": ["Text B."],
+                        }
+                    ],
+                    "excluded": [],
+                },
+            ]
+        }
+        receipt, _ = self._run_packet(preflight, draft)
+        self.assertEqual(receipt["recommendedTier"], "L2")
+        self.assertEqual(receipt["recommendedModel"], "inherit")
+        self.assertGreaterEqual(receipt["probeSummary"]["unexplainedSymbols"], 1)
 
 
 if __name__ == "__main__":
