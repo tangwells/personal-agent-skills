@@ -1,0 +1,5 @@
+interface:
+  display_name: "MN 复习卡归集"
+  short_description: "完成卡转深灰、按颜色分流复习卡组并清理终态卡"
+policy:
+  allow_implicit_invocation: false

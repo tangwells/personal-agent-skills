@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 假设验证"
+  short_description: "将闪念晋升为假设卡、验证证据并按终态结案沉淀"
+policy:
+  allow_implicit_invocation: false

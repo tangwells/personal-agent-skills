@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 架构师阅读指引"
+  short_description: "生成或重构阅读指引，按现场问题查读哪页并反哺卡点"
+policy:
+  allow_implicit_invocation: true

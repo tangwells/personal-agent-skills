@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB Area 基线巡检"
+  short_description: "执行多 Area 活基线只读巡检、跨领域复核与人审签核"
+policy:
+  allow_implicit_invocation: false

@@ -1,6 +1,7 @@
 ---
 name: mn-anki-reconcile
 description: Reconcile selected MarginNote review decks with Anki mirrors by stable GUID, remove approved stale Anki notes, and incrementally import missing text/Markdown and excerpt_image MN cards into Anki while keeping the local MarginNote3New template unchanged. Use for MN/Anki 复习卡组对账、清理过期 Anki 笔记，或补导缺失 MN 卡到 Anki。
+disable-model-invocation: true
 ---
 
 # MN ↔ Anki Reconcile & Incremental Sync

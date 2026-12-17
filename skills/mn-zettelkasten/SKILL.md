@@ -1,6 +1,7 @@
 ---
 name: mn-zettelkasten
 description: "在 MarginNote 知识树中审核 inbox 闪卡的命题性与知识密度，组织可折叠命题簇，定位概念卡/topic 卡落点，并建立六类语义关系、受控 GB/T 13745-2009 三级学科标签与重复引用卡安全清理。用于 inbox 准入、新卡定位、topic 组装、六类关系判断、关系体检和入口维护；不用于改 MarginNote 源码或擅自拆分存量卡。"
+disable-model-invocation: true
 ---
 
 # MN 原子卡与 topic 关系网

@@ -1,0 +1,5 @@
+interface:
+  display_name: "MN 桥接"
+  short_description: "通过 MarginNote CLI 连接并读取、操作 MN 资料与卡片"
+policy:
+  allow_implicit_invocation: true

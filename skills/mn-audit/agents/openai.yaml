@@ -1,0 +1,5 @@
+interface:
+  display_name: "MN 存量体检"
+  short_description: "扫描存量知识树结构债与连通性，生成报告并分批修复"
+policy:
+  allow_implicit_invocation: false
