@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Unified self-check for CC Switch/skills: runs all skill unit tests and verifies symlinks."""
+"""Unified self-check for personal agent skills: unit tests, symlinks, sync drift, and governance gates."""
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass, field
 import hashlib
+import json
 import py_compile
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -21,44 +23,100 @@ CC_SKILLS_DIR = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudD
 IGNORE_NAMES = {".DS_Store", "__pycache__"}
 IGNORE_SUFFIXES = {".pyc", ".pyo"}
 
+BAD_SCRIPT_PATH_RE = re.compile(r"\b(?:python3|bash|sh|ruby)\s+(?:\.\./[a-z0-9_-]+/)?scripts/")
+NON_SKILL_IDENTIFIERS = frozenset({"mn-deck-jump", "mn-outline", "mn-todos", "mn-anki"})
+FILENAME_WITH_EXT_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])"
+    r"[A-Za-z0-9._-]+(?:\$\([^)]+\)[A-Za-z0-9._-]*)*"
+    r"\.(?:md|py|html|htm|json|sh|yaml|yml|txt|js|ts|css|png|jpg|jpeg|svg|pdf|apkg|csv|log|xml|toml)"
+    r"(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+SKILL_REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:(?:mn|ob)-[a-z0-9]+(?:-[a-z0-9]+)*|ask-knowledge(?:-[a-z0-9]+)*)(?![A-Za-z0-9_-])"
+)
+SKILL_POINTER_RE = re.compile(
+    r"~/.gemini/config/skills/([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9._/*-]+)"
+)
+SKILL_MD_MAX_LINES = 180
 
-def check_symlinks(filter_kw: str = "") -> Tuple[List[str], List[str]]:
+
+@dataclass
+class CheckResult:
+    passed: int = 0
+    failed: int = 0
+    test_failures: List[str] = field(default_factory=list)
+    broken_symlinks: List[str] = field(default_factory=list)
+    missing_symlinks: List[str] = field(default_factory=list)
+    bad_script_paths: List[str] = field(default_factory=list)
+    syntax_errors: List[str] = field(default_factory=list)
+    cc_sync_drift: List[str] = field(default_factory=list)
+    governance_errors: List[str] = field(default_factory=list)
+    governance_warnings: List[str] = field(default_factory=list)
+    skip_cc: bool = False
+
+    @property
+    def exit_code(self) -> int:
+        has_error = (
+            self.failed > 0
+            or bool(self.broken_symlinks)
+            or bool(self.missing_symlinks)
+            or bool(self.bad_script_paths)
+            or bool(self.syntax_errors)
+            or bool(self.cc_sync_drift)
+            or bool(self.governance_errors)
+        )
+        return 1 if has_error else 0
+
+
+def _is_managed_skill_name(name: str) -> bool:
+    return name.startswith("ob-") or name.startswith("mn-") or name == "ask-knowledge"
+
+
+def _iter_skill_dirs(skills_root: Path, filter_kw: str = "", *, managed_only: bool = True) -> List[Path]:
+    if not skills_root.is_dir():
+        return []
+    dirs: List[Path] = []
+    for entry in sorted(skills_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        if entry.name.startswith(".") or entry.name in IGNORE_NAMES:
+            continue
+        if managed_only and not _is_managed_skill_name(entry.name):
+            continue
+        if filter_kw and filter_kw not in entry.name:
+            continue
+        dirs.append(entry)
+    return dirs
+
+
+def check_symlinks(
+    filter_kw: str = "",
+    *,
+    skills_root: Path = SKILLS_ROOT,
+    gemini_skills_dir: Path = GEMINI_SKILLS_DIR,
+) -> Tuple[List[str], List[str]]:
     broken: List[str] = []
     missing: List[str] = []
 
-    if GEMINI_SKILLS_DIR.exists():
-        for entry in sorted(GEMINI_SKILLS_DIR.iterdir()):
+    if gemini_skills_dir.exists():
+        for entry in sorted(gemini_skills_dir.iterdir()):
             if filter_kw and filter_kw not in entry.name:
                 continue
             if entry.is_symlink() and not entry.exists():
                 broken.append(str(entry))
 
-    for skill_dir in sorted(SKILLS_ROOT.iterdir()):
-        if not skill_dir.is_dir():
-            continue
-        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-") or skill_dir.name == "ask-knowledge"):
-            continue
-        if filter_kw and filter_kw not in skill_dir.name:
-            continue
-        link_path = GEMINI_SKILLS_DIR / skill_dir.name
+    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=True):
+        link_path = gemini_skills_dir / skill_dir.name
         if not link_path.exists():
             missing.append(skill_dir.name)
 
     return broken, missing
 
 
-BAD_SCRIPT_PATH_RE = re.compile(r"\b(?:python3|bash|sh|ruby)\s+(?:\.\./[a-z0-9_-]+/)?scripts/")
-
-
-def check_skill_paths(filter_kw: str = "") -> List[str]:
+def check_skill_paths(filter_kw: str = "", *, skills_root: Path = SKILLS_ROOT) -> List[str]:
     bad: List[str] = []
-    for skill_dir in sorted(SKILLS_ROOT.iterdir()):
-        if not skill_dir.is_dir():
-            continue
-        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-") or skill_dir.name == "ask-knowledge"):
-            continue
-        if filter_kw and filter_kw not in skill_dir.name:
-            continue
+    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=True):
         skill_md = skill_dir / "SKILL.md"
         if not skill_md.is_file():
             continue
@@ -68,16 +126,25 @@ def check_skill_paths(filter_kw: str = "") -> List[str]:
     return bad
 
 
-def check_py_compile(filter_kw: str = "") -> List[str]:
+def check_py_compile(
+    filter_kw: str = "",
+    *,
+    repo_root: Path = BASE_DIR,
+    skills_root: Path = SKILLS_ROOT,
+) -> List[str]:
     errors: List[str] = []
-    py_files = [Path(__file__).resolve()] if not filter_kw else []
-    for skill_dir in sorted(SKILLS_ROOT.iterdir()):
-        if not skill_dir.is_dir():
-            continue
-        if not (skill_dir.name.startswith("ob-") or skill_dir.name.startswith("mn-") or skill_dir.name == "ask-knowledge"):
-            continue
-        if filter_kw and filter_kw not in skill_dir.name:
-            continue
+    py_files: List[Path] = []
+    if not filter_kw:
+        self_script = repo_root / "check_skills.py"
+        if self_script.is_file():
+            py_files.append(self_script)
+        elif Path(__file__).resolve().is_file():
+            py_files.append(Path(__file__).resolve())
+    if repo_root.is_dir():
+        for root_test in sorted(repo_root.glob("test_*.py")):
+            if not filter_kw or filter_kw in root_test.stem:
+                py_files.append(root_test)
+    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=True):
         scripts_dir = skill_dir / "scripts"
         if scripts_dir.is_dir():
             py_files.extend(sorted(scripts_dir.glob("*.py")))
@@ -102,21 +169,23 @@ def _collect_skill_hashes(skill_dir: Path) -> Dict[str, str]:
     return hashes
 
 
-def check_cc_switch_sync(filter_kw: str = "") -> List[str]:
+def check_cc_switch_sync(
+    filter_kw: str = "",
+    *,
+    repo_skills_dir: Path = REPO_SKILLS_DIR,
+    cc_skills_dir: Path = CC_SKILLS_DIR,
+) -> List[str]:
     drift: List[str] = []
-    if not REPO_SKILLS_DIR.is_dir():
-        return [f"Repo skills dir missing: {REPO_SKILLS_DIR}"]
-    if not CC_SKILLS_DIR.is_dir():
-        return [f"CC Switch skills dir missing: {CC_SKILLS_DIR}"]
+    if not repo_skills_dir.is_dir():
+        return [f"Repo skills dir missing: {repo_skills_dir}"]
+    if not cc_skills_dir.is_dir():
+        return [f"CC Switch skills dir missing: {cc_skills_dir}"]
 
-    skill_names = sorted(
-        p.name for p in REPO_SKILLS_DIR.iterdir()
-        if p.is_dir() and (not filter_kw or filter_kw in p.name)
-    )
+    skill_names = [p.name for p in _iter_skill_dirs(repo_skills_dir, filter_kw, managed_only=False)]
     for name in skill_names:
-        repo_hashes = _collect_skill_hashes(REPO_SKILLS_DIR / name)
-        cc_hashes = _collect_skill_hashes(CC_SKILLS_DIR / name)
-        if not (CC_SKILLS_DIR / name).is_dir():
+        repo_hashes = _collect_skill_hashes(repo_skills_dir / name)
+        cc_hashes = _collect_skill_hashes(cc_skills_dir / name)
+        if not (cc_skills_dir / name).is_dir():
             drift.append(f"{name}/ (missing in CC Switch)")
             continue
         all_rels = sorted(set(repo_hashes) | set(cc_hashes))
@@ -130,17 +199,32 @@ def check_cc_switch_sync(filter_kw: str = "") -> List[str]:
     return drift
 
 
-def run_tests(filter_kw: str = "") -> Tuple[int, int, List[str]]:
-    test_files = sorted(SKILLS_ROOT.glob("*/scripts/test_*.py"))
-    if filter_kw:
-        test_files = [p for p in test_files if filter_kw in p.parts[-3]]
+def run_tests(
+    filter_kw: str = "",
+    *,
+    repo_root: Path = BASE_DIR,
+    skills_root: Path = SKILLS_ROOT,
+    verbose: bool = True,
+) -> Tuple[int, int, List[str]]:
+    test_entries: List[Tuple[str, Path]] = []
+    if repo_root.is_dir():
+        for tf in sorted(repo_root.glob("test_*.py")):
+            if filter_kw and filter_kw not in tf.stem:
+                continue
+            test_entries.append((tf.name, tf))
+
+    if skills_root.is_dir():
+        for tf in sorted(skills_root.glob("*/scripts/test_*.py")):
+            skill_name = tf.parts[-3]
+            if filter_kw and filter_kw not in skill_name:
+                continue
+            test_entries.append((f"{skill_name}/{tf.name}", tf))
 
     passed = 0
     failed = 0
     failures: List[str] = []
 
-    for tf in test_files:
-        skill_name = tf.parts[-3]
+    for label, tf in test_entries:
         proc = subprocess.run(
             [sys.executable, str(tf)],
             cwd=str(tf.parent),
@@ -149,57 +233,564 @@ def run_tests(filter_kw: str = "") -> Tuple[int, int, List[str]]:
         )
         if proc.returncode == 0:
             passed += 1
-            print(f"[PASS] {skill_name}/{tf.name}")
+            if verbose:
+                print(f"[PASS] {label}")
         else:
             failed += 1
-            failures.append(f"{skill_name}/{tf.name}:\n{proc.stderr.strip() or proc.stdout.strip()}")
-            print(f"[FAIL] {skill_name}/{tf.name}")
+            failures.append(f"{label}:\n{proc.stderr.strip() or proc.stdout.strip()}")
+            if verbose:
+                print(f"[FAIL] {label}")
 
     return passed, failed, failures
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify skill symlinks and run skill unit tests")
+def _load_skill_graph(repo_root: Path) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+    graph_path = repo_root / "skill-graph.json"
+    if not graph_path.is_file():
+        return None, [f"[Gate 1] Missing skill-graph.json at {graph_path}"]
+    try:
+        data = json.loads(graph_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, [f"[Gate 1] Failed to parse skill-graph.json: {exc}"]
+    if not isinstance(data, dict) or not isinstance(data.get("skills"), list):
+        return None, ["[Gate 1] skill-graph.json must be a JSON object with a 'skills' list"]
+    skills: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    seen_ids: Set[str] = set()
+    for idx, entry in enumerate(data["skills"]):
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"].strip():
+            errors.append(f"[Gate 1] skill-graph.json skills[{idx}] missing valid string 'id'")
+            continue
+        sid = entry["id"]
+        if sid in seen_ids:
+            errors.append(f"[Gate 1] Duplicate skill id in skill-graph.json: '{sid}'")
+            continue
+        seen_ids.add(sid)
+        skills.append(entry)
+    return skills, errors
+
+
+def _check_gate1_registry(
+    skills: List[Dict[str, Any]],
+    skills_root: Path,
+    filter_kw: str = "",
+) -> List[str]:
+    errors: List[str] = []
+    all_ids = {s["id"] for s in skills}
+    repo_ids = {s["id"] for s in skills if s.get("source") == "repo"}
+    dir_ids = {d.name for d in _iter_skill_dirs(skills_root, "", managed_only=False)}
+
+    for sid in sorted(dir_ids - repo_ids):
+        if filter_kw and filter_kw not in sid:
+            continue
+        errors.append(f"[Gate 1] Skill directory '{sid}' is missing from skill-graph.json (source='repo')")
+    for sid in sorted(repo_ids - dir_ids):
+        if filter_kw and filter_kw not in sid:
+            continue
+        errors.append(f"[Gate 1] skill-graph.json repo skill '{sid}' has no matching directory under skills/")
+
+    for entry in skills:
+        sid = entry["id"]
+        if filter_kw and filter_kw not in sid:
+            continue
+        handoffs = entry.get("handoffs", [])
+        if not isinstance(handoffs, list):
+            errors.append(f"[Gate 1] Skill '{sid}' has non-list 'handoffs'")
+            continue
+        for h in handoffs:
+            target = h.get("to") if isinstance(h, dict) else None
+            if not isinstance(target, str) or target not in all_ids:
+                errors.append(
+                    f"[Gate 1] Skill '{sid}' handoff target '{target}' does not exist in skill-graph.json"
+                )
+    return errors
+
+
+def _parse_yaml_bool(raw: str) -> Optional[bool]:
+    cleaned = raw.split("#", 1)[0].strip().strip('"').strip("'").lower()
+    if cleaned == "true":
+        return True
+    if cleaned == "false":
+        return False
+    return None
+
+
+def _parse_frontmatter_disable_model_invocation(skill_md: Path) -> Tuple[Optional[bool], Optional[str]]:
+    text = skill_md.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, "missing YAML frontmatter"
+    end_idx: Optional[int] = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return None, "unclosed YAML frontmatter"
+
+    for line in lines[1:end_idx]:
+        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^disable-model-invocation\s*:\s*(.*)$", line)
+        if m:
+            val = _parse_yaml_bool(m.group(1))
+            if val is None:
+                return None, f"invalid boolean for disable-model-invocation: {m.group(1)!r}"
+            return val, None
+    return None, None
+
+
+def _parse_openai_allow_implicit(openai_yaml: Path) -> Tuple[Optional[bool], Optional[str]]:
+    in_policy = False
+    policy_indent = -1
+    for raw_line in openai_yaml.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            if re.match(r"^policy\s*:\s*(?:#.*)?$", stripped):
+                in_policy = True
+                policy_indent = indent
+            else:
+                in_policy = False
+            continue
+        if in_policy and indent > policy_indent:
+            m = re.match(r"^allow_implicit_invocation\s*:\s*(.*)$", stripped)
+            if m:
+                val = _parse_yaml_bool(m.group(1))
+                if val is None:
+                    return None, f"invalid boolean for policy.allow_implicit_invocation: {m.group(1)!r}"
+                return val, None
+    return None, "missing policy.allow_implicit_invocation"
+
+
+def _check_gate2_invocation(
+    skills: List[Dict[str, Any]],
+    skills_root: Path,
+    filter_kw: str = "",
+) -> List[str]:
+    errors: List[str] = []
+    for entry in skills:
+        if entry.get("source") != "repo":
+            continue
+        sid = entry["id"]
+        if filter_kw and filter_kw not in sid:
+            continue
+        skill_dir = skills_root / sid
+        if not skill_dir.is_dir():
+            continue
+
+        inv = entry.get("invocation")
+        if inv not in ("user", "model"):
+            errors.append(f"[Gate 2] Skill '{sid}' has invalid invocation '{inv}' in skill-graph.json")
+            continue
+
+        skill_md = skill_dir / "SKILL.md"
+        if not skill_md.is_file():
+            errors.append(f"[Gate 2] Skill '{sid}' is missing SKILL.md")
+        else:
+            dmi, dmi_err = _parse_frontmatter_disable_model_invocation(skill_md)
+            if dmi_err:
+                errors.append(f"[Gate 2] Skill '{sid}' SKILL.md frontmatter error: {dmi_err}")
+            elif inv == "user" and dmi is not True:
+                errors.append(
+                    f"[Gate 2] Skill '{sid}' invocation='user' requires 'disable-model-invocation: true' in SKILL.md (got {dmi!r})"
+                )
+            elif inv == "model" and dmi is True:
+                errors.append(
+                    f"[Gate 2] Skill '{sid}' invocation='model' conflicts with 'disable-model-invocation: true' in SKILL.md"
+                )
+
+        openai_yaml = skill_dir / "agents" / "openai.yaml"
+        if not openai_yaml.is_file():
+            errors.append(f"[Gate 2] Skill '{sid}' is missing agents/openai.yaml")
+        else:
+            allow_implicit, oa_err = _parse_openai_allow_implicit(openai_yaml)
+            if oa_err:
+                errors.append(f"[Gate 2] Skill '{sid}' agents/openai.yaml error: {oa_err}")
+            else:
+                expected_implicit = inv == "model"
+                if allow_implicit != expected_implicit:
+                    errors.append(
+                        f"[Gate 2] Skill '{sid}' invocation='{inv}' expects agents/openai.yaml "
+                        f"policy.allow_implicit_invocation={str(expected_implicit).lower()} "
+                        f"(got {str(allow_implicit).lower()})"
+                    )
+    return errors
+
+
+def _split_h2_sections(text: str) -> Dict[str, str]:
+    sections: Dict[str, List[str]] = {}
+    current_heading: Optional[str] = None
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+        if not in_fence and re.match(r"^##\s+", line):
+            current_heading = line.lstrip("#").strip()
+            sections.setdefault(current_heading, [])
+            continue
+        if current_heading is not None:
+            sections[current_heading].append(line)
+    return {k: "\n".join(v) for k, v in sections.items()}
+
+
+def _find_section(sections: Dict[str, str], keywords: Tuple[str, ...]) -> Optional[str]:
+    for kw in keywords:
+        for heading, body in sections.items():
+            if kw in heading.lower():
+                return body
+    return None
+
+
+def _extract_table_column(section_text: str, col_index: int, *, strip_parens: bool = False) -> str:
+    table_lines = [line.strip() for line in section_text.splitlines() if line.lstrip().startswith("|")]
+    if not table_lines:
+        return section_text
+    values: List[str] = []
+    for line in table_lines:
+        raw_cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if not raw_cells or all(re.fullmatch(r":?-{2,}:?", c) for c in raw_cells if c):
+            continue
+        if col_index < len(raw_cells):
+            cell = raw_cells[col_index]
+            if strip_parens:
+                cell = re.split(r"[（(]", cell, maxsplit=1)[0]
+            values.append(cell)
+    # Drop the markdown header row (first non-separator row) when data rows exist.
+    return "\n".join(values[1:] if len(values) > 1 else values)
+
+
+def _contains_skill_token(text: str, skill_id: str) -> bool:
+    return bool(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(skill_id)}(?![A-Za-z0-9_-])", text))
+
+
+def _check_gate3_coverage(
+    skills: List[Dict[str, Any]],
+    repo_root: Path,
+    skills_root: Path,
+    filter_kw: str = "",
+) -> List[str]:
+    errors: List[str] = []
+    repo_skills = [s for s in skills if s.get("source") == "repo"]
+    router_targets = [
+        s["id"]
+        for s in skills
+        if (s.get("source") == "repo" and s.get("layer") != "router") or s.get("source") == "external"
+    ]
+
+    readme_path = repo_root / "README.md"
+    if not readme_path.is_file():
+        errors.append(f"[Gate 3] Missing README.md at {readme_path}")
+    else:
+        readme_text = readme_path.read_text(encoding="utf-8")
+        readme_sections = _split_h2_sections(readme_text)
+        included_body = _find_section(readme_sections, ("included skills", "skills"))
+        readme_scope = included_body if included_body is not None else readme_text
+        for s in repo_skills:
+            sid = s["id"]
+            if filter_kw and filter_kw not in sid:
+                continue
+            if not _contains_skill_token(readme_scope, sid):
+                errors.append(f"[Gate 3] README.md does not list repo skill '{sid}'")
+
+    router_ids = [s["id"] for s in repo_skills if s.get("layer") == "router"]
+    router_id = router_ids[0] if router_ids else "ask-knowledge"
+    router_md = skills_root / router_id / "SKILL.md"
+    if not router_md.is_file():
+        errors.append(f"[Gate 3] Missing router SKILL.md at {router_md}")
+        return errors
+
+    router_sections = _split_h2_sections(router_md.read_text(encoding="utf-8"))
+    section_specs = (
+        ("选路区", ("选路", "路由", "routing"), 1, True),
+        ("模型推荐表", ("模型", "model"), 0, False),
+    )
+    for label, keywords, col_idx, strip_parens in section_specs:
+        sec_body = _find_section(router_sections, keywords)
+        if sec_body is None:
+            errors.append(f"[Gate 3] {router_id}/SKILL.md is missing {label}")
+            continue
+        scope = _extract_table_column(sec_body, col_idx, strip_parens=strip_parens)
+        for sid in router_targets:
+            if filter_kw and filter_kw not in sid and filter_kw not in router_id:
+                continue
+            if not _contains_skill_token(scope, sid):
+                errors.append(f"[Gate 3] {router_id}/SKILL.md {label} missing skill '{sid}'")
+
+    return errors
+
+
+def _check_gate4_cross_skill_refs(
+    skills: List[Dict[str, Any]],
+    skills_root: Path,
+    filter_kw: str = "",
+) -> List[str]:
+    errors: List[str] = []
+    known_ids = {s["id"] for s in skills}
+    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=False):
+        skill_md = skill_dir / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        for lineno, line in enumerate(skill_md.read_text(encoding="utf-8").splitlines(), 1):
+            scrubbed = FILENAME_WITH_EXT_RE.sub(" ", line)
+            for m in SKILL_REF_RE.finditer(scrubbed):
+                ref = m.group(0)
+                if ref in known_ids or ref in NON_SKILL_IDENTIFIERS:
+                    continue
+                errors.append(
+                    f"[Gate 4] Unknown skill reference '{ref}' in {skill_dir.name}/SKILL.md:{lineno}"
+                )
+    return errors
+
+
+def _check_gate5_ssot_and_pointers(
+    skills: List[Dict[str, Any]],
+    skills_root: Path,
+    *,
+    filter_kw: str = "",
+    ci: bool = False,
+    gemini_skills_dir: Path = GEMINI_SKILLS_DIR,
+) -> List[str]:
+    errors: List[str] = []
+    repo_ids = {s["id"] for s in skills if s.get("source") == "repo"}
+    all_skill_dirs = _iter_skill_dirs(skills_root, "", managed_only=False)
+
+    # 5A: owns_specs existence in owner & anti-duplication across sibling skills
+    for entry in skills:
+        if entry.get("source") != "repo":
+            continue
+        owner_id = entry["id"]
+        owner_dir = skills_root / owner_id
+        owns_specs = entry.get("owns_specs", [])
+        if not isinstance(owns_specs, list):
+            errors.append(f"[Gate 5] Skill '{owner_id}' has non-list 'owns_specs'")
+            continue
+        for rel_spec in owns_specs:
+            if not isinstance(rel_spec, str) or not rel_spec.strip():
+                continue
+            if owner_dir.is_dir() and (not filter_kw or filter_kw in owner_id):
+                if not (owner_dir / rel_spec).is_file():
+                    errors.append(
+                        f"[Gate 5] Skill '{owner_id}' declares owns_specs '{rel_spec}', but file does not exist"
+                    )
+            spec_basename = Path(rel_spec).name
+            for other_dir in all_skill_dirs:
+                if other_dir.name == owner_id:
+                    continue
+                if filter_kw and filter_kw not in owner_id and filter_kw not in other_dir.name:
+                    continue
+                for candidate in sorted(other_dir.rglob(spec_basename)):
+                    if any(part in IGNORE_NAMES for part in candidate.parts):
+                        continue
+                    if candidate.is_file():
+                        rel = candidate.relative_to(other_dir)
+                        errors.append(
+                            f"[Gate 5] Duplicate SSOT spec '{spec_basename}' owned by '{owner_id}' "
+                            f"found in '{other_dir.name}/{rel}'"
+                        )
+
+    # 5B: ~/.gemini/config/skills/<skill>/... pointers in SKILL.md
+    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=False):
+        skill_md = skill_dir / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        for lineno, line in enumerate(skill_md.read_text(encoding="utf-8").splitlines(), 1):
+            for m in SKILL_POINTER_RE.finditer(line):
+                target_skill = m.group(1)
+                rel_path = m.group(2).rstrip(".,;:")
+                if not rel_path or "*" in rel_path or "..." in rel_path or rel_path.endswith("/"):
+                    continue
+                if target_skill in repo_ids:
+                    if not (skills_root / target_skill / rel_path).exists():
+                        errors.append(
+                            f"[Gate 5] Broken repo skill pointer in {skill_dir.name}/SKILL.md:{lineno}: "
+                            f"~/.gemini/config/skills/{target_skill}/{rel_path}"
+                        )
+                elif not ci:
+                    if not (gemini_skills_dir / target_skill / rel_path).exists():
+                        errors.append(
+                            f"[Gate 5] Broken external skill pointer in {skill_dir.name}/SKILL.md:{lineno}: "
+                            f"~/.gemini/config/skills/{target_skill}/{rel_path}"
+                        )
+
+    return errors
+
+
+def _check_gate6_hygiene_and_length(
+    skills_root: Path,
+    filter_kw: str = "",
+) -> Tuple[List[str], List[str]]:
+    errors: List[str] = []
+    warnings: List[str] = []
+    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=False):
+        for state_file in sorted(skill_dir.rglob("*-state.json")):
+            if any(part in IGNORE_NAMES for part in state_file.parts):
+                continue
+            if state_file.is_file():
+                rel = state_file.relative_to(skill_dir)
+                errors.append(f"[Gate 6] Runtime state file found in skill directory: {skill_dir.name}/{rel}")
+
+        skill_md = skill_dir / "SKILL.md"
+        if skill_md.is_file():
+            line_count = len(skill_md.read_text(encoding="utf-8").splitlines())
+            if line_count > SKILL_MD_MAX_LINES:
+                warnings.append(
+                    f"[Gate 6] {skill_dir.name}/SKILL.md has {line_count} lines "
+                    f"(exceeds {SKILL_MD_MAX_LINES}-line soft limit)"
+                )
+    return errors, warnings
+
+
+def check_governance(
+    repo_root: Path = BASE_DIR,
+    skills_root: Path = SKILLS_ROOT,
+    *,
+    filter_kw: str = "",
+    ci: bool = False,
+    gemini_skills_dir: Path = GEMINI_SKILLS_DIR,
+) -> Tuple[List[str], List[str]]:
+    # In flat CC Switch runtime dir (no skills/ subdir and no skill-graph.json), skip repo governance gates.
+    if repo_root == skills_root and not (repo_root / "skill-graph.json").is_file():
+        return [], []
+
+    skills, load_errors = _load_skill_graph(repo_root)
+    if skills is None:
+        return load_errors, []
+
+    errors: List[str] = list(load_errors)
+    warnings: List[str] = []
+    errors.extend(_check_gate1_registry(skills, skills_root, filter_kw))
+    errors.extend(_check_gate2_invocation(skills, skills_root, filter_kw))
+    errors.extend(_check_gate3_coverage(skills, repo_root, skills_root, filter_kw))
+    errors.extend(_check_gate4_cross_skill_refs(skills, skills_root, filter_kw))
+    errors.extend(
+        _check_gate5_ssot_and_pointers(
+            skills,
+            skills_root,
+            filter_kw=filter_kw,
+            ci=ci,
+            gemini_skills_dir=gemini_skills_dir,
+        )
+    )
+    gate6_errors, gate6_warnings = _check_gate6_hygiene_and_length(skills_root, filter_kw)
+    errors.extend(gate6_errors)
+    warnings.extend(gate6_warnings)
+    return errors, warnings
+
+
+def run_checks(
+    repo_root: Optional[Path] = None,
+    skills_root: Optional[Path] = None,
+    *,
+    filter_kw: str = "",
+    ci: bool = False,
+    skip_cc_sync: bool = False,
+    gemini_skills_dir: Optional[Path] = None,
+    cc_skills_dir: Optional[Path] = None,
+    verbose: bool = False,
+) -> CheckResult:
+    resolved_repo = Path(repo_root).resolve() if repo_root is not None else BASE_DIR
+    if skills_root is not None:
+        resolved_skills = Path(skills_root).resolve()
+    else:
+        resolved_skills = (resolved_repo / "skills") if (resolved_repo / "skills").is_dir() else resolved_repo
+    resolved_gemini = Path(gemini_skills_dir).resolve() if gemini_skills_dir is not None else GEMINI_SKILLS_DIR
+    resolved_cc = Path(cc_skills_dir).resolve() if cc_skills_dir is not None else CC_SKILLS_DIR
+    resolved_sync_repo = (
+        resolved_skills if (repo_root is not None or skills_root is not None) else REPO_SKILLS_DIR
+    )
+
+    result = CheckResult(skip_cc=ci or skip_cc_sync)
+
+    if not ci:
+        result.broken_symlinks, result.missing_symlinks = check_symlinks(
+            filter_kw,
+            skills_root=resolved_skills,
+            gemini_skills_dir=resolved_gemini,
+        )
+    result.bad_script_paths = check_skill_paths(filter_kw, skills_root=resolved_skills)
+    result.syntax_errors = check_py_compile(
+        filter_kw,
+        repo_root=resolved_repo,
+        skills_root=resolved_skills,
+    )
+    if not result.skip_cc:
+        result.cc_sync_drift = check_cc_switch_sync(
+            filter_kw,
+            repo_skills_dir=resolved_sync_repo,
+            cc_skills_dir=resolved_cc,
+        )
+    result.passed, result.failed, result.test_failures = run_tests(
+        filter_kw,
+        repo_root=resolved_repo,
+        skills_root=resolved_skills,
+        verbose=verbose,
+    )
+    result.governance_errors, result.governance_warnings = check_governance(
+        repo_root=resolved_repo,
+        skills_root=resolved_skills,
+        filter_kw=filter_kw,
+        ci=ci,
+        gemini_skills_dir=resolved_gemini,
+    )
+    return result
+
+
+def print_report(result: CheckResult) -> None:
+    drift_label = "skipped" if result.skip_cc else str(len(result.cc_sync_drift))
+    print(
+        f"\nSummary: tests={result.passed} passed / {result.failed} failed | "
+        f"broken_symlinks={len(result.broken_symlinks)} | missing_symlinks={len(result.missing_symlinks)} | "
+        f"bad_script_paths={len(result.bad_script_paths)} | syntax_errors={len(result.syntax_errors)} | "
+        f"cc_sync_drift={drift_label} | "
+        f"governance_errors={len(result.governance_errors)} | governance_warnings={len(result.governance_warnings)}"
+    )
+    if result.broken_symlinks:
+        print("Broken symlinks:", ", ".join(result.broken_symlinks))
+    if result.missing_symlinks:
+        print("Missing ob-*/mn-* symlinks in ~/.gemini/config/skills:", ", ".join(result.missing_symlinks))
+    if result.bad_script_paths:
+        print("Relative script path ('python3|bash|sh|ruby scripts/...') in SKILL.md:", ", ".join(result.bad_script_paths))
+    if result.syntax_errors:
+        print("Python syntax errors:")
+        for err in result.syntax_errors:
+            print(" ", err)
+    if result.cc_sync_drift:
+        print("Repo <-> CC Switch drift detected (run ./scripts/sync_to_cc_switch.sh to sync repo -> CC Switch):")
+        for d in result.cc_sync_drift:
+            print(" ", d)
+    if result.governance_errors:
+        print("Governance errors:")
+        for err in result.governance_errors:
+            print(" ", err)
+    if result.governance_warnings:
+        print("Governance warnings:")
+        for warn in result.governance_warnings:
+            print(" ", warn)
+    for msg in result.test_failures:
+        print("\n--- FAILURE ---\n" + msg)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify skill symlinks, governance gates, and run skill unit tests")
     parser.add_argument("--filter", default="", help="Only check skills matching substring")
     parser.add_argument("--ci", action="store_true", help="CI mode: skip local ~/.gemini symlinks and CC Switch drift check")
     parser.add_argument("--skip-cc-sync", action="store_true", help="Skip repo vs CC Switch drift check")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    if args.ci:
-        broken, missing = [], []
-    else:
-        broken, missing = check_symlinks(args.filter)
-    bad_paths = check_skill_paths(args.filter)
-    syntax_errors = check_py_compile(args.filter)
-    skip_cc = args.ci or args.skip_cc_sync
-    drift = [] if skip_cc else check_cc_switch_sync(args.filter)
-    passed, failed, failures = run_tests(args.filter)
-
-    drift_label = "skipped" if skip_cc else str(len(drift))
-    print(
-        f"\nSummary: tests={passed} passed / {failed} failed | "
-        f"broken_symlinks={len(broken)} | missing_symlinks={len(missing)} | "
-        f"bad_script_paths={len(bad_paths)} | syntax_errors={len(syntax_errors)} | "
-        f"cc_sync_drift={drift_label}"
+    result = run_checks(
+        repo_root=BASE_DIR,
+        skills_root=SKILLS_ROOT,
+        filter_kw=args.filter,
+        ci=args.ci,
+        skip_cc_sync=args.skip_cc_sync,
+        verbose=True,
     )
-    if broken:
-        print("Broken symlinks:", ", ".join(broken))
-    if missing:
-        print("Missing ob-*/mn-* symlinks in ~/.gemini/config/skills:", ", ".join(missing))
-    if bad_paths:
-        print("Relative script path ('python3|bash|sh|ruby scripts/...') in SKILL.md:", ", ".join(bad_paths))
-    if syntax_errors:
-        print("Python syntax errors:")
-        for err in syntax_errors:
-            print(" ", err)
-    if drift:
-        print("Repo <-> CC Switch drift detected (run ./scripts/sync_to_cc_switch.sh to sync repo -> CC Switch):")
-        for d in drift:
-            print(" ", d)
-    for msg in failures:
-        print("\n--- FAILURE ---\n" + msg)
-
-    return 1 if (failed > 0 or broken or missing or bad_paths or syntax_errors or drift) else 0
+    print_report(result)
+    return result.exit_code
 
 
 if __name__ == "__main__":
