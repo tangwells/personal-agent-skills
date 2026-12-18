@@ -13,19 +13,33 @@ Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), and routing (`ask
 - `mn-zettelkasten`
 - `ob-area-audit`
 - `ob-capture-spark`
+- `ob-glossary`
 - `ob-hypothesis`
 - `ob-reading-guide`
 - `ob-theme-review`
 - `ob-topic-output`
 
-This repository intentionally excludes third-party skills (such as `mattpocock/skills`).
+This repository intentionally excludes third-party skills (such as `mattpocock/skills`). Embedded external workflow nodes (`socratic-tutor`, `deep-research`) remain untouched upstream and are registered as `"source": "external"` in `skill-graph.json`.
+
+## Governance & Authoring
+
+Before creating or editing any skill in this repository, consult the authoring playbook and contract registry (and copy the starter template for new skills):
+
+- **[`AUTHORING.md`](AUTHORING.md)**: Authoring & evolution playbook (5-section skeleton, 150/180-line budget, 6-step workflow, Phase 2 migration; delegates universal writing principles to `~/.gemini/config/skills/writing-for-agents/`).
+- **[`skill-graph.json`](skill-graph.json)**: Global topology & contract registry for repo skills and embedded external nodes (`source`, `layer`, `invocation`, `writes`, `owns_specs`, `handoffs`, `model_tier`).
+- **[`templates/skill/`](templates/skill/)**: Starter templates (`SKILL.md` and `agents/openai.yaml`) aligned with the 5-section skeleton and 3-way invocation contract.
 
 ## Local layout
 
 ```text
-~/Developer/agent-skills/skills/<skill>/   (Git/GitHub single source of truth)
-  └─ ./scripts/sync_to_cc_switch.sh ─▶ ~/Library/Mobile Documents/com~apple~CloudDocs/CC Switch/skills/<skill>/
-                                          └─ symlink ◀─ ~/.gemini/config/skills/<skill>
+~/Developer/agent-skills/                   (Git/GitHub single source of truth)
+  ├─ AUTHORING.md                           (authoring playbook & 6-step checklist)
+  ├─ skill-graph.json                       (global skill topology & contract registry)
+  ├─ templates/skill/                       (SKILL.md & agents/openai.yaml starter templates)
+  ├─ check_skills.py & test_check_skills.py (self-check + 6 governance gates + unit tests)
+  └─ skills/<skill>/
+       └─ ./scripts/sync_to_cc_switch.sh ─▶ ~/Library/Mobile Documents/com~apple~CloudDocs/CC Switch/skills/<skill>/
+                                               └─ symlink ◀─ ~/.gemini/config/skills/<skill>
 ```
 
 ## Development & Self-Check
@@ -36,7 +50,7 @@ This repository intentionally excludes third-party skills (such as `mattpocock/s
   ```bash
   git config core.hooksPath .githooks
   ```
-- **Self-check & pre-commit guardrail**: `.githooks/pre-commit` runs `check_skills.py` automatically on every commit (all `test_*.py` unit tests, symlink integrity, `SKILL.md` path checks, `py_compile`, and repo ↔ CC Switch drift check):
+- **Self-check & pre-commit guardrail**: `.githooks/pre-commit` runs `check_skills.py` automatically on every commit (all `test_*.py` unit tests including `test_check_skills.py`, symlinks, script paths, `py_compile`, repo ↔ CC Switch sync drift, and the 6 governance gates documented in `AUTHORING.md`):
   ```bash
   python3 ~/Developer/agent-skills/check_skills.py --filter <skill>  # fast loop while iterating
   python3 ~/Developer/agent-skills/check_skills.py                   # full check before commit
@@ -45,15 +59,18 @@ This repository intentionally excludes third-party skills (such as `mattpocock/s
 
 ## Update workflow
 
+Follow the full 6-step checklist in [`AUTHORING.md`](AUTHORING.md):
+
 ```bash
 cd ~/Developer/agent-skills
-# 1. Edit skills under ~/Developer/agent-skills/skills/
+# 1. Edit skills/ (or cp -R templates/skill skills/<new-skill>) and keep skill-graph.json / agents/openai.yaml / ask-knowledge / README.md in sync
 # 2. Sync to CC Switch runtime directory (pass skill names for targeted sync, or omit for all)
 ./scripts/sync_to_cc_switch.sh [skill ...]
-# 3. Run fast check during iteration, full check before commit
+# 3. Run fast check during iteration, full check (and optionally --ci) before commit
 python3 ~/Developer/agent-skills/check_skills.py --filter <skill>
+python3 ~/Developer/agent-skills/check_skills.py
 # 4. Commit (runs .githooks/pre-commit) and push
-git add .
+git add <files>
 git commit -m "Update skills"
 git push
 ```
