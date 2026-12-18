@@ -18,7 +18,7 @@ if [ ! -d "$CC_SKILLS" ]; then
   exit 1
 fi
 
-RSYNC_FLAGS="-a --delete --exclude=.DS_Store --exclude=__pycache__ --exclude=*.pyc --exclude=*.pyo"
+RSYNC_FLAGS="-a --delete --exclude=.DS_Store --exclude=__pycache__ --exclude=*.pyc --exclude=*.pyo --exclude=*-state.json"
 if [ "$DRY_RUN" -eq 1 ]; then
   RSYNC_FLAGS="$RSYNC_FLAGS -n --itemize-changes"
 fi
@@ -32,6 +32,13 @@ sync_one() {
   fi
   # shellcheck disable=SC2086
   rsync $RSYNC_FLAGS "$skill_dir/" "$CC_SKILLS/$name/"
+  if [ -d "$CC_SKILLS/$name" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      find "$CC_SKILLS/$name" -name '*-state.json' -type f -exec printf '[dry-run] Would remove stale runtime state: %s\n' {} \;
+    else
+      find "$CC_SKILLS/$name" -name '*-state.json' -type f -delete
+    fi
+  fi
   count=$((count + 1))
 }
 

@@ -1,0 +1,380 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "id": "ask-knowledge",
+      "source": "repo",
+      "layer": "router",
+      "invocation": "user",
+      "writes": [],
+      "owns_specs": [
+        "references/learning-state-machines.md",
+        "references/shared-protocols.md"
+      ],
+      "handoffs": [
+        { "to": "mn-bridge", "context": "continue" },
+        { "to": "mn-distill", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "mn-audit", "context": "continue" },
+        { "to": "mn-review-collect", "context": "continue" },
+        { "to": "mn-anki-reconcile", "context": "continue" },
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "ob-reading-guide", "context": "continue" },
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-theme-review", "context": "new_session" },
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "ob-area-audit", "context": "continue" },
+        { "to": "socratic-tutor", "context": "new_session" },
+        { "to": "deep-research", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen",
+        "thinking": "low",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "mn-bridge",
+      "source": "repo",
+      "layer": "mn-infra",
+      "invocation": "model",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen",
+        "thinking": "low",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "mn-distill",
+      "source": "repo",
+      "layer": "mn-ingest",
+      "invocation": "user",
+      "writes": [
+        "MarginNote:学习集原子子卡",
+        "MarginNote:同名复习卡组",
+        "MarginNote:知识树/inbox"
+      ],
+      "owns_specs": [
+        "references/cognitive-card-prompt.md",
+        "references/mn-output-contract.md"
+      ],
+      "handoffs": [
+        { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "mn-review-collect", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium-high",
+        "subagent": "pro (when primary is lightweight)"
+      }
+    },
+    {
+      "id": "mn-zettelkasten",
+      "source": "repo",
+      "layer": "mn-ingest",
+      "invocation": "user",
+      "writes": [
+        "MarginNote:知识树",
+        "MarginNote:源卡关系评论"
+      ],
+      "owns_specs": [
+        "references/conventions.md",
+        "references/discipline-tags.md",
+        "references/cluster-revision.md"
+      ],
+      "handoffs": [
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "mn-review-collect", "context": "continue" },
+        { "to": "mn-audit", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen / Neon",
+        "thinking": "medium",
+        "subagent": "pro"
+      }
+    },
+    {
+      "id": "mn-audit",
+      "source": "repo",
+      "layer": "mn-ingest",
+      "invocation": "user",
+      "writes": [
+        "MarginNote:知识树(非inbox)",
+        "MarginNote:受影响源学习集"
+      ],
+      "owns_specs": [
+        "references/html-report.md"
+      ],
+      "handoffs": [
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen / Neon",
+        "thinking": "medium",
+        "subagent": "pro (stage 3 semantic rewrite)"
+      }
+    },
+    {
+      "id": "mn-review-collect",
+      "source": "repo",
+      "layer": "mn-review",
+      "invocation": "user",
+      "writes": [
+        "MarginNote:完成卡颜色(c14)",
+        "MarginNote:同名复习卡组",
+        "MarginNote:渐进学习卡组"
+      ],
+      "owns_specs": [
+        "references/anki-export-notes.md"
+      ],
+      "handoffs": [
+        { "to": "mn-anki-reconcile", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen",
+        "thinking": "low-medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "mn-anki-reconcile",
+      "source": "repo",
+      "layer": "mn-review",
+      "invocation": "user",
+      "writes": [
+        "Anki:复习卡组镜像"
+      ],
+      "owns_specs": [
+        "references/reconciliation-rules.md"
+      ],
+      "handoffs": [
+        { "to": "mn-review-collect", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen",
+        "thinking": "low-medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "ob-capture-spark",
+      "source": "repo",
+      "layer": "ob-capture",
+      "invocation": "user",
+      "writes": [
+        "06_日志/YYYY-MM-DD.md"
+      ],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "mn-distill", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "ob-theme-review", "context": "new_session" },
+        { "to": "ob-topic-output", "context": "new_session" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen / Neon (domain/project)",
+        "thinking": "low-medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "ob-hypothesis",
+      "source": "repo",
+      "layer": "ob-capture",
+      "invocation": "user",
+      "writes": [
+        "08_假设/",
+        "06_日志/(原闪念行追加双链)",
+        "04_Project/(转化行动项)"
+      ],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "mn-distill", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-area-audit", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "ob-reading-guide",
+      "source": "repo",
+      "layer": "ob-synthesis",
+      "invocation": "model",
+      "writes": [
+        "07_Resource/Personal/"
+      ],
+      "owns_specs": [
+        "references/architect-template.md"
+      ],
+      "handoffs": [
+        { "to": "deep-research", "context": "continue" },
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "mn-distill", "context": "continue" },
+        { "to": "socratic-tutor", "context": "new_session" },
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "ob-capture-spark", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen (lookup) / Neon (author/refactor)",
+        "thinking": "low / medium-high",
+        "subagent": "deep-research (pre-selection)"
+      }
+    },
+    {
+      "id": "ob-topic-output",
+      "source": "repo",
+      "layer": "ob-synthesis",
+      "invocation": "user",
+      "writes": [
+        "05_Study/",
+        "01_附件/image/"
+      ],
+      "owns_specs": [
+        "references/delegation.md"
+      ],
+      "handoffs": [
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "socratic-tutor", "context": "new_session" },
+        { "to": "ob-theme-review", "context": "new_session" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "mn-distill", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "mn-audit", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen / Neon",
+        "thinking": "medium",
+        "subagent": "pro"
+      }
+    },
+    {
+      "id": "ob-theme-review",
+      "source": "repo",
+      "layer": "ob-synthesis",
+      "invocation": "user",
+      "writes": [
+        "05_Study/(常青晋级frontmatter)"
+      ],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "socratic-tutor", "context": "new_session" },
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "mn-audit", "context": "continue" },
+        { "to": "mn-review-collect", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon / Carbon (deep collision)",
+        "thinking": "medium-high",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "ob-glossary",
+      "source": "repo",
+      "layer": "ob-governance",
+      "invocation": "model",
+      "writes": [
+        "07_Resource/术语/",
+        "03_Area/(glossary字段与术语库挂接)",
+        "04_Project/(glossary字段与术语库挂接)"
+      ],
+      "owns_specs": [
+        "references/glossary-spec.md"
+      ],
+      "handoffs": [
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "ob-topic-output", "context": "continue" },
+        { "to": "ob-theme-review", "context": "continue" },
+        { "to": "ob-reading-guide", "context": "continue" },
+        { "to": "socratic-tutor", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "ob-area-audit",
+      "source": "repo",
+      "layer": "ob-governance",
+      "invocation": "user",
+      "writes": [
+        "06_日志/YYYYWww.md",
+        "03_Area/(签核与决策日志)",
+        "04_Project/(baseline_writeback)",
+        "08_假设/(baseline_writeback)",
+        "10_Archive/Area/"
+      ],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-topic-output", "context": "continue" },
+        { "to": "ob-hypothesis", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen (scan) / Neon (cross-area semantic review)",
+        "thinking": "low-medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "socratic-tutor",
+      "source": "external",
+      "layer": "external-drill",
+      "invocation": "user",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-glossary", "context": "continue" },
+        { "to": "ob-theme-review", "context": "new_session" },
+        { "to": "ob-reading-guide", "context": "continue" },
+        { "to": "ob-topic-output", "context": "new_session" },
+        { "to": "ob-hypothesis", "context": "continue" },
+        { "to": "mn-zettelkasten", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium-high",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "deep-research",
+      "source": "external",
+      "layer": "external-drill",
+      "invocation": "model",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-reading-guide", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium-high",
+        "subagent": "parallel research / browser"
+      }
+    }
+  ]
+}
