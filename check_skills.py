@@ -23,7 +23,10 @@ CC_SKILLS_DIR = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudD
 IGNORE_NAMES = {".DS_Store", "__pycache__"}
 IGNORE_SUFFIXES = {".pyc", ".pyo"}
 
-BAD_SCRIPT_PATH_RE = re.compile(r"\b(?:python3|bash|sh|ruby)\s+(?:\.\./[a-z0-9_-]+/)?scripts/")
+BAD_SCRIPT_PATH_RE = re.compile(
+    r"(?:\b(?:python3|bash|sh|ruby)\s+(?:(?:\.\./[A-Za-z0-9_-]+/)?scripts/|[A-Za-z0-9_-]+\.(?:py|sh|rb)\b)"
+    r"|`[A-Za-z0-9_-]+\.py\s+(?:--?[A-Za-z0-9_-]+|[a-z][a-z0-9_-]*)\b)"
+)
 NON_SKILL_IDENTIFIERS = frozenset({"mn-deck-jump", "mn-outline", "mn-todos", "mn-anki"})
 FILENAME_WITH_EXT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])"
@@ -39,6 +42,42 @@ SKILL_POINTER_RE = re.compile(
     r"~/.gemini/config/skills/([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9._/*-]+)"
 )
 SKILL_MD_MAX_LINES = 180
+
+
+@dataclass(frozen=True)
+class SkillNode:
+    id: str
+    source: str
+    layer: str
+    invocation: str
+    owns_specs: Any
+    handoffs: Any
+
+    @property
+    def is_repo(self) -> bool:
+        return self.source == "repo"
+
+    @property
+    def is_external(self) -> bool:
+        return self.source == "external"
+
+    @property
+    def is_router(self) -> bool:
+        return self.layer == "router"
+
+
+@dataclass(frozen=True)
+class CheckContext:
+    repo_root: Path
+    skills_root: Path
+    filter_kw: str = ""
+    ci: bool = False
+    gemini_skills_dir: Path = GEMINI_SKILLS_DIR
+
+    def matches_filter(self, *names: str) -> bool:
+        if not self.filter_kw:
+            return True
+        return any(self.filter_kw in name for name in names)
 
 
 @dataclass
@@ -244,7 +283,7 @@ def run_tests(
     return passed, failed, failures
 
 
-def _load_skill_graph(repo_root: Path) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+def _load_skill_graph(repo_root: Path) -> Tuple[Optional[List[SkillNode]], List[str]]:
     graph_path = repo_root / "skill-graph.json"
     if not graph_path.is_file():
         return None, [f"[Gate 1] Missing skill-graph.json at {graph_path}"]
@@ -254,7 +293,7 @@ def _load_skill_graph(repo_root: Path) -> Tuple[Optional[List[Dict[str, Any]]], 
         return None, [f"[Gate 1] Failed to parse skill-graph.json: {exc}"]
     if not isinstance(data, dict) or not isinstance(data.get("skills"), list):
         return None, ["[Gate 1] skill-graph.json must be a JSON object with a 'skills' list"]
-    skills: List[Dict[str, Any]] = []
+    skills: List[SkillNode] = []
     errors: List[str] = []
     seen_ids: Set[str] = set()
     for idx, entry in enumerate(data["skills"]):
@@ -266,42 +305,45 @@ def _load_skill_graph(repo_root: Path) -> Tuple[Optional[List[Dict[str, Any]]], 
             errors.append(f"[Gate 1] Duplicate skill id in skill-graph.json: '{sid}'")
             continue
         seen_ids.add(sid)
-        skills.append(entry)
+        skills.append(
+            SkillNode(
+                id=sid,
+                source=str(entry.get("source") or ""),
+                layer=str(entry.get("layer") or ""),
+                invocation=str(entry.get("invocation") or ""),
+                owns_specs=entry.get("owns_specs", []),
+                handoffs=entry.get("handoffs", []),
+            )
+        )
     return skills, errors
 
 
-def _check_gate1_registry(
-    skills: List[Dict[str, Any]],
-    skills_root: Path,
-    filter_kw: str = "",
-) -> List[str]:
+def _check_gate1_registry(skills: List[SkillNode], ctx: CheckContext) -> List[str]:
     errors: List[str] = []
-    all_ids = {s["id"] for s in skills}
-    repo_ids = {s["id"] for s in skills if s.get("source") == "repo"}
-    dir_ids = {d.name for d in _iter_skill_dirs(skills_root, "", managed_only=False)}
+    all_ids = {s.id for s in skills}
+    repo_ids = {s.id for s in skills if s.is_repo}
+    dir_ids = {d.name for d in _iter_skill_dirs(ctx.skills_root, "", managed_only=False)}
 
     for sid in sorted(dir_ids - repo_ids):
-        if filter_kw and filter_kw not in sid:
+        if not ctx.matches_filter(sid):
             continue
         errors.append(f"[Gate 1] Skill directory '{sid}' is missing from skill-graph.json (source='repo')")
     for sid in sorted(repo_ids - dir_ids):
-        if filter_kw and filter_kw not in sid:
+        if not ctx.matches_filter(sid):
             continue
         errors.append(f"[Gate 1] skill-graph.json repo skill '{sid}' has no matching directory under skills/")
 
-    for entry in skills:
-        sid = entry["id"]
-        if filter_kw and filter_kw not in sid:
+    for node in skills:
+        if not ctx.matches_filter(node.id):
             continue
-        handoffs = entry.get("handoffs", [])
-        if not isinstance(handoffs, list):
-            errors.append(f"[Gate 1] Skill '{sid}' has non-list 'handoffs'")
+        if not isinstance(node.handoffs, list):
+            errors.append(f"[Gate 1] Skill '{node.id}' has non-list 'handoffs'")
             continue
-        for h in handoffs:
+        for h in node.handoffs:
             target = h.get("to") if isinstance(h, dict) else None
             if not isinstance(target, str) or target not in all_ids:
                 errors.append(
-                    f"[Gate 1] Skill '{sid}' handoff target '{target}' does not exist in skill-graph.json"
+                    f"[Gate 1] Skill '{node.id}' handoff target '{target}' does not exist in skill-graph.json"
                 )
     return errors
 
@@ -365,55 +407,47 @@ def _parse_openai_allow_implicit(openai_yaml: Path) -> Tuple[Optional[bool], Opt
     return None, "missing policy.allow_implicit_invocation"
 
 
-def _check_gate2_invocation(
-    skills: List[Dict[str, Any]],
-    skills_root: Path,
-    filter_kw: str = "",
-) -> List[str]:
+def _check_gate2_invocation(skills: List[SkillNode], ctx: CheckContext) -> List[str]:
     errors: List[str] = []
-    for entry in skills:
-        if entry.get("source") != "repo":
+    for node in skills:
+        if not node.is_repo or not ctx.matches_filter(node.id):
             continue
-        sid = entry["id"]
-        if filter_kw and filter_kw not in sid:
-            continue
-        skill_dir = skills_root / sid
+        skill_dir = ctx.skills_root / node.id
         if not skill_dir.is_dir():
             continue
 
-        inv = entry.get("invocation")
-        if inv not in ("user", "model"):
-            errors.append(f"[Gate 2] Skill '{sid}' has invalid invocation '{inv}' in skill-graph.json")
+        if node.invocation not in ("user", "model"):
+            errors.append(f"[Gate 2] Skill '{node.id}' has invalid invocation '{node.invocation}' in skill-graph.json")
             continue
 
         skill_md = skill_dir / "SKILL.md"
         if not skill_md.is_file():
-            errors.append(f"[Gate 2] Skill '{sid}' is missing SKILL.md")
+            errors.append(f"[Gate 2] Skill '{node.id}' is missing SKILL.md")
         else:
             dmi, dmi_err = _parse_frontmatter_disable_model_invocation(skill_md)
             if dmi_err:
-                errors.append(f"[Gate 2] Skill '{sid}' SKILL.md frontmatter error: {dmi_err}")
-            elif inv == "user" and dmi is not True:
+                errors.append(f"[Gate 2] Skill '{node.id}' SKILL.md frontmatter error: {dmi_err}")
+            elif node.invocation == "user" and dmi is not True:
                 errors.append(
-                    f"[Gate 2] Skill '{sid}' invocation='user' requires 'disable-model-invocation: true' in SKILL.md (got {dmi!r})"
+                    f"[Gate 2] Skill '{node.id}' invocation='user' requires 'disable-model-invocation: true' in SKILL.md (got {dmi!r})"
                 )
-            elif inv == "model" and dmi is True:
+            elif node.invocation == "model" and dmi is True:
                 errors.append(
-                    f"[Gate 2] Skill '{sid}' invocation='model' conflicts with 'disable-model-invocation: true' in SKILL.md"
+                    f"[Gate 2] Skill '{node.id}' invocation='model' conflicts with 'disable-model-invocation: true' in SKILL.md"
                 )
 
         openai_yaml = skill_dir / "agents" / "openai.yaml"
         if not openai_yaml.is_file():
-            errors.append(f"[Gate 2] Skill '{sid}' is missing agents/openai.yaml")
+            errors.append(f"[Gate 2] Skill '{node.id}' is missing agents/openai.yaml")
         else:
             allow_implicit, oa_err = _parse_openai_allow_implicit(openai_yaml)
             if oa_err:
-                errors.append(f"[Gate 2] Skill '{sid}' agents/openai.yaml error: {oa_err}")
+                errors.append(f"[Gate 2] Skill '{node.id}' agents/openai.yaml error: {oa_err}")
             else:
-                expected_implicit = inv == "model"
+                expected_implicit = node.invocation == "model"
                 if allow_implicit != expected_implicit:
                     errors.append(
-                        f"[Gate 2] Skill '{sid}' invocation='{inv}' expects agents/openai.yaml "
+                        f"[Gate 2] Skill '{node.id}' invocation='{node.invocation}' expects agents/openai.yaml "
                         f"policy.allow_implicit_invocation={str(expected_implicit).lower()} "
                         f"(got {str(allow_implicit).lower()})"
                     )
@@ -467,21 +501,14 @@ def _contains_skill_token(text: str, skill_id: str) -> bool:
     return bool(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(skill_id)}(?![A-Za-z0-9_-])", text))
 
 
-def _check_gate3_coverage(
-    skills: List[Dict[str, Any]],
-    repo_root: Path,
-    skills_root: Path,
-    filter_kw: str = "",
-) -> List[str]:
+def _check_gate3_coverage(skills: List[SkillNode], ctx: CheckContext) -> List[str]:
     errors: List[str] = []
-    repo_skills = [s for s in skills if s.get("source") == "repo"]
+    repo_skills = [s for s in skills if s.is_repo]
     router_targets = [
-        s["id"]
-        for s in skills
-        if (s.get("source") == "repo" and s.get("layer") != "router") or s.get("source") == "external"
+        s.id for s in skills if (s.is_repo and not s.is_router) or s.is_external
     ]
 
-    readme_path = repo_root / "README.md"
+    readme_path = ctx.repo_root / "README.md"
     if not readme_path.is_file():
         errors.append(f"[Gate 3] Missing README.md at {readme_path}")
     else:
@@ -489,16 +516,15 @@ def _check_gate3_coverage(
         readme_sections = _split_h2_sections(readme_text)
         included_body = _find_section(readme_sections, ("included skills", "skills"))
         readme_scope = included_body if included_body is not None else readme_text
-        for s in repo_skills:
-            sid = s["id"]
-            if filter_kw and filter_kw not in sid:
+        for node in repo_skills:
+            if not ctx.matches_filter(node.id):
                 continue
-            if not _contains_skill_token(readme_scope, sid):
-                errors.append(f"[Gate 3] README.md does not list repo skill '{sid}'")
+            if not _contains_skill_token(readme_scope, node.id):
+                errors.append(f"[Gate 3] README.md does not list repo skill '{node.id}'")
 
-    router_ids = [s["id"] for s in repo_skills if s.get("layer") == "router"]
+    router_ids = [s.id for s in repo_skills if s.is_router]
     router_id = router_ids[0] if router_ids else "ask-knowledge"
-    router_md = skills_root / router_id / "SKILL.md"
+    router_md = ctx.skills_root / router_id / "SKILL.md"
     if not router_md.is_file():
         errors.append(f"[Gate 3] Missing router SKILL.md at {router_md}")
         return errors
@@ -515,7 +541,7 @@ def _check_gate3_coverage(
             continue
         scope = _extract_table_column(sec_body, col_idx, strip_parens=strip_parens)
         for sid in router_targets:
-            if filter_kw and filter_kw not in sid and filter_kw not in router_id:
+            if not ctx.matches_filter(sid, router_id):
                 continue
             if not _contains_skill_token(scope, sid):
                 errors.append(f"[Gate 3] {router_id}/SKILL.md {label} missing skill '{sid}'")
@@ -523,14 +549,10 @@ def _check_gate3_coverage(
     return errors
 
 
-def _check_gate4_cross_skill_refs(
-    skills: List[Dict[str, Any]],
-    skills_root: Path,
-    filter_kw: str = "",
-) -> List[str]:
+def _check_gate4_cross_skill_refs(skills: List[SkillNode], ctx: CheckContext) -> List[str]:
     errors: List[str] = []
-    known_ids = {s["id"] for s in skills}
-    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=False):
+    known_ids = {s.id for s in skills}
+    for skill_dir in _iter_skill_dirs(ctx.skills_root, ctx.filter_kw, managed_only=False):
         skill_md = skill_dir / "SKILL.md"
         if not skill_md.is_file():
             continue
@@ -546,32 +568,24 @@ def _check_gate4_cross_skill_refs(
     return errors
 
 
-def _check_gate5_ssot_and_pointers(
-    skills: List[Dict[str, Any]],
-    skills_root: Path,
-    *,
-    filter_kw: str = "",
-    ci: bool = False,
-    gemini_skills_dir: Path = GEMINI_SKILLS_DIR,
-) -> List[str]:
+def _check_gate5_ssot_and_pointers(skills: List[SkillNode], ctx: CheckContext) -> List[str]:
     errors: List[str] = []
-    repo_ids = {s["id"] for s in skills if s.get("source") == "repo"}
-    all_skill_dirs = _iter_skill_dirs(skills_root, "", managed_only=False)
+    repo_ids = {s.id for s in skills if s.is_repo}
+    all_skill_dirs = _iter_skill_dirs(ctx.skills_root, "", managed_only=False)
 
     # 5A: owns_specs existence in owner & anti-duplication across sibling skills
-    for entry in skills:
-        if entry.get("source") != "repo":
+    for node in skills:
+        if not node.is_repo:
             continue
-        owner_id = entry["id"]
-        owner_dir = skills_root / owner_id
-        owns_specs = entry.get("owns_specs", [])
-        if not isinstance(owns_specs, list):
+        owner_id = node.id
+        owner_dir = ctx.skills_root / owner_id
+        if not isinstance(node.owns_specs, list):
             errors.append(f"[Gate 5] Skill '{owner_id}' has non-list 'owns_specs'")
             continue
-        for rel_spec in owns_specs:
+        for rel_spec in node.owns_specs:
             if not isinstance(rel_spec, str) or not rel_spec.strip():
                 continue
-            if owner_dir.is_dir() and (not filter_kw or filter_kw in owner_id):
+            if owner_dir.is_dir() and ctx.matches_filter(owner_id):
                 if not (owner_dir / rel_spec).is_file():
                     errors.append(
                         f"[Gate 5] Skill '{owner_id}' declares owns_specs '{rel_spec}', but file does not exist"
@@ -580,7 +594,7 @@ def _check_gate5_ssot_and_pointers(
             for other_dir in all_skill_dirs:
                 if other_dir.name == owner_id:
                     continue
-                if filter_kw and filter_kw not in owner_id and filter_kw not in other_dir.name:
+                if not ctx.matches_filter(owner_id, other_dir.name):
                     continue
                 for candidate in sorted(other_dir.rglob(spec_basename)):
                     if any(part in IGNORE_NAMES for part in candidate.parts):
@@ -593,7 +607,7 @@ def _check_gate5_ssot_and_pointers(
                         )
 
     # 5B: ~/.gemini/config/skills/<skill>/... pointers in SKILL.md
-    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=False):
+    for skill_dir in _iter_skill_dirs(ctx.skills_root, ctx.filter_kw, managed_only=False):
         skill_md = skill_dir / "SKILL.md"
         if not skill_md.is_file():
             continue
@@ -604,13 +618,13 @@ def _check_gate5_ssot_and_pointers(
                 if not rel_path or "*" in rel_path or "..." in rel_path or rel_path.endswith("/"):
                     continue
                 if target_skill in repo_ids:
-                    if not (skills_root / target_skill / rel_path).exists():
+                    if not (ctx.skills_root / target_skill / rel_path).exists():
                         errors.append(
                             f"[Gate 5] Broken repo skill pointer in {skill_dir.name}/SKILL.md:{lineno}: "
                             f"~/.gemini/config/skills/{target_skill}/{rel_path}"
                         )
-                elif not ci:
-                    if not (gemini_skills_dir / target_skill / rel_path).exists():
+                elif not ctx.ci:
+                    if not (ctx.gemini_skills_dir / target_skill / rel_path).exists():
                         errors.append(
                             f"[Gate 5] Broken external skill pointer in {skill_dir.name}/SKILL.md:{lineno}: "
                             f"~/.gemini/config/skills/{target_skill}/{rel_path}"
@@ -619,13 +633,10 @@ def _check_gate5_ssot_and_pointers(
     return errors
 
 
-def _check_gate6_hygiene_and_length(
-    skills_root: Path,
-    filter_kw: str = "",
-) -> Tuple[List[str], List[str]]:
+def _check_gate6_hygiene_and_length(ctx: CheckContext) -> Tuple[List[str], List[str]]:
     errors: List[str] = []
     warnings: List[str] = []
-    for skill_dir in _iter_skill_dirs(skills_root, filter_kw, managed_only=False):
+    for skill_dir in _iter_skill_dirs(ctx.skills_root, ctx.filter_kw, managed_only=False):
         for state_file in sorted(skill_dir.rglob("*-state.json")):
             if any(part in IGNORE_NAMES for part in state_file.parts):
                 continue
@@ -660,22 +671,21 @@ def check_governance(
     if skills is None:
         return load_errors, []
 
+    ctx = CheckContext(
+        repo_root=repo_root,
+        skills_root=skills_root,
+        filter_kw=filter_kw,
+        ci=ci,
+        gemini_skills_dir=gemini_skills_dir,
+    )
     errors: List[str] = list(load_errors)
     warnings: List[str] = []
-    errors.extend(_check_gate1_registry(skills, skills_root, filter_kw))
-    errors.extend(_check_gate2_invocation(skills, skills_root, filter_kw))
-    errors.extend(_check_gate3_coverage(skills, repo_root, skills_root, filter_kw))
-    errors.extend(_check_gate4_cross_skill_refs(skills, skills_root, filter_kw))
-    errors.extend(
-        _check_gate5_ssot_and_pointers(
-            skills,
-            skills_root,
-            filter_kw=filter_kw,
-            ci=ci,
-            gemini_skills_dir=gemini_skills_dir,
-        )
-    )
-    gate6_errors, gate6_warnings = _check_gate6_hygiene_and_length(skills_root, filter_kw)
+    errors.extend(_check_gate1_registry(skills, ctx))
+    errors.extend(_check_gate2_invocation(skills, ctx))
+    errors.extend(_check_gate3_coverage(skills, ctx))
+    errors.extend(_check_gate4_cross_skill_refs(skills, ctx))
+    errors.extend(_check_gate5_ssot_and_pointers(skills, ctx))
+    gate6_errors, gate6_warnings = _check_gate6_hygiene_and_length(ctx)
     errors.extend(gate6_errors)
     warnings.extend(gate6_warnings)
     return errors, warnings
@@ -753,7 +763,10 @@ def print_report(result: CheckResult) -> None:
     if result.missing_symlinks:
         print("Missing ob-*/mn-* symlinks in ~/.gemini/config/skills:", ", ".join(result.missing_symlinks))
     if result.bad_script_paths:
-        print("Relative script path ('python3|bash|sh|ruby scripts/...') in SKILL.md:", ", ".join(result.bad_script_paths))
+        print(
+            "Relative or bare script invocation in SKILL.md (use ~/.gemini/config/skills/<skill>/scripts/...):",
+            ", ".join(result.bad_script_paths),
+        )
     if result.syntax_errors:
         print("Python syntax errors:")
         for err in result.syntax_errors:

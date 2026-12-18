@@ -73,6 +73,26 @@ class TargetNote:
     status: str = ""
 
 
+@dataclass
+class VaultGlossaryIndex:
+    vault: Path
+    areas: Dict[str, TargetNote]
+    projects: Dict[str, TargetNote]
+    glossaries: Dict[Tuple[str, str], GlossaryDoc]
+
+    @classmethod
+    def load(cls, vault: Path) -> "VaultGlossaryIndex":
+        areas, projects = scan_target_notes(vault)
+        glossaries = scan_glossaries(vault)
+        return cls(vault=vault, areas=areas, projects=projects, glossaries=glossaries)
+
+    def get_note(self, level: str, tid: str) -> Optional[TargetNote]:
+        return self.areas.get(tid) if level == "area" else self.projects.get(tid)
+
+    def get_glossary(self, level: str, tid: str) -> Optional[GlossaryDoc]:
+        return self.glossaries.get((level, tid))
+
+
 def strip_html_comments(text: str) -> str:
     return HTML_COMMENT_RE.sub("", text)
 
@@ -270,6 +290,39 @@ def _extract_embeds(body: str) -> Tuple[List[str], List[str]]:
     return live, commented
 
 
+def _extract_prefixed_tags(tags: List[str], aliases: List[str], prefix: str) -> List[str]:
+    return sorted({t.lstrip("#") for t in (tags + aliases) if t.lstrip("#").startswith(prefix)})
+
+
+def _parse_target_note(fpath: Path, vault: Path, target_id: str, level: str) -> TargetNote:
+    text = fpath.read_text(encoding="utf-8")
+    fm, body = parse_frontmatter(text)
+    nm = NAME_INLINE_RE.search(body)
+    name = nm.group(1).strip() if nm else str(fm.get("name") or target_id)
+    tags = _as_list(fm.get("tags"))
+    aliases = _as_list(fm.get("aliases"))
+    area_tags = _extract_prefixed_tags(tags, aliases, "Area/")
+    project_tags = _extract_prefixed_tags(tags, aliases, "Project/") if level == "project" else []
+    live_embeds, commented_embeds = _extract_embeds(body)
+    glossary_raw = fm.get("glossary")
+    glossary_prop = str(glossary_raw or "") if not isinstance(glossary_raw, list) else ""
+    status = ("doing" if "doing" in tags else "") if level == "project" else str(fm.get("status") or "")
+    return TargetNote(
+        id=target_id,
+        level=level,
+        rel_path=fpath.relative_to(vault).as_posix(),
+        name=name,
+        tags=tags,
+        aliases=aliases,
+        area_tags=area_tags,
+        project_tags=project_tags,
+        glossary_prop=glossary_prop,
+        live_embeds=live_embeds,
+        commented_embeds=commented_embeds,
+        status=status,
+    )
+
+
 def scan_target_notes(vault: Path) -> Tuple[Dict[str, TargetNote], Dict[str, TargetNote]]:
     areas: Dict[str, TargetNote] = {}
     projects: Dict[str, TargetNote] = {}
@@ -286,78 +339,14 @@ def scan_target_notes(vault: Path) -> Tuple[Dict[str, TargetNote], Dict[str, Tar
                 candidates.append((entry.stem, entry))
 
         for aid, fpath in candidates:
-            if aid in areas:
-                continue
-            text = fpath.read_text(encoding="utf-8")
-            fm, body = parse_frontmatter(text)
-            nm = NAME_INLINE_RE.search(body)
-            name = nm.group(1).strip() if nm else str(fm.get("name") or aid)
-            tags = _as_list(fm.get("tags"))
-            aliases = _as_list(fm.get("aliases"))
-            area_tags = sorted(
-                {
-                    t.lstrip("#")
-                    for t in (tags + aliases)
-                    if t.lstrip("#").startswith("Area/")
-                }
-            )
-            live_embeds, commented_embeds = _extract_embeds(body)
-            glossary_prop = str(fm.get("glossary") or "") if not isinstance(fm.get("glossary"), list) else ""
-            areas[aid] = TargetNote(
-                id=aid,
-                level="area",
-                rel_path=fpath.relative_to(vault).as_posix(),
-                name=name,
-                tags=tags,
-                aliases=aliases,
-                area_tags=area_tags,
-                project_tags=[],
-                glossary_prop=glossary_prop,
-                live_embeds=live_embeds,
-                commented_embeds=commented_embeds,
-                status=str(fm.get("status") or ""),
-            )
+            if aid not in areas:
+                areas[aid] = _parse_target_note(fpath, vault, aid, "area")
 
     proj_root = vault / "04_Project"
     if proj_root.is_dir():
         for fpath in sorted(proj_root.glob("*.md")):
             pid = fpath.stem
-            text = fpath.read_text(encoding="utf-8")
-            fm, body = parse_frontmatter(text)
-            nm = NAME_INLINE_RE.search(body)
-            name = nm.group(1).strip() if nm else str(fm.get("name") or pid)
-            tags = _as_list(fm.get("tags"))
-            aliases = _as_list(fm.get("aliases"))
-            area_tags = sorted(
-                {
-                    t.lstrip("#")
-                    for t in (tags + aliases)
-                    if t.lstrip("#").startswith("Area/")
-                }
-            )
-            project_tags = sorted(
-                {
-                    t.lstrip("#")
-                    for t in (tags + aliases)
-                    if t.lstrip("#").startswith("Project/")
-                }
-            )
-            live_embeds, commented_embeds = _extract_embeds(body)
-            glossary_prop = str(fm.get("glossary") or "") if not isinstance(fm.get("glossary"), list) else ""
-            projects[pid] = TargetNote(
-                id=pid,
-                level="project",
-                rel_path=fpath.relative_to(vault).as_posix(),
-                name=name,
-                tags=tags,
-                aliases=aliases,
-                area_tags=area_tags,
-                project_tags=project_tags,
-                glossary_prop=glossary_prop,
-                live_embeds=live_embeds,
-                commented_embeds=commented_embeds,
-                status="doing" if "doing" in tags else "",
-            )
+            projects[pid] = _parse_target_note(fpath, vault, pid, "project")
 
     return areas, projects
 
@@ -416,17 +405,12 @@ def _extract_linked_ids(val: Any) -> List[str]:
     return out
 
 
-def resolve_parent_areas(
-    proj_id: str,
-    projects: Dict[str, TargetNote],
-    areas: Dict[str, TargetNote],
-    glossaries: Dict[Tuple[str, str], GlossaryDoc],
-) -> List[str]:
+def resolve_parent_areas(proj_id: str, index: VaultGlossaryIndex) -> List[str]:
     found: List[str] = []
     seen: Set[str] = set()
 
     # 1. From project glossary frontmatter `area:`
-    pdoc = glossaries.get(("project", proj_id))
+    pdoc = index.get_glossary("project", proj_id)
     if pdoc:
         for aid in _extract_linked_ids(pdoc.frontmatter.get("area")):
             if aid not in seen:
@@ -434,10 +418,10 @@ def resolve_parent_areas(
                 found.append(aid)
 
     # 2. From project note Area/* tags -> Area notes aliases/tags
-    pnote = projects.get(proj_id)
+    pnote = index.projects.get(proj_id)
     if pnote:
         tag_to_area: Dict[str, str] = {}
-        for aid, anote in areas.items():
+        for aid, anote in index.areas.items():
             for at in anote.area_tags:
                 tag_to_area[at] = aid
         for at in pnote.area_tags:
@@ -449,16 +433,11 @@ def resolve_parent_areas(
     return found
 
 
-def resolve_child_projects(
-    area_id: str,
-    areas: Dict[str, TargetNote],
-    projects: Dict[str, TargetNote],
-    glossaries: Dict[Tuple[str, str], GlossaryDoc],
-) -> List[str]:
+def resolve_child_projects(area_id: str, index: VaultGlossaryIndex) -> List[str]:
     children: List[str] = []
-    for pid in sorted(set(projects.keys()) | {k[1] for k in glossaries if k[0] == "project"}):
-        parents = resolve_parent_areas(pid, projects, areas, glossaries)
-        if area_id in parents:
+    all_pids = sorted(set(index.projects.keys()) | {k[1] for k in index.glossaries if k[0] == "project"})
+    for pid in all_pids:
+        if area_id in resolve_parent_areas(pid, index):
             children.append(pid)
     return children
 
@@ -475,14 +454,13 @@ def resolve_vault(vault_arg: Optional[str]) -> Path:
 
 
 def cmd_index(vault: Path, as_json: bool) -> int:
-    areas, projects = scan_target_notes(vault)
-    glossaries = scan_glossaries(vault)
+    index = VaultGlossaryIndex.load(vault)
     registered, _, map_exists = parse_glossary_map(vault)
 
     area_rows = []
-    for aid in sorted(set(areas.keys()) | {k[1] for k in glossaries if k[0] == "area"}):
-        anote = areas.get(aid)
-        gdoc = glossaries.get(("area", aid))
+    for aid in sorted(set(index.areas.keys()) | {k[1] for k in index.glossaries if k[0] == "area"}):
+        anote = index.areas.get(aid)
+        gdoc = index.get_glossary("area", aid)
         area_rows.append(
             {
                 "id": aid,
@@ -497,10 +475,10 @@ def cmd_index(vault: Path, as_json: bool) -> int:
         )
 
     project_rows = []
-    for pid in sorted(set(projects.keys()) | {k[1] for k in glossaries if k[0] == "project"}):
-        pnote = projects.get(pid)
-        gdoc = glossaries.get(("project", pid))
-        parents = resolve_parent_areas(pid, projects, areas, glossaries)
+    for pid in sorted(set(index.projects.keys()) | {k[1] for k in index.glossaries if k[0] == "project"}):
+        pnote = index.projects.get(pid)
+        gdoc = index.get_glossary("project", pid)
+        parents = resolve_parent_areas(pid, index)
         project_rows.append(
             {
                 "id": pid,
@@ -518,7 +496,7 @@ def cmd_index(vault: Path, as_json: bool) -> int:
     payload = {
         "vault": str(vault),
         "map_exists": map_exists,
-        "glossary_count": len(glossaries),
+        "glossary_count": len(index.glossaries),
         "areas": area_rows,
         "projects": project_rows,
     }
@@ -527,7 +505,7 @@ def cmd_index(vault: Path, as_json: bool) -> int:
         return 0
 
     print(f"Vault: {vault}")
-    print(f"Active glossaries: {len(glossaries)} (GLOSSARY-MAP.md: {'present' if map_exists else 'MISSING'})")
+    print(f"Active glossaries: {len(index.glossaries)} (GLOSSARY-MAP.md: {'present' if map_exists else 'MISSING'})")
     print("\n## Areas")
     for r in area_rows:
         g_str = f"{r['term_count']} terms (updated {r['updated']})" if r["has_glossary"] else "未建库"
@@ -535,7 +513,7 @@ def cmd_index(vault: Path, as_json: bool) -> int:
         print(f"- {r['id']} {r['name']}{tags_str}: {g_str}")
     print("\n## Projects (with glossary or #doing)")
     for r in project_rows:
-        pnote = projects.get(r["id"])
+        pnote = index.projects.get(r["id"])
         is_doing = pnote is not None and pnote.status == "doing"
         if not r["has_glossary"] and not is_doing:
             continue
@@ -545,50 +523,97 @@ def cmd_index(vault: Path, as_json: bool) -> int:
     return 0
 
 
-def _match_target(
-    query: str,
-    areas: Dict[str, TargetNote],
-    projects: Dict[str, TargetNote],
-    glossaries: Dict[Tuple[str, str], GlossaryDoc],
-) -> Optional[Tuple[str, str]]:
+def _match_target(query: str, index: VaultGlossaryIndex) -> Optional[Tuple[str, str]]:
     q = query.strip().lstrip("#")
     ql = q.lower()
 
     # Exact ID match
-    for pid in projects:
+    for pid in index.projects:
         if pid.lower() == ql:
             return ("project", pid)
-    for aid in areas:
+    for aid in index.areas:
         if aid.lower() == ql:
             return ("area", aid)
-    for lvl, tid in glossaries:
+    for lvl, tid in index.glossaries:
         if tid.lower() == ql:
             return (lvl, tid)
 
     # Exact tag match (Area/... or Project/...)
-    for pid, pnote in projects.items():
+    for pid, pnote in index.projects.items():
         if any(t.lower() == ql for t in pnote.project_tags):
             return ("project", pid)
-    for aid, anote in areas.items():
+    for aid, anote in index.areas.items():
         if any(t.lower() == ql for t in anote.area_tags):
             return ("area", aid)
 
     # Substring match on name / tags
-    for pid, pnote in projects.items():
+    for pid, pnote in index.projects.items():
         if ql in pnote.name.lower() or any(ql in t.lower() for t in pnote.project_tags):
             return ("project", pid)
-    for aid, anote in areas.items():
+    for aid, anote in index.areas.items():
         if ql in anote.name.lower() or any(ql in t.lower() for t in anote.area_tags):
             return ("area", aid)
 
     return None
 
 
-def cmd_lookup(vault: Path, target_query: str, as_json: bool) -> int:
-    areas, projects = scan_target_notes(vault)
-    glossaries = scan_glossaries(vault)
+def _append_doc_terms(
+    doc: Optional[GlossaryDoc],
+    origin: str,
+    effective_terms: List[Dict[str, Any]],
+    avoid_map: Dict[str, List[str]],
+    *,
+    overridden_bases: Optional[Set[str]] = None,
+    overridden_by: str = "",
+) -> Set[str]:
+    bases: Set[str] = set()
+    if not doc:
+        return bases
+    for entry in doc.entries:
+        bases.add(entry.canonical_base)
+        item = asdict(entry)
+        if overridden_bases is not None:
+            if entry.canonical_base in overridden_bases:
+                item["effective_origin"] = f"{origin} (overridden by {overridden_by})"
+                effective_terms.append(item)
+                continue
+            item["effective_origin"] = f"{origin} (inherited)"
+        else:
+            item["effective_origin"] = origin
+        effective_terms.append(item)
+        for tok in entry.avoid_tokens:
+            avoid_map.setdefault(tok, []).append(f"{entry.term} ({doc.id})")
+    return bases
 
-    matched = _match_target(target_query, areas, projects, glossaries)
+
+def _collect_related_project_refs(
+    project_ids: List[str],
+    index: VaultGlossaryIndex,
+    *,
+    exclude_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    refs: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for pid in project_ids:
+        if pid == exclude_id or pid in seen:
+            continue
+        seen.add(pid)
+        pdoc = index.get_glossary("project", pid)
+        if pdoc and pdoc.entries:
+            refs.append(
+                {
+                    "id": pid,
+                    "rel_path": pdoc.rel_path,
+                    "terms": [e.term for e in pdoc.entries],
+                }
+            )
+    return refs
+
+
+def cmd_lookup(vault: Path, target_query: str, as_json: bool) -> int:
+    index = VaultGlossaryIndex.load(vault)
+
+    matched = _match_target(target_query, index)
     if matched is None:
         msg = {"error": f"Target not found: {target_query}"}
         if as_json:
@@ -605,68 +630,37 @@ def cmd_lookup(vault: Path, target_query: str, as_json: bool) -> int:
     child_projects: List[str] = []
 
     if level == "project":
-        parent_areas = resolve_parent_areas(tid, projects, areas, glossaries)
-        pdoc = glossaries.get(("project", tid))
-        proj_bases: Set[str] = set()
-        if pdoc:
-            for e in pdoc.entries:
-                proj_bases.add(e.canonical_base)
-                item = asdict(e)
-                item["effective_origin"] = f"project:{tid}"
-                effective_terms.append(item)
-                for tok in e.avoid_tokens:
-                    avoid_map.setdefault(tok, []).append(f"{e.term} ({tid})")
-
+        parent_areas = resolve_parent_areas(tid, index)
+        proj_bases = _append_doc_terms(
+            index.get_glossary("project", tid),
+            f"project:{tid}",
+            effective_terms,
+            avoid_map,
+        )
+        sibling_ids: List[str] = []
         for aid in parent_areas:
-            adoc = glossaries.get(("area", aid))
-            if adoc:
-                for e in adoc.entries:
-                    item = asdict(e)
-                    if e.canonical_base in proj_bases:
-                        item["effective_origin"] = f"area:{aid} (overridden by {tid})"
-                    else:
-                        item["effective_origin"] = f"area:{aid} (inherited)"
-                        for tok in e.avoid_tokens:
-                            avoid_map.setdefault(tok, []).append(f"{e.term} ({aid})")
-                    effective_terms.append(item)
-
-            # Sibling projects under same area
-            for sib in resolve_child_projects(aid, areas, projects, glossaries):
-                if sib == tid:
-                    continue
-                sdoc = glossaries.get(("project", sib))
-                if sdoc and sdoc.entries:
-                    sibling_refs.append(
-                        {
-                            "id": sib,
-                            "rel_path": sdoc.rel_path,
-                            "terms": [e.term for e in sdoc.entries],
-                        }
-                    )
+            _append_doc_terms(
+                index.get_glossary("area", aid),
+                f"area:{aid}",
+                effective_terms,
+                avoid_map,
+                overridden_bases=proj_bases,
+                overridden_by=tid,
+            )
+            sibling_ids.extend(resolve_child_projects(aid, index))
+        sibling_refs = _collect_related_project_refs(sibling_ids, index, exclude_id=tid)
     else:
-        child_projects = resolve_child_projects(tid, areas, projects, glossaries)
-        adoc = glossaries.get(("area", tid))
-        if adoc:
-            for e in adoc.entries:
-                item = asdict(e)
-                item["effective_origin"] = f"area:{tid}"
-                effective_terms.append(item)
-                for tok in e.avoid_tokens:
-                    avoid_map.setdefault(tok, []).append(f"{e.term} ({tid})")
+        child_projects = resolve_child_projects(tid, index)
+        _append_doc_terms(
+            index.get_glossary("area", tid),
+            f"area:{tid}",
+            effective_terms,
+            avoid_map,
+        )
+        sibling_refs = _collect_related_project_refs(child_projects, index)
 
-        for pid in child_projects:
-            pdoc = glossaries.get(("project", pid))
-            if pdoc and pdoc.entries:
-                sibling_refs.append(
-                    {
-                        "id": pid,
-                        "rel_path": pdoc.rel_path,
-                        "terms": [e.term for e in pdoc.entries],
-                    }
-                )
-
-    note = projects.get(tid) if level == "project" else areas.get(tid)
-    gdoc = glossaries.get((level, tid))
+    note = index.get_note(level, tid)
+    gdoc = index.get_glossary(level, tid)
 
     payload = {
         "vault": str(vault),
@@ -722,8 +716,7 @@ def cmd_lookup(vault: Path, target_query: str, as_json: bool) -> int:
 
 
 def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
-    areas, projects = scan_target_notes(vault)
-    glossaries = scan_glossaries(vault)
+    index = VaultGlossaryIndex.load(vault)
     registered, rel_lines, map_exists = parse_glossary_map(vault)
 
     errors: List[Dict[str, str]] = []
@@ -741,7 +734,7 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
     # Determine filter
     filter_key: Optional[Tuple[str, str]] = None
     if target_filter:
-        matched = _match_target(target_filter, areas, projects, glossaries)
+        matched = _match_target(target_filter, index)
         if matched is None:
             add_err(target_filter, f"Target '{target_filter}' not found in vault")
         else:
@@ -750,12 +743,12 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
     # Check dangling links in GLOSSARY-MAP.md (full verify only)
     if map_exists and filter_key is None:
         for reg_key in sorted(registered):
-            if reg_key not in glossaries:
+            if reg_key not in index.glossaries:
                 lvl, tid = reg_key
                 folder = "areas" if lvl == "area" else "projects"
                 add_err("GLOSSARY-MAP.md", f"Dangling link in GLOSSARY-MAP.md: ./{folder}/{tid}/GLOSSARY.md")
 
-    for (level, tid), gdoc in sorted(glossaries.items()):
+    for (level, tid), gdoc in sorted(index.glossaries.items()):
         if filter_key is not None and (level, tid) != filter_key:
             continue
         scope = gdoc.rel_path
@@ -813,7 +806,7 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
         # 4. Target note sync (for active glossaries)
         expected_folder = "areas" if level == "area" else "projects"
         expected_link_prefix = f"07_Resource/术语/{expected_folder}/{tid}/GLOSSARY"
-        note = areas.get(tid) if level == "area" else projects.get(tid)
+        note = index.get_note(level, tid)
         if status_val == "active":
             if note is None:
                 add_warn(scope, f"Target note for {tid} not found in vault")
@@ -837,7 +830,7 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
 
         # 5. Cross-tier checks for project glossaries
         if level == "project":
-            parent_areas = resolve_parent_areas(tid, projects, areas, glossaries)
+            parent_areas = resolve_parent_areas(tid, index)
             if parent_areas:
                 if map_exists and not any(tid in rl for rl in rel_lines):
                     add_warn(
@@ -845,7 +838,7 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
                         f"Project {tid} has parent area(s) {parent_areas} but no `## Relationships` entry in GLOSSARY-MAP.md",
                     )
                 for aid in parent_areas:
-                    adoc = glossaries.get(("area", aid))
+                    adoc = index.get_glossary("area", aid)
                     if not adoc:
                         continue
                     area_avoids = {tok: e.term for e in adoc.entries for tok in e.avoid_tokens}
@@ -865,7 +858,7 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
 
     payload = {
         "vault": str(vault),
-        "checked_glossaries": len(glossaries) if filter_key is None else (1 if filter_key in glossaries else 0),
+        "checked_glossaries": len(index.glossaries) if filter_key is None else (1 if filter_key in index.glossaries else 0),
         "errors": errors,
         "warnings": warnings,
         "ok": len(errors) == 0,

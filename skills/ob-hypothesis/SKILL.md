@@ -14,7 +14,7 @@ argument-hint: "要晋升、推进或结案的假设（可给 H 编号或闪念�
 - 用户：提出假设、写判定标准、拍板终态。
 - AI：做**挑战者**（检查判定标准能否被证伪、找反例、提示晋升）和**执行者**（做验证动作、整理证据并附来源）。
 - 所有写入：先预览，确认后写，写后回读。
-- **术语联动**：涉及 `Area/*` 或项目归属时，先运行 `python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py lookup --target "<目标>"` 只读加载两级有效术语表，全程使用规范术语并避开 `_Avoid_` 词。本 skill 不直接修改 `07_Resource/术语/`；在晋升、挑战判定标准、整理证据或结案中，若遇到命中 `_Avoid_` 词、定义冲突或满足严格「边界/消歧」门槛的新边界词，**即时内联调用 `/ob-glossary`（模式 1）**完成定名落盘后再继续当前假设流程。
+- **术语联动**：涉及 `Area/*` 或项目归属时，先运行 `python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py lookup --target "<目标>"` 只读加载两级术语表；本 skill 不直接写 `07_Resource/术语/`，遇术语冲突、`_Avoid_` 词或新边界词时内联拉起 `/ob-glossary` 落盘后再继续。
 
 ## 1. 晋升（闪念 → 假设卡）
 

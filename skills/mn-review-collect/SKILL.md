@@ -1,6 +1,6 @@
 ---
 name: mn-review-collect
-description: "先把 Obsidian mn-deck-jump 中 state=done 的完成卡（非终态 8/14）在 MarginNote 里转为深灰 14（同时保护已蒸馏的橙色 8 与已为深灰 14 的完成卡），再把浅绿卡归集到与学习集同名的复习卡组，把浅黄 0 / 黄 4 / 浅灰 13 / 紫 15 归集到共享「渐进学习」卡组，并默认把橙色 8 与深灰 14 完成态复习卡清出共享卡组。用于「完成卡转深灰」「按颜色归集复习卡」「浅绿卡按学习集分流」「清理橙色/深灰完成态卡」「整理渐进学习队列」；不用于修改 MarginNote 源码。"
+description: "将 Obsidian 已完成的非终态卡片在 MarginNote 转为深灰 14，并按颜色将浅绿卡归集至同名复习卡组、其余待学卡归集至共享「渐进学习」卡组，同时清出共享卡组中的橙色/深灰完成态卡片。"
 disable-model-invocation: true
 ---
 

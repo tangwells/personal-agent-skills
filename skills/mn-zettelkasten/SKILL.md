@@ -1,6 +1,6 @@
 ---
 name: mn-zettelkasten
-description: "在 MarginNote 知识树中审核 inbox 闪卡的命题性与知识密度，组织可折叠命题簇，定位概念卡/topic 卡落点，并建立六类语义关系、受控 GB/T 13745-2009 三级学科标签与重复引用卡安全清理。用于 inbox 准入、新卡定位、topic 组装、六类关系判断、关系体检和入口维护；不用于改 MarginNote 源码或擅自拆分存量卡。"
+description: "在 MarginNote 知识树中审核 inbox 闪卡的命题性与知识密度，组织命题簇、定位概念/topic 卡落点，维护六类语义关系与受控三级学科标签并安全清理重复引用卡。"
 disable-model-invocation: true
 ---
 
@@ -65,7 +65,7 @@ disable-model-invocation: true
 1. 读取 `<work_dir>/review-pack.md`（已区分手工命题簇与平铺候选、附精确 `expectedInboxIds` 与存量预匹配上下文）。
 2. 对已有簇维持实际结构；对平铺卡提出拟建主卡、成员与目标根。
 3. 仅对触发疑难条件的卡片按「兄弟摘录卡 → 有界 PDF」顺序按需补读。
-4. **生成草案 JSON 并输出根变更聚焦确认摘要**（**第 1～4 步绝对只读**；不写评论、不移动、不删卡）：先离线跑 `audit_zettelkasten_plan.py --offline-dir <work_dir>` 校验草案 JSON，再用确定性摘要脚本生成精简确认表呈现给用户（聚焦**新增顶层根节点**、**有新卡加入的旧根节点**、留置/删重异常项与关系计数；完整逐卡明细保留在 `<plan.json>` 按需查阅），等待用户整体确认：
+4. **生成草案 JSON 并输出根变更聚焦确认摘要**（**第 1～4 步绝对只读**；不写评论、不移动、不删卡）：先离线跑下方 `audit_zettelkasten_plan.py`（`--offline-dir <work_dir>`）校验草案 JSON，再用确定性摘要脚本生成精简确认表呈现给用户（聚焦**新增顶层根节点**、**有新卡加入的旧根节点**、留置/删重异常项与关系计数；完整逐卡明细保留在 `<plan.json>` 按需查阅），等待用户整体确认：
    ```sh
    python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/audit_zettelkasten_plan.py --plan <plan.json> --offline-dir <work_dir>
    python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/mn_plan_summary.py --plan <plan.json> --moc-json <work_dir>/moc-index.json
@@ -90,10 +90,10 @@ disable-model-invocation: true
 
 ### 算力分流（高质省 Token 协议）
 
-准入、命题簇与六类关系保持 Gemini 4 Pro/Carbon 级判断质量。若主对话运行在 Hydrogen / Neon / Flash 档位且执行第 4 步审查方案或“新卡判断”，先由主对话完成探针、只读盘点与 `mn_prepare_review_pack.py build-pack` 紧凑打包，再通过 `invoke_subagent`（`TypeName: "research"`, `Model: "pro"`）委派审查，并严格遵守以下降本契约：
+准入、命题簇与六类关系保持 Gemini 4 Pro/Carbon 级判断质量。若主对话运行在 Hydrogen / Neon / Flash 档位且执行第 4 步审查方案或“新卡判断”，先由主对话完成探针、只读盘点与 `mn_prepare_review_pack.py`（`build-pack`）紧凑打包，再通过 `invoke_subagent`（`TypeName: "research"`, `Model: "pro"`）委派审查，并严格遵守以下降本契约：
 - **最小输入集**：仅向子代理提供 `<work_dir>/review-pack.md`、`<work_dir>/moc-roots.md` 以及 `SKILL.md` / `references/conventions.md` / `references/discipline-tags.md`；**禁止**子代理读取 `scripts/*.py` 源码、全量 `moc-index.md`、原始全量 `inbox-review.json`、`guide.md` 或 `capabilities.json`（仅当 `review-pack.md` 预匹配根不足时，再按需用 `mn_locate.py` 定点查词）。
 - **单份 JSON 交付（禁写长散文与重复自检）**：子代理无需输出逐卡中文长文报告，也无需在命令中反复内联拼装 JSON 跑离线审计；疑难卡先返回回溯清单（兄弟摘录 UUID 优先，其次有界 PDF 页段）由主对话经 `mn_traceback.py` 补读回传；审毕后**仅返回单份紧凑执行计划 JSON**（及可选 ≤5 行关键取舍备注）。
-- **主对话统一机械审计与排版**：主对话提取 JSON 写入 `<work_dir>/plan.json`，跑一次 `audit_zettelkasten_plan.py --offline-dir <work_dir>`（仅当有报错时将报错行回传子代理定点修补），通过后用 `mn_plan_summary.py` 输出聚焦根变更的只读确认摘要。
+- **主对话统一机械审计与排版**：主对话提取 JSON 写入 `<work_dir>/plan.json`，跑一次 `python3 ~/.gemini/config/skills/mn-zettelkasten/scripts/audit_zettelkasten_plan.py --plan <plan.json> --offline-dir <work_dir>`（仅当有报错时将报错行回传子代理定点修补），通过后用 `mn_plan_summary.py` 输出聚焦根变更的只读确认摘要。
 
 ## 审查评论、安全删重与受控标签
 

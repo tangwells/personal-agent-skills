@@ -16,7 +16,7 @@ argument-hint: "主课题（可为 Weave 今日推送）、待碰撞的第二课
 按**轻载原则**只读加载上下文：
 - 读取目标 `05_Study` 课题的 `状态`（`雏形` / `生长中` / `常青`）、`aliases`、领域/项目标签、H2 主张句链、行内双链与 `## 开放问题`；
 - 读取关联该课题的 `08_假设/` 假设卡（`成立` / `被证伪` 作已检验前提，`悬置` 作未决张力）；
-- 若涉及 `Project/*` 或 `Area/*` 标签，优先运行 `python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py lookup --target "<目标>"` 只读加载两级术语表（同名以项目级优先），对话与分流统一采用规范术语、避开 `_Avoid_` 词；本 skill 不直接修改术语库，思辨中若暴露术语冲突、命中 `_Avoid_` 词或长出满足严格「边界/消歧」门槛的新边界词，**即时内联调用 `/ob-glossary`（模式 1）**完成定名落盘后再继续思辨。
+- 若涉及 `Project/*` 或 `Area/*` 标签，先运行 `python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py lookup --target "<目标>"` 只读加载两级术语表；本 skill 不直接写 `07_Resource/术语/`，遇术语冲突、`_Avoid_` 词或新边界词时内联拉起 `/ob-glossary` 落盘后再继续。
 
 按用户起点选定 **1 种主模式**（单次会话只聚焦 1 局）：
 

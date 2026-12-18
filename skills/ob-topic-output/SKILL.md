@@ -47,7 +47,7 @@ argument-hint: "要输出、建雏形或增量更新的课题、项目或领域�
 
 只读采集库内上下文（**单命令紧凑采集，避免多轮扫文件**）：
 - 先运行 `python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py --only index` 一次获取全库 `05_Study/` 标题/状态/标签/H2 索引、下一可用季度编号（`next_study_id`）及激活术语库（`07_Resource/术语/**/GLOSSARY.md`）的 `_Avoid_` 禁用词速查；
-- 若为增量更新，仅再 `read_file` 目标已有课题全文（以及需补回链的旧课题）；已有课题缺少领域或项目标签时保留现状并指出缺口，经用户确认才补标签；本 skill 不直接修改术语库，若在上下文核对、起草或增量重构中遇到术语冲突、命中 `_Avoid_` 词或出现满足严格「边界/消歧」门槛的新边界词，**即时内联调用 `/ob-glossary`（模式 1）**定名落盘后再按更新后的规范词继续成稿。
+- 若为增量更新，仅再 `read_file` 目标已有课题全文（以及需补回链的旧课题）；已有课题缺少领域或项目标签时保留现状并指出缺口，经用户确认才补标签；本 skill 不直接写 `07_Resource/术语/`，遇术语冲突、`_Avoid_` 词或新边界词时内联拉起 `/ob-glossary` 落盘后再继续成稿。
 
 **完成条件**：目标课题路径、用途范围、规范术语表、以及可织入的库内关联笔记/假设卡清单均已明确。
 
@@ -126,7 +126,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py --note
      ```sh
      python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_mn_sync_check.py --study-set 知识树 --compact --only-new-cards [--roots <UUID...>] [--tag doing]
      ```
-   - 锁定目标课题后，用 `mn_live_query.py --delta-for <S编号> --compact --stage-images-dir <临时评审目录>` 一步拉取**仅未入稿新卡正文、新增/冲突关系及新卡候选图**（自动跳过已引旧卡与 `mn_ignored`，默认不重复打扰旧图；仅用户明确要求「全量补图」时才改用 `--root` 全量扫图）。
+   - 锁定目标课题后，用 `python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --delta-for <S编号> --compact --stage-images-dir <临时评审目录>` 一步拉取**仅未入稿新卡正文、新增/冲突关系及新卡候选图**（自动跳过已引旧卡与 `mn_ignored`，默认不重复打扰旧图；仅用户明确要求「全量补图」时才改用 `--root` 全量扫图）。
 2. **保护既有资产**：保留用户手写段落与已有脚注编号；若旧文件尚用 `开始时间`/`结束时间`，向用户提议一并迁移为 `状态`/`创建`/`更新`；每次实质更新刷新 `更新:` 日期，`ob_topic_apply.py` 会自动回写最新 `mn_cited_digest` 并保留 `weave-reading-id`/`publish`；经用户确认有意不入稿的新卡 UUID 可写入 `mn_ignored` 静默。
 3. **六类增量与重构处置**（`pro` 子代理输入包附 `现有课题全文 + diff.json + 库内关联索引`）：
    - **强化现结论**：将新证据融入对应 H2 散文并递增脚注；

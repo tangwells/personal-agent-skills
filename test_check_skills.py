@@ -545,6 +545,55 @@ class TestCheckSkillsGovernance(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.governance_warnings, [])
 
+    # --- Script path guardrails (relative & bare *.py commands) ---
+
+    def test_bare_inline_py_command_in_skill_md_fails(self) -> None:
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            _make_skill_md(
+                "ob-glossary",
+                disable_model_invocation=None,
+                body="# Glossary\n\n运行 `glossary_tool.py lookup --target A08`。\n",
+            ),
+        )
+        result = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(result.exit_code, 1)
+        self.assertTrue(
+            any(item.startswith("ob-glossary/SKILL.md:") for item in result.bad_script_paths),
+            msg=f"Expected bare inline command error, got: {result.bad_script_paths}",
+        )
+
+    def test_bare_and_relative_interpreter_script_paths_fail(self) -> None:
+        _write(
+            self.skills / "ob-topic-output" / "SKILL.md",
+            _make_skill_md(
+                "ob-topic-output",
+                disable_model_invocation=True,
+                body="# Topic\n\npython3 glossary_tool.py verify\npython3 scripts/run.py\n",
+            ),
+        )
+        result = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(len(result.bad_script_paths), 2, msg=f"Got: {result.bad_script_paths}")
+
+    def test_full_runtime_script_path_and_bare_filename_prose_pass(self) -> None:
+        _write(self.skills / "ob-glossary" / "scripts" / "glossary_tool.py", "print('ok')\n")
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            _make_skill_md(
+                "ob-glossary",
+                disable_model_invocation=None,
+                body=(
+                    "# Glossary\n\n"
+                    "运行 `python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py lookup --target A08`。\n"
+                    "由 `glossary_tool.py` 输出校验结果。\n"
+                ),
+            ),
+        )
+        result = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(result.exit_code, 0, msg=f"Unexpected errors: {result.bad_script_paths} / {result.governance_errors}")
+        self.assertEqual(result.bad_script_paths, [])
+
     # --- Root test discovery ---
 
     def test_root_unittest_suite_is_discovered_and_executed(self) -> None:

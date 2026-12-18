@@ -72,7 +72,7 @@ bash ~/.gemini/config/skills/mn-distill/scripts/preflight-note.sh \
 
 **落盘、按需独立语义复核并启动评审页**：
 
-- **复杂草稿触发独立语义复核**（多卡批处理 / 候选 `≥3` 张 / 含公式或长难摘录 `≥300` 字 / `suspiciousChars` 或 `formulaWarnings` / 用户要求复核，除非用户明确跳过）：先单独写入 `<work_dir>/review-draft.json`，运行 `python3 ~/.gemini/config/skills/mn-distill/scripts/build-review-packet.py --preflight <work_dir>/preflight.json --draft <work_dir>/review-draft.json [--pages <work_dir>/pages.json] --out <work_dir>/review-packet.md` 执行 0-Token 静态探针并生成紧凑输入包，再按 [references/semantic-review.md](references/semantic-review.md) 将 `<work_dir>/review-packet.md` 内联派发独立只读 `research` 子代理（按返回档位选 `Model: "flash"` 或 `"inherit"`）；收到回执后，对照原文**主动吸收全部经核实的 `blocking` 与 `polish` 项**（最多修订 1 轮，仅将主观 `tradeoff` 留给人工取舍），更新 `review-draft.json` 后运行下方 `render-review-html.py --serve --open`。
+- **复杂草稿触发独立语义复核**（多卡批处理 / 候选 `≥3` 张 / 含公式或长难摘录 `≥300` 字 / `suspiciousChars` 或 `formulaWarnings` / 用户要求复核，除非用户明确跳过）：先单独写入 `<work_dir>/review-draft.json`，运行 `python3 ~/.gemini/config/skills/mn-distill/scripts/build-review-packet.py --preflight <work_dir>/preflight.json --draft <work_dir>/review-draft.json [--pages <work_dir>/pages.json] --out <work_dir>/review-packet.md` 执行 0-Token 静态探针并生成紧凑输入包，再按 [references/semantic-review.md](references/semantic-review.md) 将 `<work_dir>/review-packet.md` 内联派发独立只读 `research` 子代理（按返回档位选 `Model: "flash"` 或 `"inherit"`）；收到回执后，对照原文**主动吸收全部经核实的 `blocking` 与 `polish` 项**（最多修订 1 轮，仅将主观 `tradeoff` 留给人工取舍），更新 `review-draft.json` 后运行下方 `render-review-html.py`（`--serve --open`）。
 - **轻量单卡快速路径**（未命中上述条件）：将写草稿与渲染合并在同一次 `run_command` 中完成，避免多余上下文重放（`WaitMsBeforeAsync: 2500`、`IsDaemon: false` 后台等待 `Space` 自动回传）：
 
 ```sh
