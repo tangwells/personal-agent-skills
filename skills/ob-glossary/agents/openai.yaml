@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 领域与项目术语库"
+  short_description: "维护两级 GLOSSARY.md 的单一写入源（质询定名、收割、晋升与校验）"
+policy:
+  allow_implicit_invocation: true
