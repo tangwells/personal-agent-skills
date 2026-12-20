@@ -26,6 +26,7 @@
         { "to": "ob-glossary", "context": "continue" },
         { "to": "ob-area-audit", "context": "continue" },
         { "to": "in-your-own-words", "context": "continue" },
+        { "to": "grilling", "context": "continue" },
         { "to": "socratic-tutor", "context": "new_session" },
         { "to": "deep-research", "context": "continue" }
       ],
@@ -348,11 +349,25 @@
       "writes": [],
       "owns_specs": [],
       "handoffs": [
-        { "to": "ob-glossary", "context": "continue" }
+        { "to": "grilling", "context": "continue" }
       ],
       "model_tier": {
         "primary": "Gemini 4 Hydrogen / Neon",
         "thinking": "low-medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "grilling",
+      "source": "external",
+      "layer": "external-drill",
+      "invocation": "model",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium-high",
         "subagent": "none"
       }
     },

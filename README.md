@@ -20,7 +20,7 @@ Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), routing (`ask-kno
 - `ob-theme-review`
 - `ob-topic-output`
 
-This repository intentionally excludes third-party skills (such as `mattpocock/skills`). Embedded external workflow nodes (`socratic-tutor`, `deep-research`) remain untouched upstream and are registered as `"source": "external"` in `skill-graph.json`.
+This repository intentionally excludes third-party skills (such as `mattpocock/skills`). External workflow nodes (`grilling`, `socratic-tutor`, `deep-research`) remain untouched upstream and are registered as `"source": "external"` in `skill-graph.json`.
 
 ## Governance & Authoring
 
