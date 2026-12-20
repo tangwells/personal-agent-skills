@@ -35,6 +35,7 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
     ├── 假设验证（08_假设）：ob-hypothesis（结案沉淀 MN 并回流课题）
     ├── Area 活基线巡检与签核（03_Area）：ob-area-audit（周/月/季只读巡检、回写拦截与熔断）
     ├── 新问题 / 项目闪念（06_日志）：ob-capture-spark（对齐两级术语库）
+    ├── 开工 / `/grill-me` 前置对齐：in-your-own-words（线性复述目标与边界，按需查词）
     └── 底层受控术语库（07_Resource/术语）：ob-glossary（唯一写入源；OB 五技能内联、socratic-tutor 收尾拉起）
 ```
 
@@ -57,6 +58,7 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
 | 例行周/月/季 Area 活基线巡检、排查回写拦截/依赖断链，或对 Area 签核/熔断 | `ob-area-audit` | 输出绿灯静音简报，获批签核/豁免/归档均经预览确认与回读 |
 | 出现值得保留的新问题、项目判断或待研究方向 | `ob-capture-spark` | 闪念写入当日日志（领域/项目闪念对齐两级术语库）并明确下一站 |
 | 新增/辨析/修订边界词、批量收割候选术语，或将项目术语晋升至领域级 | `ob-glossary`（亦由 OB 五技能内联、`socratic-tutor` 收尾拉起） | 通过「边界/消歧」门槛，三处同步落盘且 `glossary_tool.py` 校验零错 |
+| 开工、改文档或进入 `/grill-me` 前，先用大白话对齐目标、硬边界与术语口径 | `in-your-own-words` | 线性复述经用户确认，关键卡点与术语歧义已拍板或明确延后 |
 
 ## 统筹输出纪律
 
@@ -90,6 +92,7 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
 | `ob-theme-review` | Gemini 4 Neon / Carbon（深度对撞） | 中–高 | 无，主对话多轮思辨 |
 | `ob-glossary` | Gemini 4 Neon | 中 | 无，脚本查验、主对话质询 |
 | `ob-area-audit` | Gemini 4 Hydrogen（巡检）/ Neon（跨领域复核） | 低–中 | 无，脚本扫描、主对话复核 |
+| `in-your-own-words` | Gemini 4 Hydrogen / Neon | 低–中 | 无，只读线性复述与停等 |
 | `socratic-tutor` | Gemini 4 Neon | 中–高 | 无，主对话多轮诊断与追问 |
 | `deep-research` | Gemini 4 Neon | 中–高 | 并行 `research` / `browser` 子代理 |
 

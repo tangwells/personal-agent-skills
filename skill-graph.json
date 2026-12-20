@@ -25,6 +25,7 @@
         { "to": "ob-theme-review", "context": "new_session" },
         { "to": "ob-glossary", "context": "continue" },
         { "to": "ob-area-audit", "context": "continue" },
+        { "to": "in-your-own-words", "context": "continue" },
         { "to": "socratic-tutor", "context": "new_session" },
         { "to": "deep-research", "context": "continue" }
       ],
@@ -335,6 +336,22 @@
       ],
       "model_tier": {
         "primary": "Gemini 4 Hydrogen (scan) / Neon (cross-area semantic review)",
+        "thinking": "low-medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "in-your-own-words",
+      "source": "repo",
+      "layer": "ob-governance",
+      "invocation": "user",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-glossary", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Hydrogen / Neon",
         "thinking": "low-medium",
         "subagent": "none"
       }

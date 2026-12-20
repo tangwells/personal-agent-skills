@@ -1,0 +1,5 @@
+interface:
+  display_name: "In Your Own Words"
+  short_description: "开工或 /grill-me 前线性复述目标与边界并按需排查术语歧义"
+policy:
+  allow_implicit_invocation: false

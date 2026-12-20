@@ -1,10 +1,11 @@
 # Personal Agent Skills
 
-Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), and routing (`ask-knowledge`) skills.
+Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), routing (`ask-knowledge`), and alignment (`in-your-own-words`) skills.
 
 ## Included skills
 
 - `ask-knowledge`
+- `in-your-own-words`
 - `mn-anki-reconcile`
 - `mn-audit`
 - `mn-bridge`
