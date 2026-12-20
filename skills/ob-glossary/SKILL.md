@@ -9,7 +9,7 @@ argument-hint: "待定名/修订的术语（可注明领域/项目） | 从 [[�
 ## 定位与边界
 
 - **职责**：维护 `<vault>/07_Resource/术语/` 两级术语库（`areas/<领域ID>/GLOSSARY.md` 与 `projects/<项目ID>/GLOSSARY.md`）的**单一写入真身**（Vocabulary underneath），支持显式定名、批量收割、跨层晋升与上游内联拉起。
-- **写权边界**：仅允许写入 `07_Resource/术语/`（`GLOSSARY.md`、`GLOSSARY-MAP.md`）以及回填 `03_Area/`、`04_Project/` 目标页的 `glossary:` 字段与 `tab: 术语库` 嵌入；不写入 `05_Study/`、`06_日志/`、`08_假设/` 或 MarginNote。
+- **写权边界**：仅允许写入 `07_Resource/术语/`（`GLOSSARY.md`、`GLOSSARY-MAP.md`）以及回填 `03_Area/`、`04_Project/` 目标页的 `glossary:` 字段与 `tab: 术语库` 双链；不写入 `05_Study/`、`06_日志/`、`08_假设/` 或 MarginNote。
 - **外部规范指针**：
   - 格式规范、懒创建与三处同步细则（执行写操作前务必先读取）→ `~/.gemini/config/skills/ob-glossary/references/glossary-spec.md`
   - 跨网阶段边界与 `socratic-tutor` 收尾统一拉起契约 → `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`（§1、§3、§4.1）

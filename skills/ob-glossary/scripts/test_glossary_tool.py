@@ -46,7 +46,7 @@ glossary: "[[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]]"
 # 领域资料
 ````tabs
 tab: 术语库
-![[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]]
+[[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]]
 ````
 """,
         )
@@ -67,8 +67,8 @@ glossary: "[[07_Resource/术语/projects/P26_3/GLOSSARY|P26_3 术语库]]"
 # 资料
 ````tabs
 tab: 术语库
-![[07_Resource/术语/projects/P26_3/GLOSSARY|P26_3 术语库]]
-![[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]]
+[[07_Resource/术语/projects/P26_3/GLOSSARY|P26_3 术语库]]
+[[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]]
 ````
 """,
         )
@@ -89,7 +89,7 @@ glossary: "[[07_Resource/术语/projects/P26_4/GLOSSARY|P26_4 术语库]]"
 # 资料
 ````tabs
 tab: 术语库
-![[07_Resource/术语/projects/P26_4/GLOSSARY|P26_4 术语库]]
+[[07_Resource/术语/projects/P26_4/GLOSSARY|P26_4 术语库]]
 ````
 """,
         )
@@ -235,7 +235,30 @@ _Avoid_: 两排布局
         self.assertEqual(data["target"]["id"], "A08")
         self.assertEqual(data["target"]["child_projects"], ["P26_3", "P26_4"])
 
-    def test_verify_detects_commented_out_embed(self) -> None:
+    def test_verify_accepts_legacy_embed(self) -> None:
+        note = self.vault / "04_Project" / "P26_3.md"
+        note.write_text(
+            note.read_text(encoding="utf-8").replace(
+                "\n[[07_Resource/术语/projects/P26_3/GLOSSARY", "\n![[07_Resource/术语/projects/P26_3/GLOSSARY"
+            ),
+            encoding="utf-8",
+        )
+        rc, data = self._run_json(gt.cmd_verify, self.vault, "P26_3", True)
+        self.assertFalse(any("Missing live link" in e["message"] for e in data["errors"]))
+
+    def test_verify_detects_missing_link(self) -> None:
+        note = self.vault / "04_Project" / "P26_3.md"
+        note.write_text(
+            note.read_text(encoding="utf-8").replace(
+                "\n[[07_Resource/术语/projects/P26_3/GLOSSARY|P26_3 术语库]]", ""
+            ),
+            encoding="utf-8",
+        )
+        rc, data = self._run_json(gt.cmd_verify, self.vault, "P26_3", True)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("Missing live link" in e["message"] for e in data["errors"]))
+
+    def test_verify_detects_commented_out_link(self) -> None:
         write_text(
             self.vault / "03_Area" / "A08" / "A08.md",
             """---
@@ -249,7 +272,7 @@ glossary: "[[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]]"
 # 领域资料
 ````tabs
 tab: 术语库
-<!-- 首次建立术语库时回填：![[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]] -->
+<!-- 首次建立术语库时回填：[[07_Resource/术语/areas/A08/GLOSSARY|A08 术语库]] -->
 ````
 """,
         )

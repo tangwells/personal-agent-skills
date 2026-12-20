@@ -20,7 +20,6 @@ DEFAULT_VAULT = Path.home() / "Library" / "Mobile Documents" / "iCloud~md~obsidi
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 NAME_INLINE_RE = re.compile(r"\(name::\s*([^)]+?)\s*\)")
-WIKILINK_EMBED_RE = re.compile(r"!\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 MAP_LINK_RE = re.compile(r"\(\./(areas|projects)/([^/]+)/GLOSSARY\.md\)")
 TERM_HEADER_RE = re.compile(
@@ -68,8 +67,8 @@ class TargetNote:
     area_tags: List[str]
     project_tags: List[str]
     glossary_prop: str
-    live_embeds: List[str]
-    commented_embeds: List[str]
+    live_links: List[str]
+    commented_links: List[str]
     status: str = ""
 
 
@@ -279,13 +278,16 @@ def parse_glossary_file(path: Path, vault: Path, level: str, target_id: str) -> 
     )
 
 
-def _extract_embeds(body: str) -> Tuple[List[str], List[str]]:
-    """Return (live_embeds, commented_embeds) normalized without trailing .md."""
+def _extract_links(body: str) -> Tuple[List[str], List[str]]:
+    """Return (live_links, commented_links) normalized without trailing .md.
+
+    Plain wikilinks `[[...]]` are the canonical form; legacy embeds `![[...]]` also match.
+    """
     live_body = strip_html_comments(body)
-    live = [m.group(1).strip().removesuffix(".md") for m in WIKILINK_EMBED_RE.finditer(live_body)]
+    live = [m.group(1).strip().removesuffix(".md") for m in WIKILINK_RE.finditer(live_body)]
     commented: List[str] = []
     for cm in HTML_COMMENT_RE.finditer(body):
-        for em in WIKILINK_EMBED_RE.finditer(cm.group(0)):
+        for em in WIKILINK_RE.finditer(cm.group(0)):
             commented.append(em.group(1).strip().removesuffix(".md"))
     return live, commented
 
@@ -303,7 +305,7 @@ def _parse_target_note(fpath: Path, vault: Path, target_id: str, level: str) -> 
     aliases = _as_list(fm.get("aliases"))
     area_tags = _extract_prefixed_tags(tags, aliases, "Area/")
     project_tags = _extract_prefixed_tags(tags, aliases, "Project/") if level == "project" else []
-    live_embeds, commented_embeds = _extract_embeds(body)
+    live_links, commented_links = _extract_links(body)
     glossary_raw = fm.get("glossary")
     glossary_prop = str(glossary_raw or "") if not isinstance(glossary_raw, list) else ""
     status = ("doing" if "doing" in tags else "") if level == "project" else str(fm.get("status") or "")
@@ -317,8 +319,8 @@ def _parse_target_note(fpath: Path, vault: Path, target_id: str, level: str) -> 
         area_tags=area_tags,
         project_tags=project_tags,
         glossary_prop=glossary_prop,
-        live_embeds=live_embeds,
-        commented_embeds=commented_embeds,
+        live_links=live_links,
+        commented_links=commented_links,
         status=status,
     )
 
@@ -816,16 +818,16 @@ def cmd_verify(vault: Path, target_filter: Optional[str], as_json: bool) -> int:
                         note.rel_path,
                         f"frontmatter `glossary` missing link to '{expected_link_prefix}' (got {note.glossary_prop!r})",
                     )
-                if not any(emb == expected_link_prefix for emb in note.live_embeds):
-                    if any(emb == expected_link_prefix for emb in note.commented_embeds):
+                if not any(link == expected_link_prefix for link in note.live_links):
+                    if any(link == expected_link_prefix for link in note.commented_links):
                         add_err(
                             note.rel_path,
-                            f"`tab: 术语库` embed for '{expected_link_prefix}' is still commented out in HTML comment",
+                            f"`tab: 术语库` link for '{expected_link_prefix}' is still commented out in HTML comment",
                         )
                     else:
                         add_err(
                             note.rel_path,
-                            f"Missing live embed `![[{expected_link_prefix}|{tid} 术语库]]` in target note",
+                            f"Missing live link `[[{expected_link_prefix}|{tid} 术语库]]` in target note",
                         )
 
         # 5. Cross-tier checks for project glossaries
@@ -895,7 +897,7 @@ def main() -> int:
     p_lookup.add_argument("--vault", default=None, help="Path to Obsidian vault")
     p_lookup.add_argument("--json", action="store_true", help="Output JSON")
 
-    p_verify = sub.add_parser("verify", help="Verify glossary frontmatter, GLOSSARY-MAP.md, target embeds, and collisions")
+    p_verify = sub.add_parser("verify", help="Verify glossary frontmatter, GLOSSARY-MAP.md, target links, and collisions")
     p_verify.add_argument("--target", default=None, help="Optional single target ID to verify")
     p_verify.add_argument("--vault", default=None, help="Path to Obsidian vault")
     p_verify.add_argument("--json", action="store_true", help="Output JSON")
