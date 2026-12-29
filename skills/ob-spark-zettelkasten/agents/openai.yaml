@@ -1,0 +1,5 @@
+interface:
+  display_name: "OB 闪念卡片盒归树"
+  short_description: "闪念子脉络只读卡片盒归树与关系建链建议"
+policy:
+  allow_implicit_invocation: false

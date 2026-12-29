@@ -21,6 +21,7 @@
         { "to": "ob-capture-spark", "context": "continue" },
         { "to": "ob-hypothesis", "context": "continue" },
         { "to": "ob-reading-guide", "context": "continue" },
+        { "to": "ob-spark-zettelkasten", "context": "continue" },
         { "to": "ob-topic-output", "context": "new_session" },
         { "to": "ob-theme-review", "context": "new_session" },
         { "to": "ob-glossary", "context": "continue" },
@@ -179,6 +180,7 @@
         { "to": "ob-hypothesis", "context": "continue" },
         { "to": "mn-distill", "context": "continue" },
         { "to": "mn-zettelkasten", "context": "continue" },
+        { "to": "ob-spark-zettelkasten", "context": "continue" },
         { "to": "ob-theme-review", "context": "new_session" },
         { "to": "ob-topic-output", "context": "new_session" }
       ],
@@ -236,6 +238,23 @@
         "primary": "Gemini 4 Hydrogen (lookup) / Neon (author/refactor)",
         "thinking": "low / medium-high",
         "subagent": "deep-research (pre-selection)"
+      }
+    },
+    {
+      "id": "ob-spark-zettelkasten",
+      "source": "repo",
+      "layer": "ob-synthesis",
+      "invocation": "user",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-capture-spark", "context": "continue" },
+        { "to": "ob-theme-review", "context": "new_session" }
+      ],
+      "model_tier": {
+        "primary": "Gemini 4 Neon",
+        "thinking": "medium",
+        "subagent": "none"
       }
     },
     {

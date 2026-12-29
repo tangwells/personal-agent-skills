@@ -1,3 +1,9 @@
 #!/bin/sh
-set -e
-python3 "$(git rev-parse --show-toplevel)/check_skills.py"
+set -eu
+ROOT="$(git rev-parse --show-toplevel)"
+BRANCH="$(git symbolic-ref --short -q HEAD || true)"
+if [ "$BRANCH" = "main" ]; then
+  python3 "$ROOT/check_skills.py"
+else
+  python3 "$ROOT/check_skills.py" --ci
+fi

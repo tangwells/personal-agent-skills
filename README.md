@@ -17,6 +17,7 @@ Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), routing (`ask-kno
 - `ob-glossary`
 - `ob-hypothesis`
 - `ob-reading-guide`
+- `ob-spark-zettelkasten`
 - `ob-theme-review`
 - `ob-topic-output`
 
@@ -51,7 +52,7 @@ Before creating or editing any skill in this repository, consult the authoring p
   ```bash
   git config core.hooksPath .githooks
   ```
-- **Self-check & pre-commit guardrail**: `.githooks/pre-commit` runs `check_skills.py` automatically on every commit (all `test_*.py` unit tests including `test_check_skills.py`, symlinks, script paths, `py_compile`, repo ↔ CC Switch sync drift, and the 6 governance gates documented in `AUTHORING.md`):
+- **Self-check & pre-commit guardrail**: `.githooks/pre-commit` is branch-aware: on `main` it runs full `check_skills.py` (all `test_*.py` unit tests including `test_check_skills.py`, symlinks, script paths, `py_compile`, repo ↔ CC Switch sync drift, and the 6 governance gates documented in `AUTHORING.md`), while on non-`main` branches and detached `HEAD` it runs `check_skills.py --ci`:
   ```bash
   python3 ~/Developer/agent-skills/check_skills.py --filter <skill>  # fast loop while iterating
   python3 ~/Developer/agent-skills/check_skills.py                   # full check before commit

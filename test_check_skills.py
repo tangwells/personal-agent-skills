@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import check_skills
 
@@ -612,6 +616,237 @@ class TestCheckSkillsGovernance(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, msg=f"Unexpected failures: {result.test_failures}")
         self.assertEqual(result.passed, 1)
         self.assertEqual(result.failed, 0)
+
+
+def _parse_pipe_enum(raw: str) -> Set[str]:
+    return {part.strip() for part in raw.split("|") if part.strip()}
+
+
+class TestPreCommitHook(unittest.TestCase):
+    REPO_ROOT = Path(__file__).resolve().parent
+    HOOK_SRC = REPO_ROOT / ".githooks" / "pre-commit"
+
+    def _git(self, cwd: Path, *args: str, env: Dict[str, str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+
+    def _base_env(self) -> Dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(
+            {
+                "GIT_AUTHOR_NAME": "Test User",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test User",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+        )
+        return env
+
+    def _prepare_repo(self, tmp: Path, branch_state: str, check_exit_code: int) -> Path:
+        repo = tmp / f"{branch_state}_{check_exit_code}"
+        repo.mkdir(parents=True, exist_ok=True)
+        env = self._base_env()
+        self._git(repo, "init", "-b", "main", env=env)
+
+        hook_dst = repo / ".githooks" / "pre-commit"
+        hook_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.HOOK_SRC, hook_dst)
+        hook_dst.chmod(0o755)
+
+        stub = repo / "check_skills.py"
+        stub.write_text(
+            "import json, pathlib, sys\n"
+            "pathlib.Path('recorded_args.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            f"sys.exit({check_exit_code})\n",
+            encoding="utf-8",
+        )
+
+        if branch_state == "unborn_main":
+            return repo
+        if branch_state == "unborn_feature":
+            self._git(repo, "checkout", "--orphan", "feat/unborn", env=env)
+            return repo
+
+        (repo / "README.md").write_text("seed\n", encoding="utf-8")
+        self._git(repo, "add", "--", "README.md", env=env)
+        self._git(repo, "commit", "--no-verify", "-m", "seed", env=env)
+
+        if branch_state == "main":
+            return repo
+        if branch_state == "feature":
+            self._git(repo, "checkout", "-b", "feat/topic", env=env)
+            return repo
+        if branch_state == "detached":
+            self._git(repo, "checkout", "--detach", "HEAD", env=env)
+            return repo
+        raise AssertionError(f"Unknown branch_state: {branch_state}")
+
+    def test_branch_aware_invocation_and_exit_code_matrix(self) -> None:
+        cases = [
+            ("main", []),
+            ("unborn_main", []),
+            ("feature", ["--ci"]),
+            ("unborn_feature", ["--ci"]),
+            ("detached", ["--ci"]),
+        ]
+        exit_codes = (0, 2)
+        self.assertGreater(len(cases), 0)
+        self.assertGreater(len(exit_codes), 0)
+        executed = 0
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            for branch_state, expected_args in cases:
+                for exit_code in exit_codes:
+                    with self.subTest(branch_state=branch_state, exit_code=exit_code):
+                        repo = self._prepare_repo(tmp, branch_state, exit_code)
+                        proc = subprocess.run(
+                            ["sh", str(repo / ".githooks" / "pre-commit")],
+                            cwd=str(repo),
+                            env=self._base_env(),
+                            capture_output=True,
+                            text=True,
+                            timeout=15,
+                        )
+                        self.assertEqual(
+                            proc.returncode,
+                            exit_code,
+                            msg=f"stderr={proc.stderr!r} stdout={proc.stdout!r}",
+                        )
+                        recorded = json.loads((repo / "recorded_args.json").read_text(encoding="utf-8"))
+                        self.assertEqual(recorded, expected_args)
+                        executed += 1
+        self.assertEqual(executed, len(cases) * len(exit_codes))
+
+
+class TestObSparkZettelkastenContract(unittest.TestCase):
+    REPO_ROOT = Path(__file__).resolve().parent
+
+    def test_registry_and_invocation_contract(self) -> None:
+        graph = json.loads((self.REPO_ROOT / "skill-graph.json").read_text(encoding="utf-8"))
+        nodes = {item["id"]: item for item in graph["skills"]}
+        self.assertIn("ob-spark-zettelkasten", nodes)
+        node = nodes["ob-spark-zettelkasten"]
+        self.assertEqual(node["source"], "repo")
+        self.assertEqual(node["invocation"], "user")
+        self.assertEqual(node["writes"], [])
+        self.assertEqual(node["owns_specs"], [])
+        self.assertIn("Neon", node["model_tier"]["primary"])
+        self.assertEqual(node["model_tier"]["thinking"], "medium")
+        handoff_targets = {h["to"] for h in node["handoffs"]}
+        self.assertTrue({"ob-capture-spark", "ob-theme-review"}.issubset(handoff_targets))
+
+        skill_md = self.REPO_ROOT / "skills" / "ob-spark-zettelkasten" / "SKILL.md"
+        openai_yaml = self.REPO_ROOT / "skills" / "ob-spark-zettelkasten" / "agents" / "openai.yaml"
+        self.assertTrue(skill_md.is_file())
+        self.assertTrue(openai_yaml.is_file())
+        self.assertLessEqual(len(skill_md.read_text(encoding="utf-8").splitlines()), 150)
+        dmi, err = check_skills._parse_frontmatter_disable_model_invocation(skill_md)
+        self.assertIsNone(err)
+        self.assertIs(dmi, True)
+        allow_implicit, oa_err = check_skills._parse_openai_allow_implicit(openai_yaml)
+        self.assertIsNone(oa_err)
+        self.assertIs(allow_implicit, False)
+
+    def test_openai_yaml_uses_chinese_display_name(self) -> None:
+        yaml_text = (
+            self.REPO_ROOT / "skills" / "ob-spark-zettelkasten" / "agents" / "openai.yaml"
+        ).read_text(encoding="utf-8")
+        display_line = next(
+            (line.strip() for line in yaml_text.splitlines() if line.strip().startswith("display_name:")),
+            "",
+        )
+        self.assertTrue(display_line, msg="Missing display_name in openai.yaml")
+        self.assertTrue(
+            any("\u4e00" <= ch <= "\u9fff" for ch in display_line),
+            msg=f"Expected Chinese display_name, got: {display_line}",
+        )
+
+    def test_output_contract_and_readonly_guardrails(self) -> None:
+        text = (self.REPO_ROOT / "skills" / "ob-spark-zettelkasten" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("/Users/", text)
+        self.assertIn("只读", text)
+        self.assertIn("rootNodeKey", text)
+        self.assertNotIn("targetRootKey", text)
+        self.assertIn("sourceNodeKey", text)
+        marker = "```sparktree-organize-v1\n"
+        self.assertEqual(text.count(marker), 1)
+        block = text.split(marker, 1)[1].split("\n```", 1)[0]
+        payload = json.loads(block)
+
+        expected_keys = {
+            "schemaVersion",
+            "summary",
+            "recommendedTrees",
+            "recommendedLinks",
+            "duplicateCandidates",
+        }
+        self.assertEqual(set(payload.keys()), expected_keys)
+        self.assertEqual(payload["schemaVersion"], "sparktree-organize-v1")
+
+        expected_conf = {"high", "medium", "low"}
+        tree_item = payload["recommendedTrees"][0]
+        self.assertEqual(set(tree_item.keys()), {"tag", "confidence", "reason"})
+        self.assertEqual(_parse_pipe_enum(tree_item["confidence"]), expected_conf)
+
+        link_item = payload["recommendedLinks"][0]
+        self.assertEqual(
+            set(link_item.keys()),
+            {"targetNodeKey", "relation", "direction", "confidence", "reason"},
+        )
+        self.assertEqual(
+            _parse_pipe_enum(link_item["relation"]),
+            {"evolve", "cause", "support", "conflict", "relate"},
+        )
+        self.assertEqual(
+            _parse_pipe_enum(link_item["direction"]),
+            {"existing_to_target", "target_to_existing"},
+        )
+        self.assertEqual(_parse_pipe_enum(link_item["confidence"]), expected_conf)
+
+        dup_item = payload["duplicateCandidates"][0]
+        self.assertNotIn("nodeKey", dup_item)
+        self.assertEqual(set(dup_item.keys()), {"targetNodeKey", "confidence", "reason"})
+        self.assertEqual(_parse_pipe_enum(dup_item["confidence"]), expected_conf)
+
+    def test_router_and_readme_section_registration_and_governance(self) -> None:
+        ask_text = (self.REPO_ROOT / "skills" / "ask-knowledge" / "SKILL.md").read_text(encoding="utf-8")
+        ask_sections = check_skills._split_h2_sections(ask_text)
+        self.assertIn("主地图", ask_sections)
+        self.assertTrue(check_skills._contains_skill_token(ask_sections["主地图"], "ob-spark-zettelkasten"))
+
+        self.assertIn("按处境选路", ask_sections)
+        routing_col = check_skills._extract_table_column(ask_sections["按处境选路"], 1, strip_parens=True)
+        self.assertTrue(check_skills._contains_skill_token(routing_col, "ob-spark-zettelkasten"))
+
+        self.assertIn("模型推荐", ask_sections)
+        model_col = check_skills._extract_table_column(ask_sections["模型推荐"], 0, strip_parens=False)
+        self.assertTrue(check_skills._contains_skill_token(model_col, "ob-spark-zettelkasten"))
+
+        readme_text = (self.REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        readme_sections = check_skills._split_h2_sections(readme_text)
+        self.assertIn("Included skills", readme_sections)
+        self.assertTrue(
+            check_skills._contains_skill_token(readme_sections["Included skills"], "ob-spark-zettelkasten")
+        )
+        self.assertIn("Development & Self-Check", readme_sections)
+        dev_sec = readme_sections["Development & Self-Check"]
+        self.assertIn(".githooks/pre-commit", dev_sec)
+        self.assertIn("main", dev_sec)
+        self.assertIn("--ci", dev_sec)
+
+        gov_errors, _ = check_skills.check_governance(
+            repo_root=self.REPO_ROOT,
+            skills_root=self.REPO_ROOT / "skills",
+            ci=True,
+        )
+        self.assertEqual(gov_errors, [], msg=f"Unexpected governance errors: {gov_errors}")
 
 
 if __name__ == "__main__":
