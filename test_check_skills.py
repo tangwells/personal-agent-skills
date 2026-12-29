@@ -815,6 +815,68 @@ class TestObSparkZettelkastenContract(unittest.TestCase):
         self.assertEqual(set(dup_item.keys()), {"targetNodeKey", "confidence", "reason"})
         self.assertEqual(_parse_pipe_enum(dup_item["confidence"]), expected_conf)
 
+    def test_reply_file_path_protocol_contract(self) -> None:
+        text = (self.REPO_ROOT / "skills" / "ob-spark-zettelkasten" / "SKILL.md").read_text(encoding="utf-8")
+        # 全文负向断言：旧矛盾表述、绝对用户路径与开放式白名单必须彻底清除
+        self.assertNotIn("/Users/", text)
+        self.assertNotIn("未执行任何文件写入", text)
+        self.assertNotIn("**全程绝对只读**", text)
+        self.assertNotIn("测试指定临时回传目录", text)
+        self.assertNotIn("如 `~/.local/state/orca-sparktree/replies/`", text)
+
+        sections = check_skills._split_h2_sections(text)
+        boundary_heading = "定位与边界"
+        workflow_heading = "主流程"
+        protocol_heading = "私有回传文件（`replyFilePath`）协议"
+        guardrail_heading = "专属护栏"
+        for heading in (boundary_heading, workflow_heading, protocol_heading, guardrail_heading):
+            self.assertIn(heading, sections)
+
+        vault_dirs = ("06_日志/", "03_Area/", "04_Project/", "05_Study/", "07_Resource/", "08_假设/")
+
+        # 定位与边界
+        boundary_sec = sections[boundary_heading]
+        self.assertIn("Obsidian Vault 全程绝对只读", boundary_sec)
+        self.assertEqual([d for d in vault_dirs if d not in boundary_sec], [])
+        self.assertIn("replyFilePath", boundary_sec)
+        self.assertIn("封闭白名单", boundary_sec)
+        self.assertIn("绝不在 Vault 内", boundary_sec)
+        self.assertIn(protocol_heading, boundary_sec)
+
+        # 主流程：步骤 1 列出可选字段 replyFilePath，步骤 4 指向回传协议
+        workflow_sec = sections[workflow_heading]
+        self.assertRegex(workflow_sec, r"可选.*`replyFilePath`")
+        self.assertIn(protocol_heading, workflow_sec)
+        self.assertIn("未修改任何 Obsidian Vault 文件", workflow_sec)
+
+        # 私有回传文件协议：封闭白名单、纵深校验、拒绝象限、向后兼容象限
+        protocol_sec = sections[protocol_heading]
+        self.assertIn("~/.local/state/orca-sparktree/replies/<dispatchId>.md", protocol_sec)
+        self.assertIn("$TMPDIR/orca-sparktree-replies-*/<dispatchId>.md", protocol_sec)
+        self.assertIn("/tmp/orca-sparktree-replies-*/<dispatchId>.md", protocol_sec)
+        self.assertRegex(protocol_sec, r"规范化.*绝对路径")
+        self.assertRegex(protocol_sec, r"\.md.*常规文件")
+        self.assertIn("符号链接逃逸", protocol_sec)
+        self.assertRegex(protocol_sec, r"不含\s*`\.\.`\s*路径穿越")
+        self.assertIn("Obsidian Vault", protocol_sec)
+        self.assertIn("拒绝写入", protocol_sec)
+        self.assertIn("报错说明", protocol_sec)
+        self.assertIn("UTF-8", protocol_sec)
+        self.assertIn("一次性完整写入", protocol_sec)
+        self.assertIn("3–8 行", protocol_sec)
+        self.assertIn("SOUL.md", protocol_sec)
+        self.assertRegex(protocol_sec, r"未提供\s*`replyFilePath`")
+        self.assertIn("向后兼容", protocol_sec)
+        self.assertIn("不写任何文件", protocol_sec)
+        self.assertIn("sparktree-organize-v1", protocol_sec)
+
+        # 专属护栏
+        guardrail_sec = sections[guardrail_heading]
+        self.assertIn("Obsidian Vault 全程绝对只读", guardrail_sec)
+        self.assertEqual([d for d in vault_dirs if d not in guardrail_sec], [])
+        self.assertIn("replyFilePath", guardrail_sec)
+        self.assertIn("封闭白名单", guardrail_sec)
+
     def test_router_and_readme_section_registration_and_governance(self) -> None:
         ask_text = (self.REPO_ROOT / "skills" / "ask-knowledge" / "SKILL.md").read_text(encoding="utf-8")
         ask_sections = check_skills._split_h2_sections(ask_text)
