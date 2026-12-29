@@ -27,7 +27,7 @@ BAD_SCRIPT_PATH_RE = re.compile(
     r"(?:\b(?:python3|bash|sh|ruby)\s+(?:(?:\.\./[A-Za-z0-9_-]+/)?scripts/|[A-Za-z0-9_-]+\.(?:py|sh|rb)\b)"
     r"|`[A-Za-z0-9_-]+\.py\s+(?:--?[A-Za-z0-9_-]+|[a-z][a-z0-9_-]*)\b)"
 )
-NON_SKILL_IDENTIFIERS = frozenset({"mn-deck-jump", "mn-outline", "mn-todos", "mn-anki"})
+NON_SKILL_IDENTIFIERS = frozenset({"mn-deck-jump", "mn-outline", "mn-todos", "mn-anki", "ob-topic-split"})
 FILENAME_WITH_EXT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])"
     r"[A-Za-z0-9._-]+(?:\$\([^)]+\)[A-Za-z0-9._-]*)*"
@@ -52,6 +52,7 @@ class SkillNode:
     invocation: str
     owns_specs: Any
     handoffs: Any
+    in_router: bool = True
 
     @property
     def is_repo(self) -> bool:
@@ -313,6 +314,7 @@ def _load_skill_graph(repo_root: Path) -> Tuple[Optional[List[SkillNode]], List[
                 invocation=str(entry.get("invocation") or ""),
                 owns_specs=entry.get("owns_specs", []),
                 handoffs=entry.get("handoffs", []),
+                in_router=bool(entry.get("in_router", True)),
             )
         )
     return skills, errors
@@ -505,7 +507,9 @@ def _check_gate3_coverage(skills: List[SkillNode], ctx: CheckContext) -> List[st
     errors: List[str] = []
     repo_skills = [s for s in skills if s.is_repo]
     router_targets = [
-        s.id for s in skills if (s.is_repo and not s.is_router) or s.is_external
+        s.id
+        for s in skills
+        if (s.is_repo and not s.is_router) or (s.is_external and s.in_router)
     ]
 
     readme_path = ctx.repo_root / "README.md"
@@ -772,7 +776,10 @@ def print_report(result: CheckResult) -> None:
         for err in result.syntax_errors:
             print(" ", err)
     if result.cc_sync_drift:
-        print("Repo <-> CC Switch drift detected (run ./scripts/sync_to_cc_switch.sh to sync repo -> CC Switch):")
+        print(
+            "Repo <-> CC Switch drift detected "
+            "(first run ./scripts/sync_to_cc_switch.sh --dry-run to inspect direction, then pass --all or <skill>):"
+        )
         for d in result.cc_sync_drift:
             print(" ", d)
     if result.governance_errors:

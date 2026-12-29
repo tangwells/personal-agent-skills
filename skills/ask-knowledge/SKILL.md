@@ -10,17 +10,19 @@ disable-model-invocation: true
 
 ## 按需参考
 
-- **携带具体 `05_Study/` 课题或 `07_Resource/Personal/` 阅读指引问下一步** → 先读 `~/.gemini/config/skills/ask-knowledge/references/learning-state-machines.md`（S0–S4 / G0–G3 确定性落位与三层复习分工）。
+- **携带具体 `05_Study/` 课题或 `07_Resource/Personal/` 阅读指引问下一步** → 先读 `~/.gemini/config/skills/ask-knowledge/references/learning-state-machines.md`（S0–S4 / G0–G2 确定性落位与三层复习分工）。
 - **涉及阶段切换交接物、`## 开放问题` 三分流、MN 实时源/术语库全局规则，或接入外部节点 `socratic-tutor` / `deep-research`** → 先读 `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`（唯一协议与 Adapter 契约）。
 
 ## 主地图
 
 ```text
-MarginNote 原书 / 文献（连接诊断：mn-bridge）
-└── 蒸馏与整理（MarginNote）
+MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目录 `~/.orca/bots/mn-anki/skills/`；连接诊断：mn-bridge）
+└── 拆书、蒸馏与整理（MarginNote + Anki）
+    ├── 定向拆书与签章直写（mn-dissect：PDF / 剪藏转 PDF 上传 → 底座/卡点先回 2–3 页暖调纸本 HTML 5 分钟初读门禁（若触发）→ 知识质检官隔离盲审签章直写（--accept-default，仅按需或触发反向反馈门时渲染评审页）→ 落库后不等蒸馏即刻并行回传深链反哺 + 按 Topic 接力 mn-distill）
     ├── 摘录 → AI 制卡（mn-distill）
+    ├── 闪卡质量诊断（mn-card-diagnose：回溯父摘录与同源兄弟卡整体分析 → 主人拍板 + 质检官轻量终审签章原地重构/删冗余卡 → 删卡/合并跨 Bot 联动核查修补 05_Study/ 失效脚注）
     ├── 连接（知识树与六类关系）：日常增量 mn-zettelkasten ｜ 周期存量体检 mn-audit
-    └── 原子复习（与连接并行）：分色归集 mn-review-collect ｜ Anki 镜像对账 mn-anki-reconcile
+    └── 原子复习（与连接并行）：分色归集 mn-review-collect（浅绿同名卡组为主，共享「渐进学习」降级退场）｜ Anki 镜像对账 mn-anki-reconcile
 
 连接产出 ──▶ 只读影响面检查（ob_mn_sync_check.py）
                 ├── P0 命中活跃课题/项目、冲突或未绑定候选 → ob-topic-output
@@ -28,9 +30,9 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
                 └── P2 未挂载课题/项目 → 静默留在 MN 与 Anki
 
 复用与治理（Obsidian + 外部节点）
-    ├── 架构师式阅读指引（07_Resource/Personal）：ob-reading-guide（无书单/未命中时三源盘点 + deep-research 补缺）
-    ├── 常青课题综合（05_Study）：ob-topic-output（雏形 → 生长中 → 常青）
-    ├── 闭卷掌握度训练（外部）：socratic-tutor（考纲取 H2 主张或指引清单，练至 L4）
+    ├── 衔接式阅读指引（问题↔知识，07_Resource/Personal）：ob-reading-guide（`guide_format: bridge`；无书单/未命中时三源盘点 + deep-research 补缺）
+    ├── 常青课题综合（05_Study）：ob-topic-output（雏形 → 生长中 → 常青；含膨胀诊断 ob_study_lint.py --only bloat 与受控拆分 split-sop.md）
+    ├── 闭卷掌握度训练（外部）：socratic-tutor（仅限 05_Study/ 课题；每日与阅读指引精读共入「今日增量学习」全排期滚动交替队列：S2a 分拣初读 / S2b 读问交替，跨天 L4，全量通关；含无感神经复习与毕业退场）
     ├── 主题思辨与涌现（开卷压力测试/Weave/晋级常青）：ob-theme-review
     ├── 假设验证（08_假设）：ob-hypothesis（结案沉淀 MN 并回流课题）
     ├── Area 活基线巡检与签核（03_Area）：ob-area-audit（周/月/季只读巡检、回写拦截与熔断）
@@ -45,16 +47,19 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
 
 | 用户当前处境 | 下一站 | 完成标准 |
 | --- | --- | --- |
-| 实战查读哪几页、调取开工/黑盒验收清单、反哺卡点，或新建/重构阅读指引 | `ob-reading-guide` | 完成四段式定位、清单调取、单文件反哺或 `architect` 指引校验 |
+| 实战查读哪几页、反哺卡点，或新建/激活/瘦身重构衔接式阅读指引 | `ob-reading-guide` | 完成三段式定位、单文件反哺或 `bridge` 指引校验 |
 | 仅有问题无书单，或本地三源存量不足需外部检索权威底座与一手长文 | `deep-research`（经 `ob-reading-guide` 前置路由委派） | 交付经用户勾选的候选短名单（1–2 底座 + 3–5 按需，附真实出处） |
-| 已读完或摘录一段材料，准备生成原子命题卡 | `mn-distill` | 材料范围、制卡目的与候选批次确认入池 |
+| 已确定阅读指引底座/卡点材料或剪藏，不便手开 MN，需定向拆书并衔接蒸馏 | `mn-dissect`（交办 / `@MN与Anki负责人`） | 5 分钟一手原文暖调纸本初读门禁（若触发）→ 知识质检官隔离盲审签章直写（`--accept-default`，仅按需或触发反向反馈门时渲染评审页）→ 落库后不等蒸馏即刻并行回传深链反哺 + 按 Topic 接力 `mn-distill`（或反向反馈材料缺口） |
+| 已读完或摘录一段材料，准备生成原子命题卡 | `mn-distill`（交办 / `@MN与Anki负责人`） | 材料范围、制卡目的与候选批次确认入池 |
+| Anki/MN 闪卡质量不佳、高频遗忘/被暂停，或需清理冗余/问题卡 | `mn-card-diagnose`（交办 / `@MN与Anki负责人`） | 回溯父摘录与同源兄弟卡整体分析 → 主人拍板 + `知识质检官` 轻量终审签章后原地重构/删冗余卡；若删卡/合并则跨 Bot 联动 `知识管理主管` 核查修补 `05_Study/` 失效脚注 |
 | 候选卡已在知识树 inbox，等待准入、聚类或挂接六类关系 | `mn-zettelkasten` | 完成只读审查，或确认后成簇落位并回读 |
 | 存量知识树结构混乱、孤立根多或需按规范周期体检重构 | `mn-audit` | 输出 HTML 报告并选批，单批校验、执行与回读完成 |
-| 把已完成摘录/制卡送入间隔复习卡组 | `mn-review-collect` | 复习卡组完成分色归集与集合校验 |
+| 把已完成摘录/制卡送入间隔复习卡组 | `mn-review-collect` | 复习卡组完成分色归集与集合校验（浅绿同名卡组为主，共享「渐进学习」降级退场） |
 | MarginNote 复习卡组与 Anki 镜像存在删改漂移或孤立卡 | `mn-anki-reconcile` | 完成双向 GUID 对账，并在授权后清理失效 Anki 笔记 |
 | MarginNote 连接、授权或底层能力读取失败 | `mn-bridge` | 在连接层完成诊断，不绕过运行时规程 |
 | 刚完成 MN 生长查影响面，或要把已连接知识写成/增量重构 `05_Study/` 课题 | `ob-topic-output`（写文/重构**新开会话**；纯同步检查可 `Continue`） | 跑完 `ob_mn_sync_check.py` 或交付合规课题（首次合入转 `生长中`） |
-| 课题 `生长中` 或指引已读完，但闭卷讲不清、脱离笔记不会推演/排查（S2/G2） | `socratic-tutor`（**新开会话**；按共享协议传考纲与术语表） | 核心机制闭卷达 `L4`；进度块在对话导出续接、不写 `05_Study/`，缺口按规则分流 |
+| `05_Study/` 课题膨胀（核心 H2≥5 或正文≥7000 字）或需受控拆分迁链 | `ob-topic-output`（按 `ob-topic-output/references/split-sop.md`；**新开会话**） | `ob_study_lint.py`（`--only bloat`） + 蓝图拍板 → 质检盲审签章 → `ob_topic_apply.py`（`--split-manifest`） + `socratic_ir.py`（`migrate-split`） |
+| 课题 `生长中` 但待首次分拣初读，或闭卷讲不清/不会推演（S2a/S2b） | `socratic-tutor`（**每天新开「今日增量学习」会话**；`socratic_ir.py`（`queue`）合并扫描 `默认专题.irdeck` 与 `阅读指引精读.irdeck` 全量到期项滚动交替推进，取消 3 篇硬上限；静默加载 OB 双链 + MN 1 跳节点） | 滚动交替（每 2 条高优主线插 1 条树突保鲜槽；点评完无缝直出下一棒，课题单棒按掌握信号自然收口并允许开卷多轮聊透，需 `@MN与Anki负责人` 裁原文时异步派出不阻塞）；**显式说「结束 / 收工 / 写入」才批量落盘**（`record-batch` + 必要时 `ir_points.py`（`sync-batch --no-reload`））；单 H2 达 `L1`（且非 `deferred`）即并行解锁对应 Anki 新卡前排资格，跨天无提示达 `L4`，全量通关（含 `deferred`）转 S3，晋级 `常青` 后 `graduate` 退场 |
 | Weave 推回旧课题跨课题/项目碰撞、扫描休眠资产，或压测 ≥L4 课题晋级 `常青` | `ob-theme-review`（**新开会话**） | 完成开卷思辨与增量分流；经 ≥2 轮独立对抗追问可拍板晋级 `常青` |
 | 有待证伪判断需立假设卡、挑战判定标准、补证据或结案回流 | `ob-hypothesis` | 完成晋升/挑战/证据或结案沉淀（MN + 关联课题） |
 | 例行周/月/季 Area 活基线巡检、排查回写拦截/依赖断链，或对 Area 签核/熔断 | `ob-area-audit` | 输出绿灯静音简报，获批签核/豁免/归档均经预览确认与回读 |
@@ -68,7 +73,7 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
 
 先读用户已给的对象、目标与现状再推荐唯一路径；仅当两个入口同样合理且会明显改变后续工作时，追问 1 个最小问题。每次推荐必须给出：
 
-1. 当前所处节点（具体课题/指引需落位到 S0–S4 / G0–G3）；
+1. 当前所处节点（具体课题/指引需落位到 S0–S4 / G0–G2）；
 2. 下一站 skill、所需输入及会话策略（转向 `socratic-tutor` / `ob-theme-review` / `ob-topic-output` 写文用 `新开会话`，其余默认 `Continue`）；
 3. 本阶段完成标准；
 4. 推荐的主对话模型、思考等级及子代理分流（对照当前模型：已满足则无需切换）；
@@ -76,31 +81,68 @@ MarginNote 原书 / 文献（连接诊断：mn-bridge）
 
 给出一站后即停止，不自动串跑整条链路；所有写入遵循目标 skill 的确认边界。
 
-## 模型推荐
+- **口语“下一个待处理阅读点”默认口径**：当用户询问“下一个待处理的阅读点是啥”或类似口语化问题时，默认扫描双 `.irdeck`（`默认专题.irdeck` + `阅读指引精读.irdeck`），按本地时间（UTC+8）筛选截至今日及之前到期的活跃项（排除 `done` 与 `2099` 休眠项），按 `(优先级降序, 到期时间升序)` 直接返回榜首那一条（若跨日临近有更高优先级项即将到期，附一句提示）。
+- **拆书早触发并行反哺**：`mn-dissect` 经 `知识质检官` 签章落库后，不等下游 `mn-distill` 完成，即刻并行回传深链触发 `ob-reading-guide` 反哺、`.irdeck` 归档与精简候选 `05_Study/` 课题清单。
 
-主对话模型由用户在界面选择，仅在当前模型不满足且无子代理分流时建议切换（与 `skill-graph.json` 对齐）：
+## 模型推荐与治理分层
+
+主对话模型由用户在界面选择，仅在当前模型不满足且无子代理分流时建议切换（与 `skill-graph.json` 对齐）；**四层模型与去人工评审治理标准**：
+- **L0 确定性脚本**：机械校验 / 验签 / 台账对账，纯 Python/Shell 脚本（**0 Token**）。
+- **L1 专用 OCR**：本地免费 Ollama `GLM-OCR`。
+- **L2 全部执行类工作**：脚本编写调试、`SKILL.md` 批量改造、HTML UI、本地工具链排障与脚本化执行任务统一用 **Gemini Helium**（`--agent antigravity` / Helium 子代理；**常规默认统一 `medium` 档，仅遇复杂排障或高难重构才按需升 `high`，严禁 `xhigh`**；**停用 Codex DeepSeek**）。
+- **L3 规划、综合与盲审**：路由规划、阅读指引设计、常青课题综合、苏格拉底教学与 `知识质检官` 隔离盲审统一用 **Gemini Neon**（日常 **Medium**；高危动作 / 深度思辨 / 黄灯第 2 轮复审 / 公网脱敏专检 / 周一 10% 抽检升级 **High**）。
 
 | Skill | 主对话推荐 | 思考等级 | 子代理分流 |
 | --- | --- | --- | --- |
-| `ask-knowledge` | Gemini 4 Hydrogen | 低 | 无 |
-| `mn-bridge` | Gemini 4 Hydrogen | 低 | 无 |
-| `mn-distill` | Gemini 4 Neon（Hydrogen 亦可） | 中–高 | 主对话轻量档时第 3 步委派 `pro` |
-| `mn-zettelkasten` | Gemini 4 Hydrogen / Neon | 中 | 审查与新卡判断委派 `pro` |
-| `mn-audit` | Gemini 4 Hydrogen / Neon | 中 | 阶段 3 语义改写与建边委派 `pro` |
-| `mn-review-collect` | Gemini 4 Hydrogen | 低–中 | 无，脚本化执行 |
-| `mn-anki-reconcile` | Gemini 4 Hydrogen | 低–中 | 无，脚本化对账执行 |
-| `ob-capture-spark` | Gemini 4 Hydrogen / Neon（领域/项目） | 低–中 | 无 |
-| `ob-spark-zettelkasten` | Gemini 4 Neon | 中 | 无，知识管理主管承接只读归树建议 |
-| `ob-hypothesis` | Gemini 4 Neon | 中 | 无 |
-| `ob-reading-guide` | Gemini 4 Hydrogen（查）/ Neon（建/重构） | 低 / 中–高 | 前置选材委派 `deep-research` |
-| `ob-topic-output` | Gemini 4 Hydrogen / Neon | 中 | 结构与正文起草委派 `pro` |
-| `ob-theme-review` | Gemini 4 Neon / Carbon（深度对撞） | 中–高 | 无，主对话多轮思辨 |
-| `ob-glossary` | Gemini 4 Neon | 中 | 无，脚本查验、主对话质询 |
-| `ob-area-audit` | Gemini 4 Hydrogen（巡检）/ Neon（跨领域复核） | 低–中 | 无，脚本扫描、主对话复核 |
-| `in-your-own-words` | Gemini 4 Hydrogen / Neon | 低–中 | 无，只读线性复述与停等 |
-| `grilling` | Gemini 4 Neon | 中–高 | 无，主对话多轮质询 |
-| `socratic-tutor` | Gemini 4 Neon | 中–高 | 无，主对话多轮诊断与追问 |
-| `deep-research` | Gemini 4 Neon | 中–高 | 并行 `research` / `browser` 子代理 |
+| `ask-knowledge` | Gemini Neon | 低–中 | 无 |
+| `mn-bridge` | Gemini Helium | 低 | 无，脚本诊断执行 |
+| `mn-dissect` | Gemini Neon（`MN与Anki负责人`） | 中–高 | 下游按 Topic 派子代理跑 `mn-distill`；写前必经 `知识质检官` 签章 |
+| `mn-distill` | Gemini Neon | 中–高 | 写前必经 `知识质检官` 签章 |
+| `mn-card-diagnose` | Gemini Neon（诊断/拍板）/ Helium（脚本查询） | 中 | 主人拍板后交 `知识质检官` 轻量终审签章；删卡联动 OB 失效脚注修补 |
+| `mn-zettelkasten` | Gemini Neon | 中 | 写前必经 `知识质检官` 签章 |
+| `mn-audit` | Gemini Neon（语义改写）/ Helium（脚本扫描） | 中 | 阶段 3 按批委派 Neon |
+| `mn-review-collect` | Gemini Helium | 低–中 | 无，脚本化执行 |
+| `mn-anki-reconcile` | Gemini Helium | 低–中 | 无，脚本化对账执行 |
+| `ob-capture-spark` | Gemini Neon | 低–中 | 无 |
+| `ob-spark-zettelkasten` | Gemini Neon | 中 | 无，知识管理主管承接只读归树建议 |
+| `ob-hypothesis` | Gemini Neon | 中 | 无 |
+| `ob-reading-guide` | Gemini Helium（检索/校验）/ Neon（建/重构） | 低 / 中–高 | 前置选材委派 `deep-research` |
+| `ob-topic-output` | Gemini Neon | 中–高 | 写前/发布前必经 `知识质检官` 签章；脚本维护交 **Gemini Helium** |
+| `ob-theme-review` | Gemini Neon | 中–高 | 无，主对话多轮思辨（深度对撞升 High） |
+| `ob-glossary` | Gemini Neon | 中 | 无，脚本查验、主对话质询 |
+| `ob-area-audit` | Gemini Helium（脚本巡检）/ Neon（跨领域复核与签核建议） | 低–中 | 无，脚本扫描、主对话复核 |
+| `in-your-own-words` | Gemini Neon | 低–中 | 无，只读线性复述与停等 |
+| `grilling` | Gemini Neon | 中–高 | 无，主对话多轮质询 |
+| `socratic-tutor` | Gemini Neon | 中–高 | 无，主对话多轮诊断与追问 |
+| `deep-research` | Gemini Neon | 中–高 | 并行 `research` / `browser` 子代理 |
 
-- **默认组合**：主对话常驻 Hydrogen，四个 `pro` 分流 skill（`mn-distill`、`mn-zettelkasten`、`mn-audit`、`ob-topic-output`）自动借用 `pro`；其余 Neon 档 skill 建议手动切至 Neon。
-- **档位与非 Antigravity 环境**：`pro` 为运行环境最强子代理档，思考等级仅对主对话生效；无子代理分流的环境执行 `mn-zettelkasten`、`mn-audit`、`ob-topic-output` 按 Carbon 级、执行 `mn-distill` 按 Neon 级推荐主对话模型。
+- **默认组合**：规划、路由、写作、苏格拉底教学与质检盲审常驻 **Gemini Neon**（日常 Medium，高危/深度思辨/二审/公网脱敏/周抽升 High）；全部执行类与脚本维护工作统一派给 **Gemini Helium**（默认 **`medium`**，仅复杂排障/高难重构按需升 `high`，严禁 `xhigh`；停用 Codex DeepSeek）。
+- **子代理硬切片上限**：**单个 subagent 不得超过 30 步**；大批量课题拆分、增量阅读批处理或批量整理任务必须按章节或每 **10–15 条** 拆分为独立短批次、精简输入上下文，严禁把多批大任务塞进单个长跑子代理。
+- **档位说明**：思考等级仅对主对话生效；常规执行与确定性脚本分别固定在 Helium（默认 `medium`）/ 0-Token L0 层，避免用高推理档跑机械任务，也不再用轻量档承担跨命题综合或盲审签章。
+
+## 全链路去人工评审与防绕过治理（签章放行）
+
+- **四环节去常规人工评审**：`mn-dissect`、`mn-distill`、`mn-zettelkasten`、`ob-topic-output` 均改为「生产 Bot 起草 → 独立只读 **`知识质检官`** 隔离盲审并签发 Ed25519 回执（`qa-verdict.json` + `.sig`）→ 写入/发布脚本强制验签落盘并写入 `write-events.jsonl`」。
+- **六项认知主权保留（维持人工把关不变）**：阅读指引底座/卡点的 **5 分钟一手原文/原图初读门禁**、`socratic-tutor`、`ob-theme-review`（含 `常青` 拍板）、`ob-hypothesis`、`ob-glossary`、`ob-area-audit`（签核/豁免/熔断）。
+- **绿 / 黄 / 红分级升级**：绿灯（全通 + `PASS`）全自动直写；黄灯（缺陷清单）自动返工闭环、**最多 2 轮**（二审升 Neon High）；红灯（满 2 轮未过、逃生开关、脱敏拦截、`createTopRoots`/`deletes`、大重构/删脚注、疑似重复建文、直接写 `常青`、流程超时）硬阻断并弹 Orca `Needs you` 卡片交主人拍板。
+- **事后免疫**：每日 09:00 跑 `qa_reconcile.py`（0-Token 防绕过对账）；每周一 09:00 由 `知识质检官`（Neon High）随机盲抽上周 10% 全自动直写产物输出良率周报，呈报主人并同步抄送 **`财务主管`**。
+
+## 前半程全自动 Ticket 流水线（`job_runner.py`）
+
+通过阅读指引底座/卡点的 **5 分钟一手原文/原图初读门禁** 后，由 L0 零 Token 磁盘工单引擎 `~/.config/knowledge-qa/job_runner.py`（运行期暂存 `~/.local/state/knowledge-jobs/<jobId>/`）接力驱动全链路净窗（`--chat new`）自动加工；详细协议见 [`references/shared-protocols.md`](references/shared-protocols.md) 第 6 节：
+
+```text
+5 分钟初读门禁确认（收集 1–3 句直觉与跳过边界）
+    └── Stage 1: mn-dissect（长章节硬切 12–15 页/子单，共享 outline-plan.json + createdSkeleton，串行 = 1）
+            ├── 并行分支 A（全切片完工即刻触发）──▶ ob-reading-guide（全自动增量反哺深链 + Weave 归档/顺延底座）
+            └── 主线接力 B（按 Topic 切 3–8 张 L3/批）──▶ Stage 2: mn-distill（并发 ≤ 2）
+                                                                └── Stage 3: mn-zettelkasten（锁定 15–20 张/单书 batch-manifest.json
+                                                                    + 学科标签分区 moc-roots-scoped.md + batchManifestSha256 入签章）
+                                                                        └── Stage 4: ob-topic-output（已有绑定课题自动增量更新发布；
+                                                                            满足拉式门槛自动新建课题并受红灯兜底；纯单书 P2 静默留储备）
+```
+
+- **全程静音与两点触达**：绿灯接力与黄灯返工（≤ 2 轮）均在后台 `--chat new` 净窗静默推进；仅在两个节点触达主人——① 红灯拦截时由 **`知识质检官` Home Chat** 弹 `Needs you` 卡片；② 全部 Ticket 达终态后由 **`知识管理主管` Home Chat** 输出 **1 份紧凑终报**。
+- **局部挂起与断点续跑**：任意 Ticket 命中红灯仅置自身 `blocked_red`（冻结直接下游，不阻塞无依赖平行单）；主人拍板后执行 `~/.config/knowledge-qa/job_runner.py resume` 从磁盘 `job.json` 断点续跑，绝不重跑已验收前序单。
+- **完工自动清理**：终报发出后执行 `~/.config/knowledge-qa/job_runner.py finalize`，自动递归清理 `~/.local/state/knowledge-jobs/<jobId>/` 运行期工单与中间产物，永久审计证据统一保留在 `qa-ledger.jsonl` 与 `write-events.jsonl`（带 `jobId`/`ticketId`/`batchManifestSha256` 索引，不影响每日 `qa_reconcile.py` 对账）。
+- **向后兼容**：所有单技能手调入口（`mn-dissect`、`mn-distill`、`mn-zettelkasten`、`ob-reading-guide`、`ob-topic-output`）100% 保持兼容，不传 `--job-id` 即可按原流程独立运行，同时复用净窗质检、长章切片与锁批分区根表能力。

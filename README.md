@@ -1,17 +1,11 @@
 # Personal Agent Skills
 
-Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), routing (`ask-knowledge`), and alignment (`in-your-own-words`) skills.
+Personal collection of Obsidian (`ob-*`), routing (`ask-knowledge`), and alignment (`in-your-own-words`) skills.
 
 ## Included skills
 
 - `ask-knowledge`
 - `in-your-own-words`
-- `mn-anki-reconcile`
-- `mn-audit`
-- `mn-bridge`
-- `mn-distill`
-- `mn-review-collect`
-- `mn-zettelkasten`
 - `ob-area-audit`
 - `ob-capture-spark`
 - `ob-glossary`
@@ -21,7 +15,7 @@ Personal collection of Obsidian (`ob-*`), MarginNote (`mn-*`), routing (`ask-kno
 - `ob-theme-review`
 - `ob-topic-output`
 
-This repository intentionally excludes third-party skills (such as `mattpocock/skills`). External workflow nodes (`grilling`, `socratic-tutor`, `deep-research`) remain untouched upstream and are registered as `"source": "external"` in `skill-graph.json`.
+This repository intentionally excludes third-party skills (such as `mattpocock/skills`) and private bot-owned MarginNote skills (`mn-anki-reconcile`, `mn-audit`, `mn-bridge`, `mn-card-diagnose`, `mn-dissect`, `mn-distill`, `mn-review-collect`, `mn-search`, `mn-zettelkasten`). External workflow and private bot nodes (`grilling`, `socratic-tutor`, `deep-research`, and the 9 `mn-*` skills) are registered as `"source": "external"` in `skill-graph.json`.
 
 ## Governance & Authoring
 
@@ -66,8 +60,10 @@ Follow the full 6-step checklist in [`AUTHORING.md`](AUTHORING.md):
 ```bash
 cd ~/Developer/agent-skills
 # 1. Edit skills/ (or cp -R templates/skill skills/<new-skill>) and keep skill-graph.json / agents/openai.yaml / ask-knowledge / README.md in sync
-# 2. Sync to CC Switch runtime directory (pass skill names for targeted sync, or omit for all)
-./scripts/sync_to_cc_switch.sh [skill ...]
+# 2. Preview or sync to CC Switch runtime directory (explicit --all, --dry-run, or skill names required; add --create-missing for new skills)
+./scripts/sync_to_cc_switch.sh --dry-run
+./scripts/sync_to_cc_switch.sh <skill ...>          # targeted sync (add --create-missing for first sync of a new skill)
+./scripts/sync_to_cc_switch.sh --all                # full sync (also copies check_skills.py to CC Switch)
 # 3. Run fast check during iteration, full check (and optionally --ci) before commit
 python3 ~/Developer/agent-skills/check_skills.py --filter <skill>
 python3 ~/Developer/agent-skills/check_skills.py

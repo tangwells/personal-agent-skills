@@ -70,12 +70,12 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --root 
 | **明确项目行动项** | 已落地为具体工程或执行任务 | 对应 `04_Project/*.md` 的 `# 规划` |
 | **MN 结构债 / 原子巩固** | 局部修补 → `mn-zettelkasten`；跨根结构混乱 → `mn-audit`；单卡确实遗忘 → `mn-review-collect` | 对应 `mn-*` skill（不在本 skill 直接改写，可先记为 `[MN待办]`） |
 
-**常青晋级拍板**：若 `生长中` 主课题的核心 H2 主张至少经受 **2 轮独立对抗追问**（模式 A 压力测试或跨语境迁移），能清晰守住适用边界并回应边缘反例（L5 级微答辩，无阻塞核心主张成立的未解反例，外延开放问题可留存），向用户提议将 `状态` 晋级为 `常青` 并刷新 `更新:` 日期；严格保留既有 `publish` 字段，若该课题尚未设置 `publish`，可一并询问是否设为公开（`publish: true`）。须用户明确拍板，预览确认后写回 frontmatter 并回读。若本次直接写回的 `05_Study/` 笔记涉及 `publish: true`（含新增/取消），回读通过后**无需二次确认，直接自动执行**：
+**常青晋级拍板**：若 `生长中` 主课题的核心 H2 主张至少经受 **2 轮独立对抗追问**（模式 A 压力测试或跨语境迁移），能清晰守住适用边界并回应边缘反例（L5 级微答辩，无阻塞核心主张成立的未解反例，外延开放问题可留存），向用户提议将 `状态` 晋级为 `常青` 并刷新 `更新:` 日期；严格保留既有 `publish` 字段，若该课题尚未设置 `publish`，可一并询问是否设为公开（`publish: true`）。须用户明确拍板，预览确认后写回 frontmatter 并回读；回读通过后同步执行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py graduate --topic <S编号>` 完成 Weave 日常队列毕业退场（2099 `suspended`、`[L5/5 · 常青已毕业]`，取消 `+30d` 循环）。若本次直接写回的 `05_Study/` 笔记涉及 `publish: true`（含新增/取消），回读通过后**无需二次确认，直接自动执行**：
 
 ```sh
 python3 ~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py --notes <本次修改的05_Study文件路径...>
 ```
 
-发布成功则汇报 Actions 与网站链接；若失败或轮询超时，保留 Obsidian 写入不回滚，如实报错并给出手动重试命令（`cd /Users/twells/Projects/wells-digital-garden && npm run publish`）。
+发布成功则汇报 Actions 与网站链接；若失败或轮询超时，保留 Obsidian 写入不回滚，如实报错并给出手动重试命令（`cd ~/Developer/wells-digital-garden && npm run publish`）。
 
 **完成条件**：产出清单已完成边界分拣并经用户确认落盘去向（及获批的状态晋级已写回回读），常青课题正文与文末无过程性复习日志残留。

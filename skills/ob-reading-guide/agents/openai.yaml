@@ -1,5 +1,5 @@
 interface:
-  display_name: "OB 架构师阅读指引"
-  short_description: "生成或重构阅读指引，按现场问题查读哪页并反哺卡点"
+  display_name: "OB 衔接式阅读指引（问题↔知识）"
+  short_description: "生成/瘦身衔接式阅读指引，按现场问题查读哪页、卡点反哺与 05_Study 交棒"
 policy:
   allow_implicit_invocation: true

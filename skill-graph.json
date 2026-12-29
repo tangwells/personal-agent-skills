@@ -13,10 +13,12 @@
       ],
       "handoffs": [
         { "to": "mn-bridge", "context": "continue" },
+        { "to": "mn-dissect", "context": "continue" },
         { "to": "mn-distill", "context": "continue" },
         { "to": "mn-zettelkasten", "context": "continue" },
         { "to": "mn-audit", "context": "continue" },
         { "to": "mn-review-collect", "context": "continue" },
+        { "to": "mn-card-diagnose", "context": "continue" },
         { "to": "mn-anki-reconcile", "context": "continue" },
         { "to": "ob-capture-spark", "context": "continue" },
         { "to": "ob-hypothesis", "context": "continue" },
@@ -39,7 +41,7 @@
     },
     {
       "id": "mn-bridge",
-      "source": "repo",
+      "source": "external",
       "layer": "mn-infra",
       "invocation": "model",
       "writes": [],
@@ -53,7 +55,7 @@
     },
     {
       "id": "mn-distill",
-      "source": "repo",
+      "source": "external",
       "layer": "mn-ingest",
       "invocation": "user",
       "writes": [
@@ -77,7 +79,7 @@
     },
     {
       "id": "mn-zettelkasten",
-      "source": "repo",
+      "source": "external",
       "layer": "mn-ingest",
       "invocation": "user",
       "writes": [
@@ -103,7 +105,7 @@
     },
     {
       "id": "mn-audit",
-      "source": "repo",
+      "source": "external",
       "layer": "mn-ingest",
       "invocation": "user",
       "writes": [
@@ -126,7 +128,7 @@
     },
     {
       "id": "mn-review-collect",
-      "source": "repo",
+      "source": "external",
       "layer": "mn-review",
       "invocation": "user",
       "writes": [
@@ -148,7 +150,7 @@
     },
     {
       "id": "mn-anki-reconcile",
-      "source": "repo",
+      "source": "external",
       "layer": "mn-review",
       "invocation": "user",
       "writes": [
@@ -215,6 +217,60 @@
       }
     },
     {
+      "id": "mn-dissect",
+      "source": "external",
+      "layer": "mn-ingest",
+      "invocation": "user",
+      "writes": [
+        "MarginNote:学习集摘录与浅黄来源卡"
+      ],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-reading-guide", "context": "continue" },
+        { "to": "mn-distill", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini Neon",
+        "thinking": "medium-high",
+        "subagent": "mn-distill (per topic)"
+      }
+    },
+    {
+      "id": "mn-card-diagnose",
+      "source": "external",
+      "layer": "mn-review",
+      "invocation": "user",
+      "writes": [
+        "MarginNote:闪卡重构/删冗余卡"
+      ],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "ob-topic-output", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini Neon / Helium",
+        "thinking": "medium",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "mn-search",
+      "source": "external",
+      "in_router": false,
+      "layer": "mn-infra",
+      "invocation": "model",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [
+        { "to": "mn-dissect", "context": "continue" }
+      ],
+      "model_tier": {
+        "primary": "Gemini Helium",
+        "thinking": "low",
+        "subagent": "none"
+      }
+    },
+    {
       "id": "ob-reading-guide",
       "source": "repo",
       "layer": "ob-synthesis",
@@ -223,7 +279,7 @@
         "07_Resource/Personal/"
       ],
       "owns_specs": [
-        "references/architect-template.md"
+        "references/bridge-template.md"
       ],
       "handoffs": [
         { "to": "deep-research", "context": "continue" },

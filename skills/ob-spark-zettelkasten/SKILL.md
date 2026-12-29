@@ -15,7 +15,7 @@ argument-hint: "待整理的孤立闪念或子脉络上下文包（含 根节点
 - **写权边界**：**Obsidian Vault 全程绝对只读**（`writes: []`）。严禁新建、编辑、移动或删除任何个人知识库文件（如 `06_日志/`、`03_Area/`、`04_Project/`、`05_Study/`、`07_Resource/`、`08_假设/` 等）；所有知识库落地修改均交由 `orca-sparktree` 展示勾选卡片，经主人确认后由五道门禁安全引擎执行。仅允许按下方「私有回传文件（`replyFilePath`）协议」将 `.md` 回传文件写入封闭白名单（生产 `~/.local/state/orca-sparktree/replies/<dispatchId>.md` 或自动化测试受控前缀 `$TMPDIR/orca-sparktree-replies-*/<dispatchId>.md`、`/tmp/orca-sparktree-replies-*/<dispatchId>.md`，绝不在 Vault 内）。
 - **外部规范指针**：
   - 跨网阶段边界与术语规则 → `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`
-  - 关系建链与「支持」三门槛方法论参照 → `~/.gemini/config/skills/mn-zettelkasten/SKILL.md`（闪念树精简为五类关系，不含 `上下位` 与 `组成`）
+  - 关系建链与「支持」三门槛方法论参照 → `MN与Anki负责人` 私有技能 `mn-zettelkasten`（闪念树精简为五类关系，不含 `上下位` 与 `组成`）
 
 ## 主流程
 

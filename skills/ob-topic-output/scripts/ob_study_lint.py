@@ -27,10 +27,21 @@ FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 WIKILINK_NON_EMBED_RE = re.compile(r"(?<!!)\[\[([^\]]+)\]\]")
 EMBED_MN_IMG_RE = re.compile(r"!\[\[(mn_[^\]|]+?)(?:\|[^\]]+)?\]\]")
+PREREAD_SVG_NAME_RE = re.compile(r"^preread_[A-Za-z0-9._-]+_[A-Za-z0-9._-]+\.svg$")
+PREREAD_SLUG_OR_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+EMBED_PREREAD_SVG_RE = re.compile(
+    r"!\[\[(preread_[A-Za-z0-9._-]+_[A-Za-z0-9._-]+\.svg)(?:[|#][^\]]+)?\]\]"
+)
+MD_IMG_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+EMBED_ANY_IMG_RE = re.compile(r"!\[\[([^\]|#]+?)(?:[|#][^\]]+)?\]\]")
+TEMP_PATH_LEAK_RE = re.compile(r"(?:\.local/state/)?knowledge-(?:jobs|qa/prereads)/")
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 STUDY_STEM_RE = re.compile(r"^(?:S\d+Q\d+_\d+|S编号)$")
+VALID_STATUSES = frozenset({"雏形", "生长中", "常青"})
+AVOID_SPLIT_RE = re.compile(r"[、,，;；/]+")
+AVOID_PLACEHOLDERS = frozenset({"", "无", "-", "—", "暂无", "none", "n/a"})
 ATTACHMENT_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf")
 OPEN_Q_BULLET_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
 BULLET_OR_NUM_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+)")
@@ -39,6 +50,196 @@ WIKILINK_ALIAS_RE = re.compile(r"(?<!!)\[\[[^\]|]+\|([^\]]+)\]\]")
 WIKILINK_PLAIN_RE = re.compile(r"(?<!!)\[\[([^\]]+)\]\]")
 INLINE_DISPLAY_MATH_RE = re.compile(r"\$\$[^$]+\$\$")
 IMAGE_CAPTION_RE = re.compile(r"^\*图[：:]")
+NESTED_LIST_SPACE_INDENT_RE = re.compile(r"^( +)(?:[-*+]|\d+\.)\s+")
+TOP_LIST_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
+TAB_LIST_RE = re.compile(r"^\t+(?:[-*+]|\d+\.)\s+")
+HR_LINE_RE = re.compile(r"^(?:[-*]\s*){3,}$")
+EXCLUDED_CORE_H2_RE = re.compile(
+    r"^(?:开放问题|参考资料|相关笔记|延伸阅读|变更记录|版本记录)(?:$|[\s:：,，;；(（\[【\-—–·、])"
+)
+WAIVER_H2_RE = re.compile(r"\bh2\s*[:=]\s*(\d+)\b", re.IGNORECASE)
+WAIVER_CHARS_RE = re.compile(r"\bchars\s*[:=]\s*(\d+)\b", re.IGNORECASE)
+WAIVER_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+WAIVER_INLINE_PAIR_RE = re.compile(
+    r"""([A-Za-z0-9_\-\u4e00-\u9fff]+)\s*:\s*("[^"]*"|'[^']*'|[^,}]+)"""
+)
+BLOAT_STATUSES = frozenset({"生长中", "常青"})
+
+
+def is_excluded_core_h2(heading_text: str) -> bool:
+    """Return True if an H2 heading is a non-core boilerplate section excluded from bloat counts."""
+    return bool(EXCLUDED_CORE_H2_RE.match((heading_text or "").strip()))
+
+
+def _normalize_waiver_mapping(raw_map: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    if not raw_map:
+        return None
+
+    def _to_int(val: str) -> Optional[int]:
+        s = strip_quotes(val).strip()
+        return int(s) if s.isdigit() else None
+
+    base_h2 = _to_int(raw_map.get("h2") or raw_map.get("base_h2") or "")
+    base_chars = _to_int(raw_map.get("chars") or raw_map.get("base_chars") or "")
+    reason = strip_quotes(raw_map.get("reason") or "")
+    date_str = strip_quotes(raw_map.get("date") or "")
+    return {
+        "reason": reason,
+        "base_h2": base_h2,
+        "base_chars": base_chars,
+        "date": date_str,
+    }
+
+
+def parse_split_waiver_value(raw_val: str) -> Optional[Dict[str, Any]]:
+    """Parse single-line string or inline YAML mapping split_waiver value."""
+    cleaned = strip_quotes(raw_val).strip()
+    if not cleaned or cleaned.lower() in ("null", "none", "~"):
+        return None
+
+    if cleaned.startswith("{") and cleaned.endswith("}"):
+        inner = cleaned[1:-1].strip()
+        raw_map: Dict[str, str] = {}
+        for m in WAIVER_INLINE_PAIR_RE.finditer(inner):
+            raw_map[m.group(1).strip().lower()] = strip_quotes(m.group(2).strip())
+        return _normalize_waiver_mapping(raw_map)
+
+    hm = WAIVER_H2_RE.search(cleaned)
+    cm = WAIVER_CHARS_RE.search(cleaned)
+    dm = WAIVER_DATE_RE.search(cleaned)
+    base_h2 = int(hm.group(1)) if hm else None
+    base_chars = int(cm.group(1)) if cm else None
+    date_str = dm.group(1) if dm else ""
+    reason = re.sub(
+        r"\s*[（(][^()（）]*(?:h2|chars)\s*[:=][^()（）]*[）)]\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+    if not reason:
+        reason = cleaned
+    return {
+        "reason": reason,
+        "base_h2": base_h2,
+        "base_chars": base_chars,
+        "date": date_str,
+    }
+
+
+def _frontmatter_line_offset(text: str) -> int:
+    """Return number of lines occupied by YAML frontmatter (including --- delimiters)."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return 0
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            return idx + 1
+    return 0
+
+
+def find_nested_list_indent_issues(
+    body: str,
+    stem: str,
+    rel_path: str,
+    line_offset: int = 0,
+) -> List[Dict[str, Any]]:
+    """Detect body nested list items indented with pure spaces not divisible by 4.
+
+    Skips fenced code blocks, display math blocks ($$), blockquotes (>), tables (|),
+    horizontal rules, tab-indented lists, and likely indented code blocks.
+    """
+    issues: List[Dict[str, Any]] = []
+    in_fence = False
+    in_display_math = False
+    in_list = False
+    in_indented_code = False
+    prev_blank = True
+
+    for lineno, raw_line in enumerate(body.splitlines(), 1):
+        if FENCE_RE.match(raw_line):
+            in_fence = not in_fence
+            in_indented_code = False
+            prev_blank = False
+            continue
+        if in_fence:
+            continue
+
+        stripped = raw_line.strip()
+        if not stripped:
+            prev_blank = True
+            continue
+
+        if stripped == "$$":
+            in_display_math = not in_display_math
+            in_list = False
+            in_indented_code = False
+            prev_blank = False
+            continue
+        if in_display_math:
+            continue
+        if stripped.startswith("$$") and stripped.endswith("$$") and len(stripped) >= 4:
+            in_list = False
+            in_indented_code = False
+            prev_blank = False
+            continue
+
+        if stripped.startswith(">") or stripped.startswith("|"):
+            in_list = False
+            in_indented_code = False
+            prev_blank = False
+            continue
+
+        if TOP_LIST_RE.match(raw_line):
+            in_list = True
+            in_indented_code = False
+            prev_blank = False
+            continue
+
+        if TAB_LIST_RE.match(raw_line):
+            in_list = True
+            in_indented_code = False
+            prev_blank = False
+            continue
+
+        m = NESTED_LIST_SPACE_INDENT_RE.match(raw_line)
+        if m:
+            indent = len(m.group(1))
+            if HR_LINE_RE.match(stripped):
+                prev_blank = False
+                continue
+            if indent >= 4 and not in_list and (prev_blank or in_indented_code):
+                in_indented_code = True
+                prev_blank = False
+                continue
+            if indent > 0 and indent % 4 != 0:
+                issues.append(
+                    {
+                        "stem": stem,
+                        "rel_path": rel_path,
+                        "line": line_offset + lineno,
+                        "indent": indent,
+                        "sample": stripped[:60],
+                        "message": "正文嵌套列表须用 4 空格或 1 Tab",
+                    }
+                )
+            in_list = True
+            in_indented_code = False
+            prev_blank = False
+            continue
+
+        if raw_line.startswith(" ") or raw_line.startswith("\t"):
+            leading_spaces = len(raw_line) - len(raw_line.lstrip(" "))
+            if leading_spaces >= 4 and not in_list and (prev_blank or in_indented_code):
+                in_indented_code = True
+            prev_blank = False
+            continue
+
+        # Plain non-indented non-list line resets list/code context
+        in_list = False
+        in_indented_code = False
+        prev_blank = False
+
+    return issues
 
 
 def is_in_parentheses(line: str, start: int, end: int) -> bool:
@@ -87,6 +288,7 @@ def parse_study_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
         "has_legacy_dates": False,
         "publish": None,
         "weave_reading_id": "",
+        "split_waiver": None,
     }
     if not lines or lines[0].strip() != "---":
         return empty_meta, text
@@ -108,11 +310,18 @@ def parse_study_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
 
     list_keys = {"tags", "aliases", "mn_roots"}
     current_key: Optional[str] = None
+    raw_waiver_map: Optional[Dict[str, str]] = None
     has_cn_status = False
 
     for raw in fm_lines:
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            continue
+
+        if current_key == "split_waiver" and raw[:1] in (" ", "\t"):
+            nm = re.match(r"^\s+([A-Za-z0-9_\-\u4e00-\u9fff]+)\s*:\s*(.*)$", raw)
+            if nm and raw_waiver_map is not None:
+                raw_waiver_map[nm.group(1).strip().lower()] = strip_quotes(nm.group(2).strip())
             continue
 
         if re.match(r"^-\s*", raw.lstrip()) and current_key in list_keys:
@@ -153,6 +362,13 @@ def parse_study_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
             meta["publish"] = parse_bool(val)
         elif key == "weave-reading-id":
             meta["weave_reading_id"] = strip_quotes(val)
+        elif key == "split_waiver":
+            if not val:
+                current_key = "split_waiver"
+                raw_waiver_map = {}
+            else:
+                meta["split_waiver"] = parse_split_waiver_value(val)
+                raw_waiver_map = None
         elif key in list_keys:
             current_key = key
             if not val:
@@ -179,6 +395,9 @@ def parse_study_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
                     meta[key].append(cleaned)
                 current_key = None
 
+    if raw_waiver_map is not None:
+        meta["split_waiver"] = _normalize_waiver_mapping(raw_waiver_map)
+
     return meta, body
 
 
@@ -198,6 +417,8 @@ def extract_body_details(body: str) -> Dict[str, Any]:
     wikilinks: List[str] = []
     parenthetical_wikilinks: List[str] = []
     mn_embeds: List[str] = []
+    preread_embeds: List[str] = []
+    temp_path_leaks: List[Dict[str, Any]] = []
     fn_refs: List[str] = []
     fn_defs: List[str] = []
     open_questions: List[str] = []
@@ -209,7 +430,7 @@ def extract_body_details(body: str) -> Dict[str, Any]:
     in_open_q = False
     in_footnotes = False
 
-    for raw_line in body.splitlines():
+    for lineno, raw_line in enumerate(body.splitlines(), 1):
         if FENCE_RE.match(raw_line):
             in_fence = not in_fence
             continue
@@ -256,6 +477,24 @@ def extract_body_details(body: str) -> Dict[str, Any]:
         for im in EMBED_MN_IMG_RE.findall(line_no_code):
             mn_embeds.append(Path(im.strip()).name)
 
+        for pm in EMBED_PREREAD_SVG_RE.findall(line_no_code):
+            preread_embeds.append(Path(pm.strip()).name)
+
+        for raw_emb in EMBED_ANY_IMG_RE.findall(line_no_code):
+            emb_target = raw_emb.strip()
+            if TEMP_PATH_LEAK_RE.search(emb_target):
+                temp_path_leaks.append({"line": lineno, "target": emb_target})
+
+        for raw_md_img in MD_IMG_LINK_RE.findall(line_no_code):
+            md_target = raw_md_img.strip().split()[0].strip("<>") if raw_md_img.strip() else ""
+            if not md_target:
+                continue
+            if TEMP_PATH_LEAK_RE.search(md_target):
+                temp_path_leaks.append({"line": lineno, "target": md_target})
+            base_name = Path(md_target).name
+            if PREREAD_SVG_NAME_RE.match(base_name):
+                preread_embeds.append(base_name)
+
         dm = FOOTNOTE_DEF_RE.match(raw_line)
         if dm:
             fn_defs.append(dm.group(1).strip())
@@ -293,6 +532,8 @@ def extract_body_details(body: str) -> Dict[str, Any]:
         "wikilinks": wikilinks,
         "parenthetical_wikilinks": parenthetical_wikilinks,
         "mn_embeds": mn_embeds,
+        "preread_embeds": preread_embeds,
+        "temp_path_leaks": temp_path_leaks,
         "fn_refs": fn_refs,
         "fn_defs": fn_defs,
         "open_questions": open_questions,
@@ -309,6 +550,27 @@ def classify_open_question(text: str) -> str:
     if "材料缺口" in text:
         return "material_gap"
     return "other"
+
+
+def collect_preread_attachment_usage(vault: Path, preread_filenames: Set[str]) -> Set[str]:
+    """Return subset of preread_*.svg filenames referenced in 05_Study/*.md."""
+    if not preread_filenames:
+        return set()
+    used: Set[str] = set()
+    study_dir = vault / "05_Study"
+    if not study_dir.is_dir():
+        return used
+    for md_path in study_dir.glob("*.md"):
+        try:
+            content = md_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for fname in preread_filenames:
+            if fname not in used and fname in content:
+                used.add(fname)
+        if len(used) == len(preread_filenames):
+            return used
+    return used
 
 
 def collect_mn_attachment_usage(vault: Path, mn_filenames: Set[str]) -> Set[str]:
@@ -334,6 +596,89 @@ def collect_mn_attachment_usage(vault: Path, mn_filenames: Set[str]) -> Set[str]
     return used
 
 
+def parse_glossary_avoid_entries(vault: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Read-only scan of 07_Resource/术语/**/GLOSSARY.md for _Avoid_ terms.
+
+    Returns (display_summary_list, flat_avoid_rules_list).
+    Silently returns ([], []) when glossary directory is absent.
+    """
+    glossary_avoid: List[Dict[str, Any]] = []
+    avoid_rules: List[Dict[str, str]] = []
+    glossary_root = vault / "07_Resource" / "术语"
+    if not glossary_root.is_dir():
+        return glossary_avoid, avoid_rules
+
+    for gpath in sorted(glossary_root.rglob("GLOSSARY.md")):
+        try:
+            gtext = gpath.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        rel_path = gpath.relative_to(vault).as_posix()
+        avoid_pairs = []
+        cur_term = ""
+        for gline in gtext.splitlines():
+            tm = re.match(r"^\*\*([^*]+)\*\*", gline.strip())
+            if tm:
+                cur_term = tm.group(1).strip()
+                continue
+            am = re.match(r"^_Avoid_\s*[:：]\s*(.+)$", gline.strip())
+            if am and cur_term:
+                raw_avoid = am.group(1).strip()
+                avoid_pairs.append(f"{cur_term} (避: {raw_avoid})")
+                for part in AVOID_SPLIT_RE.split(raw_avoid):
+                    word = strip_quotes(part.strip()).strip("`")
+                    if word and word.lower() not in AVOID_PLACEHOLDERS:
+                        avoid_rules.append(
+                            {
+                                "term": cur_term,
+                                "avoid_word": word,
+                                "source": rel_path,
+                            }
+                        )
+        if avoid_pairs:
+            glossary_avoid.append(
+                {
+                    "rel_path": rel_path,
+                    "entries": avoid_pairs,
+                }
+            )
+    return glossary_avoid, avoid_rules
+
+
+def _strip_fenced_and_inline_code(text: str) -> str:
+    """Return text with fenced code blocks and inline code spans removed."""
+    out_lines: List[str] = []
+    in_fence = False
+    for raw_line in text.splitlines():
+        if FENCE_RE.match(raw_line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        out_lines.append(INLINE_CODE_RE.sub("", raw_line))
+    return "\n".join(out_lines)
+
+
+def find_glossary_avoid_hits(body: str, avoid_rules: Sequence[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Find _Avoid_ forbidden words present in note body (outside code blocks/spans)."""
+    if not avoid_rules:
+        return []
+    cleaned = _strip_fenced_and_inline_code(body)
+    if not cleaned:
+        return []
+    hits: List[Dict[str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
+    for rule in avoid_rules:
+        word = rule["avoid_word"]
+        pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])", re.IGNORECASE)
+        if pat.search(cleaned):
+            key = (rule["term"], word)
+            if key not in seen:
+                seen.add(key)
+                hits.append(dict(rule))
+    return hits
+
+
 def lint_vault(
     vault: Path,
     max_roots: int = 5,
@@ -343,6 +688,10 @@ def lint_vault(
     max_sentence_len: int = 120,
     max_fn_density: float = 10.0,
     min_dense_footnotes: int = 10,
+    warn_h2: int = 5,
+    red_h2: int = 7,
+    warn_chars: int = 7000,
+    red_chars: int = 10000,
     today: Optional[dt.date] = None,
 ) -> Dict[str, Any]:
     ref_today = today or dt.date.today()
@@ -372,8 +721,12 @@ def lint_vault(
                 "title": display_title,
                 "meta": meta,
                 "details": details,
+                "body": body,
+                "fm_line_offset": _frontmatter_line_offset(text),
             }
         )
+
+    glossary_avoid, avoid_rules = parse_glossary_avoid_entries(vault)
 
     study_stems = set(headings_by_stem.keys())
     status_counts: Dict[str, int] = collections.Counter()
@@ -383,6 +736,11 @@ def lint_vault(
 
     missing_area_tag: List[Dict[str, str]] = []
     legacy_or_missing_status: List[Dict[str, Any]] = []
+    invalid_status: List[Dict[str, str]] = []
+    missing_mn_footnotes: List[Dict[str, str]] = []
+    missing_open_questions: List[Dict[str, str]] = []
+    glossary_avoid_hits: List[Dict[str, str]] = []
+    nested_list_indent_issues: List[Dict[str, Any]] = []
     stub_in_weave: List[Dict[str, str]] = []
     overwide_mn_roots: List[Dict[str, Any]] = []
 
@@ -393,6 +751,8 @@ def lint_vault(
     orphan_footnote_defs: List[Dict[str, Any]] = []
     long_h2_headings: List[Dict[str, Any]] = []
     missing_mn_images: List[Dict[str, str]] = []
+    missing_preread_images: List[Dict[str, str]] = []
+    temp_path_leaks: List[Dict[str, Any]] = []
 
     out_edges: Dict[str, Set[str]] = {s: set() for s in study_stems}
     in_edges: Dict[str, Set[str]] = {s: set() for s in study_stems}
@@ -402,6 +762,9 @@ def lint_vault(
     parenthetical_link_notes: List[Dict[str, Any]] = []
     long_sentence_notes: List[Dict[str, Any]] = []
     dense_footnote_notes: List[Dict[str, Any]] = []
+    bloat_red: List[Dict[str, Any]] = []
+    bloat_yellow: List[Dict[str, Any]] = []
+    bloat_waived: List[Dict[str, Any]] = []
 
     open_questions: Dict[str, List[Dict[str, str]]] = {
         "mn_todo": [],
@@ -412,10 +775,15 @@ def lint_vault(
 
     img_dir = vault / "01_附件" / "image"
     mn_files_on_disk: Set[str] = set()
+    preread_files_on_disk: Set[str] = set()
     if img_dir.is_dir():
         for p in img_dir.iterdir():
-            if p.is_file() and p.name.startswith("mn_"):
+            if not p.is_file():
+                continue
+            if p.name.startswith("mn_"):
                 mn_files_on_disk.add(p.name)
+            elif PREREAD_SVG_NAME_RE.match(p.name):
+                preread_files_on_disk.add(p.name)
 
     for note in notes:
         stem = note["stem"]
@@ -447,6 +815,48 @@ def lint_vault(
                     "has_legacy_dates": meta["has_legacy_dates"],
                 }
             )
+
+        if meta["status"] and meta["status"] not in VALID_STATUSES:
+            invalid_status.append(
+                {
+                    "stem": stem,
+                    "title": title,
+                    "rel_path": rel_path,
+                    "status": meta["status"],
+                }
+            )
+
+        if meta["status"] in ("生长中", "常青"):
+            body_no_code = _strip_fenced_and_inline_code(note["body"])
+            if not sync_check.MN_LINK_RE.search(body_no_code):
+                missing_mn_footnotes.append(
+                    {"stem": stem, "title": title, "rel_path": rel_path, "status": meta["status"]}
+                )
+            if not any(h["level"] == 2 and h["text"] == "开放问题" for h in details["headings"]):
+                missing_open_questions.append(
+                    {"stem": stem, "title": title, "rel_path": rel_path, "status": meta["status"]}
+                )
+
+        for hit in find_glossary_avoid_hits(note["body"], avoid_rules):
+            glossary_avoid_hits.append(
+                {
+                    "stem": stem,
+                    "title": title,
+                    "rel_path": rel_path,
+                    "term": hit["term"],
+                    "avoid_word": hit["avoid_word"],
+                    "source": hit["source"],
+                }
+            )
+
+        nested_list_indent_issues.extend(
+            find_nested_list_indent_issues(
+                note["body"],
+                stem=stem,
+                rel_path=rel_path,
+                line_offset=note.get("fm_line_offset", 0),
+            )
+        )
 
         if meta["status"] == "雏形":
             if meta["weave_reading_id"]:
@@ -546,6 +956,23 @@ def lint_vault(
             if fname not in mn_files_on_disk:
                 missing_mn_images.append({"stem": stem, "filename": fname})
 
+        # Embedded preread_<slug>_<vid>.svg existence check
+        for fname in sorted(set(details["preread_embeds"])):
+            if fname not in preread_files_on_disk:
+                missing_preread_images.append({"stem": stem, "filename": fname})
+
+        # Temp/external path leak check in image embeds/links
+        fm_off = note.get("fm_line_offset", 0)
+        for leak in details["temp_path_leaks"]:
+            temp_path_leaks.append(
+                {
+                    "stem": stem,
+                    "rel_path": rel_path,
+                    "line": fm_off + leak["line"],
+                    "target": leak["target"],
+                }
+            )
+
         # Open questions
         for item_text in details["open_questions"]:
             cat = classify_open_question(item_text)
@@ -557,6 +984,79 @@ def lint_vault(
                     "text": item_text,
                 }
             )
+
+        # Bloat detection (only 生长中 / 常青)
+        if meta["status"] in BLOAT_STATUSES:
+            h2_list = [
+                h["text"]
+                for h in details["headings"]
+                if h["level"] == 2 and not is_excluded_core_h2(h["text"])
+            ]
+            h2_core = len(h2_list)
+            body_chars = len(note["body"].strip())
+            mn_roots_count = len(meta["mn_roots"])
+
+            reasons: List[str] = []
+            if h2_core >= red_h2:
+                reasons.append(f"核心 H2 {h2_core} 条 ≥ 红灯阈值 {red_h2}")
+            elif h2_core >= warn_h2:
+                reasons.append(f"核心 H2 {h2_core} 条 ≥ 黄灯阈值 {warn_h2}")
+            if body_chars >= red_chars:
+                reasons.append(f"正文 {body_chars} 字 ≥ 红灯阈值 {red_chars}")
+            elif body_chars >= warn_chars:
+                reasons.append(f"正文 {body_chars} 字 ≥ 黄灯阈值 {warn_chars}")
+            if mn_roots_count > max_roots:
+                reasons.append(f"mn_roots {mn_roots_count} 个 > 阈值 {max_roots}")
+
+            if h2_core >= red_h2 or body_chars >= red_chars:
+                raw_level = "red"
+            elif h2_core >= warn_h2 or body_chars >= warn_chars or mn_roots_count > max_roots:
+                raw_level = "yellow"
+            else:
+                raw_level = "ok"
+
+            if raw_level in ("red", "yellow"):
+                waiver = meta.get("split_waiver")
+                waiver_expired = False
+                is_waived = False
+                if isinstance(waiver, dict):
+                    base_h2 = waiver.get("base_h2")
+                    base_chars = waiver.get("base_chars")
+                    if base_h2 is not None and base_chars is not None:
+                        chars_limit = int(base_chars * 1.3)
+                        if h2_core < base_h2 + 2 and body_chars < chars_limit:
+                            is_waived = True
+                        else:
+                            waiver_expired = True
+                            exp_parts: List[str] = []
+                            if h2_core >= base_h2 + 2:
+                                exp_parts.append(f"核心 H2 {h2_core} ≥ 基线 {base_h2}+2")
+                            if body_chars >= chars_limit:
+                                exp_parts.append(f"正文 {body_chars} ≥ 基线 {base_chars}×1.3={chars_limit}")
+                            reasons.append("split_waiver 已失效（" + "；".join(exp_parts) + "）")
+
+                bloat_entry: Dict[str, Any] = {
+                    "stem": stem,
+                    "title": title,
+                    "rel_path": rel_path,
+                    "status": meta["status"],
+                    "level": raw_level,
+                    "h2_core": h2_core,
+                    "body_chars": body_chars,
+                    "mn_roots_count": mn_roots_count,
+                    "h2_list": h2_list,
+                    "reasons": reasons,
+                    "waiver_expired": waiver_expired,
+                }
+                if isinstance(waiver, dict):
+                    bloat_entry["waiver"] = dict(waiver)
+
+                if is_waived:
+                    bloat_waived.append(bloat_entry)
+                elif raw_level == "red":
+                    bloat_red.append(bloat_entry)
+                else:
+                    bloat_yellow.append(bloat_entry)
 
         # Prose & link quality signals (advisory)
         note_paren_count = 0
@@ -649,6 +1149,9 @@ def lint_vault(
     long_sentence_notes.sort(key=lambda x: (-x["max_len"], x["stem"]))
     dense_footnote_notes.sort(key=lambda x: (-x["density_per_1k"], x["stem"]))
     asymmetric_hubs.sort(key=lambda x: (-x["unreciprocated_in"], -x["in_degree"], x["stem"]))
+    bloat_red.sort(key=lambda x: (-x["h2_core"], -x["body_chars"], x["stem"]))
+    bloat_yellow.sort(key=lambda x: (-x["h2_core"], -x["body_chars"], x["stem"]))
+    bloat_waived.sort(key=lambda x: (-x["h2_core"], -x["body_chars"], x["stem"]))
 
     shared_mn_roots = [
         {"root_id": rid, "studies": stems}
@@ -658,6 +1161,9 @@ def lint_vault(
 
     used_mn_files = collect_mn_attachment_usage(vault, mn_files_on_disk)
     orphan_mn_images = sorted(mn_files_on_disk - used_mn_files)
+
+    used_preread_files = collect_preread_attachment_usage(vault, preread_files_on_disk)
+    orphan_preread_images = sorted(preread_files_on_disk - used_preread_files)
 
     doing_queue.sort(
         key=lambda x: (
@@ -696,33 +1202,6 @@ def lint_vault(
                 max_seq = max(max_seq, int(tail))
     next_study_id = f"{q_prefix}{max_seq + 1:03d}"
 
-    # Glossary _Avoid_ summary (read-only)
-    glossary_avoid: List[Dict[str, Any]] = []
-    glossary_root = vault / "07_Resource" / "术语"
-    if glossary_root.is_dir():
-        for gpath in sorted(glossary_root.rglob("GLOSSARY.md")):
-            try:
-                gtext = gpath.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            avoid_pairs = []
-            cur_term = ""
-            for gline in gtext.splitlines():
-                tm = re.match(r"^\*\*([^*]+)\*\*", gline.strip())
-                if tm:
-                    cur_term = tm.group(1).strip()
-                    continue
-                am = re.match(r"^_Avoid_\s*[:：]\s*(.+)$", gline.strip())
-                if am and cur_term:
-                    avoid_pairs.append(f"{cur_term} (避: {am.group(1).strip()})")
-            if avoid_pairs:
-                glossary_avoid.append(
-                    {
-                        "rel_path": gpath.relative_to(vault).as_posix(),
-                        "entries": avoid_pairs,
-                    }
-                )
-
     return {
         "vault": str(vault),
         "today": ref_today.isoformat(),
@@ -735,6 +1214,10 @@ def lint_vault(
             "max_sentence_len": max_sentence_len,
             "max_fn_density": max_fn_density,
             "min_dense_footnotes": min_dense_footnotes,
+            "warn_h2": warn_h2,
+            "red_h2": red_h2,
+            "warn_chars": warn_chars,
+            "red_chars": red_chars,
         },
         "summary": {
             "total_notes": len(notes),
@@ -752,6 +1235,11 @@ def lint_vault(
         "issues": {
             "missing_area_tag": missing_area_tag,
             "legacy_or_missing_status": legacy_or_missing_status,
+            "invalid_status": invalid_status,
+            "missing_mn_footnotes": missing_mn_footnotes,
+            "missing_open_questions": missing_open_questions,
+            "glossary_avoid_hits": glossary_avoid_hits,
+            "nested_list_indent_issues": nested_list_indent_issues,
             "stub_in_weave": stub_in_weave,
             "overwide_mn_roots": overwide_mn_roots,
             "shared_mn_roots": shared_mn_roots,
@@ -762,6 +1250,9 @@ def lint_vault(
             "orphan_footnote_defs": orphan_footnote_defs,
             "missing_mn_images": missing_mn_images,
             "orphan_mn_images": orphan_mn_images,
+            "missing_preread_images": missing_preread_images,
+            "orphan_preread_images": orphan_preread_images,
+            "temp_path_leaks": temp_path_leaks,
             "long_h2_headings": long_h2_headings,
         },
         "quality": {
@@ -781,11 +1272,63 @@ def lint_vault(
             "long_sentence_notes": long_sentence_notes,
             "dense_footnote_notes": dense_footnote_notes,
         },
+        "bloat": {
+            "red": bloat_red,
+            "yellow": bloat_yellow,
+            "waived": bloat_waived,
+        },
         "open_questions": open_questions,
     }
 
 
+def _render_bloat_section(report: Dict[str, Any], *, show_when_clean: bool) -> List[str]:
+    bloat = report.get("bloat") or {"red": [], "yellow": [], "waived": []}
+    red = bloat.get("red") or []
+    yellow = bloat.get("yellow") or []
+    waived = bloat.get("waived") or []
+    if not red and not yellow and not show_when_clean:
+        return []
+
+    th = report.get("thresholds") or {}
+    lines: List[str] = ["### 课题膨胀诊断"]
+    if not red and not yellow:
+        waived_note = f"（免打扰豁免 {len(waived)} 篇）" if waived else ""
+        lines.append(f"- 全部在阈值内（绿灯{waived_note}）。")
+        lines.append("")
+        return lines
+
+    lines.append(
+        f"- 阈值：黄灯 H2≥{th.get('warn_h2', 5)} / 正文≥{th.get('warn_chars', 7000)}字 / mn_roots>{th.get('max_roots', 5)}"
+        f"｜红灯 H2≥{th.get('red_h2', 7)} / 正文≥{th.get('red_chars', 10000)}字"
+        f"｜结果：红灯 {len(red)}、黄灯 {len(yellow)}"
+        + (f"、豁免 {len(waived)}" if waived else "")
+    )
+    for item in red:
+        exp = " **[豁免已失效]**" if item.get("waiver_expired") else ""
+        reasons_txt = "；".join(item.get("reasons") or [])
+        lines.append(
+            f"- [红灯] `{item['stem']}` {item['title']}（`{item['status']}`｜H2:{item['h2_core']}｜{item['body_chars']}字｜roots:{item['mn_roots_count']}）{exp}：{reasons_txt}"
+        )
+    for item in yellow:
+        exp = " **[豁免已失效]**" if item.get("waiver_expired") else ""
+        reasons_txt = "；".join(item.get("reasons") or [])
+        lines.append(
+            f"- [黄灯] `{item['stem']}` {item['title']}（`{item['status']}`｜H2:{item['h2_core']}｜{item['body_chars']}字｜roots:{item['mn_roots_count']}）{exp}：{reasons_txt}"
+        )
+    if waived and show_when_clean:
+        lines.append(
+            "- 免打扰豁免："
+            + "、".join(f"`{x['stem']}`(H2:{x['h2_core']}/{x['body_chars']}字)" for x in waived)
+        )
+    lines.append("")
+    return lines
+
+
 def render_markdown(report: Dict[str, Any], only: str = "all") -> str:
+    if only == "bloat":
+        bloat_lines = _render_bloat_section(report, show_when_clean=True)
+        return "\n".join(bloat_lines)
+
     if only == "index":
         lines: List[str] = [
             f"## 05_Study 紧凑索引（共 {report['summary']['total_notes']} 篇｜下一可用编号：`{report.get('next_study_id', '')}`）",
@@ -889,6 +1432,37 @@ def render_markdown(report: Dict[str, Any], only: str = "all") -> str:
                 f"- 缺失 `状态` 或仍含旧时间字段（{len(iss['legacy_or_missing_status'])}）："
                 + "、".join(f"`{x['stem']}`" for x in iss["legacy_or_missing_status"])
             )
+        if iss.get("invalid_status"):
+            lines.append(
+                f"- [阻塞] 非法 `状态` 值（{len(iss['invalid_status'])}）："
+                + "；".join(f"`{x['stem']}`(`{x['status']}`)" for x in iss["invalid_status"])
+            )
+        if iss.get("missing_mn_footnotes"):
+            lines.append(
+                f"- [阻塞] `生长中`/`常青` 缺少有效 `marginnote4app://` 溯源（{len(iss['missing_mn_footnotes'])}）："
+                + "、".join(f"`{x['stem']}`" for x in iss["missing_mn_footnotes"])
+            )
+        if iss.get("missing_open_questions"):
+            lines.append(
+                f"- [阻塞] `生长中`/`常青` 缺少 `## 开放问题`（{len(iss['missing_open_questions'])}）："
+                + "、".join(f"`{x['stem']}`" for x in iss["missing_open_questions"])
+            )
+        if iss.get("glossary_avoid_hits"):
+            lines.append(
+                f"- [阻塞] 正文命中术语禁用词 `_Avoid_`（{len(iss['glossary_avoid_hits'])}）："
+                + "；".join(
+                    f"`{x['stem']}`(「{x['avoid_word']}」→`{x['term']}`)"
+                    for x in iss["glossary_avoid_hits"]
+                )
+            )
+        if iss.get("nested_list_indent_issues"):
+            lines.append(
+                f"- [阻塞] 正文嵌套列表缩进违规（{len(iss['nested_list_indent_issues'])} 处，须用 4 空格或 1 Tab）："
+                + "；".join(
+                    f"`{x['stem']}:L{x['line']}`({x['indent']}空格)"
+                    for x in iss["nested_list_indent_issues"]
+                )
+            )
         if iss["stub_in_weave"]:
             lines.append(
                 f"- `雏形` 却加入 Weave（{len(iss['stub_in_weave'])}）："
@@ -939,9 +1513,24 @@ def render_markdown(report: Dict[str, Any], only: str = "all") -> str:
                 f"- 无人引用的 `mn_*` 孤儿图片（{len(iss['orphan_mn_images'])}）："
                 + "、".join(f"`{x}`" for x in iss["orphan_mn_images"])
             )
+        if iss.get("missing_preread_images"):
+            lines.append(
+                f"- [阻塞] 缺失 `preread_*.svg` 图片附件（{len(iss['missing_preread_images'])}）："
+                + "；".join(f"`{x['stem']}`→`{x['filename']}`" for x in iss["missing_preread_images"])
+            )
+        if iss.get("orphan_preread_images"):
+            lines.append(
+                f"- 无人引用的 `preread_*.svg` 孤儿图片（{len(iss['orphan_preread_images'])}）："
+                + "、".join(f"`{x}`" for x in iss["orphan_preread_images"])
+            )
+        if iss.get("temp_path_leaks"):
+            lines.append(
+                f"- [阻塞] 图片链接泄露临时/外部路径（{len(iss['temp_path_leaks'])}）："
+                + "；".join(f"`{x['stem']}:L{x['line']}`→`{x['target']}`" for x in iss["temp_path_leaks"])
+            )
         if iss["long_h2_headings"]:
             lines.append(
-                f"- [建议] 超过 {th['max_h2_len']} 字的长 H2 主张句（{len(iss['long_h2_headings'])} 处，"
+                f"- [阻塞] 超过 {th['max_h2_len']} 字的长 H2 主张句（{len(iss['long_h2_headings'])} 处，"
                 f"涉及 {len({x['stem'] for x in iss['long_h2_headings']})} 篇）"
             )
         if not any(iss.values()):
@@ -994,6 +1583,9 @@ def render_markdown(report: Dict[str, Any], only: str = "all") -> str:
             )
         lines.append("")
 
+    if only in ("all", "quality"):
+        lines.extend(_render_bloat_section(report, show_when_clean=False))
+
     return "\n".join(lines)
 
 
@@ -1007,11 +1599,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--max-h2-len", type=int, default=28, help="H2 主张句长度上限（默认 28）")
     ap.add_argument("--max-sentence-len", type=int, default=120, help="正文单句预警长度上限（默认 120）")
     ap.add_argument("--max-fn-density", type=float, default=10.0, help="脚注密度预警上限：条/千字（默认 10.0）")
+    ap.add_argument("--warn-h2", type=int, default=5, help="课题膨胀黄灯核心 H2 阈值（默认 5）")
+    ap.add_argument("--red-h2", type=int, default=7, help="课题膨胀红灯核心 H2 阈值（默认 7）")
+    ap.add_argument("--warn-chars", type=int, default=7000, help="课题膨胀黄灯正文字数阈值（默认 7000）")
+    ap.add_argument("--red-chars", type=int, default=10000, help="课题膨胀红灯正文字数阈值（默认 10000）")
     ap.add_argument(
         "--only",
-        choices=("all", "open-questions", "mn-todos", "issues", "quality", "doing", "index"),
+        choices=("all", "open-questions", "mn-todos", "issues", "quality", "bloat", "doing", "index"),
         default="all",
-        help="只输出指定分块（默认 all；quality 输出文笔与图谱健康度；index 输出紧凑全库标题/H2/术语禁用词速查）",
+        help="只输出指定分块（默认 all；quality 输出文笔与图谱健康度；bloat 输出课题膨胀诊断；index 输出紧凑全库标题/H2/术语禁用词速查）",
     )
     ap.add_argument("--today", help="覆盖基准日期 YYYY-MM-DD（主要用于测试）")
     ap.add_argument("--json-out", help="将结构化结果写入 JSON 文件")
@@ -1030,6 +1626,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_h2_len=args.max_h2_len,
         max_sentence_len=args.max_sentence_len,
         max_fn_density=args.max_fn_density,
+        warn_h2=args.warn_h2,
+        red_h2=args.red_h2,
+        warn_chars=args.warn_chars,
+        red_chars=args.red_chars,
         today=today_date,
     )
 

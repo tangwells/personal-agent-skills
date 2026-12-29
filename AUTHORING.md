@@ -1,6 +1,8 @@
 # 自研知识技能撰写与演进手册（Authoring Playbook）
 
-本手册是本仓库（`~/Developer/agent-skills/`）下自研知识技能网（`ask-knowledge`、`mn-*`、`ob-*`）面向人与 AI 的唯一撰写与演进规范。不在 `~/.gemini/config/skills/` 新增全局元技能。
+- **个人公共技能**（10 个）：`ask-knowledge`、`in-your-own-words`、`ob-*`（详见 `README.md` 与 `skill-graph.json`）
+
+本手册是本仓库（`~/Developer/agent-skills/`）下自研个人公共知识技能网（`ask-knowledge`、`ob-*`、`in-your-own-words`）面向人与 AI 的唯一撰写与演进规范。原 6 个 `mn-*` 技能及新增 `mn-dissect`、`mn-card-diagnose`、`mn-search` 已迁入 `MN与Anki负责人` 私有目录，在本仓 `skill-graph.json` 中登记为 `source: "external"`。不在 `~/.gemini/config/skills/` 新增全局元技能。
 
 ## 先读指针（单一事实源，不重复抄写）
 
@@ -40,9 +42,8 @@
 
 ### `model-invoked` 白名单策略
 
-新建自研技能**默认为 `user-invoked`**，以零常驻上下文负载为常态。仅当技能必须由模型或兄弟技能自动/内联拉起时才可申请 `model-invoked`。当前白名单严格收敛为 3 个仓库内技能：
+新建自研技能**默认为 `user-invoked`**，以零常驻上下文负载为常态。仅当技能必须由模型或兄弟技能自动/内联拉起时才可申请 `model-invoked`。当前白名单严格收敛为 2 个仓库内技能（原 `mn-bridge` 已迁入 `MN与Anki负责人` 私有目录）：
 
-- `mn-bridge`（连接与诊断底层能力）
 - `ob-glossary`（术语库唯一写入源，由 OB 五技能即时内联拉起）
 - `ob-reading-guide`（实战按症状高频自然触发）
 
@@ -90,11 +91,13 @@
    - 新增、重命名或变更技能职责/模型档位时，同步更新 `skills/ask-knowledge/SKILL.md`（主地图、按处境选路表、模型推荐表）及 `README.md` 的 `Included skills` 清单；
    - 如调整跨网协议或外部节点接入契约，仅修改 `skills/ask-knowledge/references/shared-protocols.md`。
 5. **运行同步脚本（新技能同步后补建软链）**
-   - 单技能迭代时定向同步，涉及多技能或提交前跑全量同步（可先用 `--dry-run` 预演）：
+   - 单技能迭代时定向同步，涉及多技能或提交前显式传 `--all` 全量同步（必须先用 `--dry-run` 预演；首次新增技能需加 `--create-missing`）：
      ```bash
      cd ~/Developer/agent-skills
-     ./scripts/sync_to_cc_switch.sh <skill>   # 定向同步
-     ./scripts/sync_to_cc_switch.sh           # 全量同步（并复制 check_skills.py 至 CC Switch）
+     ./scripts/sync_to_cc_switch.sh --dry-run               # 只读预演（不写入）
+     ./scripts/sync_to_cc_switch.sh <skill>                 # 定向同步
+     ./scripts/sync_to_cc_switch.sh --create-missing <skill> # 首次新增技能同步
+     ./scripts/sync_to_cc_switch.sh --all                   # 全量同步（并复制 check_skills.py 至 CC Switch）
      ```
    - 若为首次新增技能，在同步生成 CC Switch 目标目录后，确认 `~/.gemini/config/skills/<new-skill>` 软链已指向该目录（否则 `check_skills.py` 会报 missing symlink）。
 6. **运行全量 `check_skills.py`**

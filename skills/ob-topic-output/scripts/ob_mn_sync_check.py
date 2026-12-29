@@ -283,14 +283,46 @@ def resolve_data_source(moc_json_arg, rel_json_arg):
     return moc_json_arg, rel_json_arg, {"mode": "live-bridge"}
 
 
+def resolve_mn_scripts_dir():
+    candidates = []
+    env_dir = os.environ.get("MN_ZETTELKASTEN_SCRIPTS_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+    candidates.append(Path.home() / ".orca" / "bots" / "mn-anki" / "skills" / "mn-zettelkasten" / "scripts")
+    bots_root = Path.home() / ".orca" / "bots"
+    if bots_root.is_dir():
+        for bot_dir in sorted(bots_root.iterdir()):
+            cand = bot_dir / "skills" / "mn-zettelkasten" / "scripts"
+            if cand not in candidates:
+                candidates.append(cand)
+    candidates.append(Path(__file__).resolve().parents[2] / "mn-zettelkasten" / "scripts")
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return candidates[0]
+
+
+MN_SCRIPT_TIMEOUT_SEC = 120
+
+
 def run_mn_script(script_name, study_set, out_dir):
-    mn_scripts_dir = Path(__file__).resolve().parents[2] / "mn-zettelkasten" / "scripts"
+    mn_scripts_dir = resolve_mn_scripts_dir()
     script_path = mn_scripts_dir / script_name
     if not script_path.is_file():
         raise SystemExit(f"找不到依赖脚本：{script_path}")
 
     cmd = [sys.executable, str(script_path), "--study-set", study_set, "--out", str(out_dir)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=MN_SCRIPT_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"执行 {script_name} 超时（超过 {MN_SCRIPT_TIMEOUT_SEC} 秒）")
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise SystemExit(f"执行 {script_name} 失败（退出码 {proc.returncode}）：{detail}")
@@ -331,11 +363,12 @@ def build_mn_graph(moc_data, rel_data):
     top_roots_by_id = {}
 
     for raw in moc_data.get("nodes", []):
-        nid = str(raw.get("noteid", "")).upper()
+        nid = str(raw.get("noteid", "")).strip().upper()
         if not nid:
             continue
         parent = raw.get("parent")
-        parent_id = str(parent).upper() if parent else None
+        parent_str = str(parent).strip() if parent is not None else ""
+        parent_id = parent_str.upper() if parent_str else None
         node = dict(raw)
         node["noteid"] = nid
         node["parent"] = parent_id
@@ -349,11 +382,12 @@ def build_mn_graph(moc_data, rel_data):
         top_roots_by_id[nid] = node
 
     def subtree_ids(root_id):
+        norm_root = str(root_id).strip().upper()
         visited = set()
-        queue = collections.deque(children_by_parent.get(root_id, []))
+        queue = collections.deque(children_by_parent.get(norm_root, []))
         while queue:
             cur = queue.popleft()
-            if cur in visited or cur == root_id:
+            if cur in visited or cur == norm_root:
                 continue
             visited.add(cur)
             queue.extend(children_by_parent.get(cur, []))
@@ -706,6 +740,8 @@ def evaluate_sync(graph, studies, target_roots):
 
     tier1_items = []
     unbound_studies = []
+    eligible_studies = []
+    root_siblings = collections.defaultdict(list)
 
     for study in studies:
         subs = study["subscribed_roots"]
@@ -722,6 +758,22 @@ def evaluate_sync(graph, studies, target_roots):
         ):
             continue
 
+        eligible_studies.append(study)
+        for rid in subs:
+            root_siblings[rid].append(study)
+
+    group_covered = {}
+    for rid, sibs in root_siblings.items():
+        if len(sibs) > 1:
+            covered = set()
+            for sib in sibs:
+                covered.update(sib["cited_uuids"])
+                covered.update(sib.get("ignored_uuids") or set())
+            group_covered[rid] = covered
+
+    for study in eligible_studies:
+        subs = study["subscribed_roots"]
+
         if target_set is not None:
             active_subs = [r for r in subs if r in target_set]
             if not active_subs:
@@ -735,14 +787,25 @@ def evaluate_sync(graph, studies, target_roots):
         ack_edges = study.get("ack_edges") or set()
         stored_digest = study.get("stored_cited_digest") or ""
 
+        shared_root_siblings = {}
+        for rid in active_subs:
+            sibs = root_siblings.get(rid) or []
+            if len(sibs) > 1:
+                shared_root_siblings[rid] = sorted(
+                    s["stem"] for s in sibs if s is not study
+                )
+
         watched_nodes = set(active_subs)
         new_cards = []
         seen_new_cards = set()
         for root_id in active_subs:
             desc = subtree_ids_fn(root_id)
             watched_nodes.update(desc)
+            covered_by_group = group_covered.get(root_id)
             for nid in sorted(desc):
                 if nid in cited or nid in ignored or nid in seen_new_cards:
+                    continue
+                if covered_by_group is not None and nid in covered_by_group:
                     continue
                 node = nodes_by_id.get(nid)
                 if not node or not is_non_empty_card(node):
@@ -843,6 +906,7 @@ def evaluate_sync(graph, studies, target_roots):
                 "tags": study["tags"],
                 "is_doing": is_doing,
                 "subscribed_roots": subscribed_meta,
+                "shared_root_siblings": shared_root_siblings,
                 "priority": priority,
                 "has_conflict": has_conflict,
                 "new_cards": new_cards,
@@ -1044,11 +1108,47 @@ def evaluate_sync(graph, studies, target_roots):
 
     unmounted_roots.sort(key=lambda r: (-r["subtreeCount"], r["title"], r["noteid"]))
 
+    # Shared-root group summary (for roots bound by >1 scanned 05_Study topic)
+    shared_root_groups = []
+    for rid in sorted(root_siblings):
+        sibs = root_siblings[rid]
+        if len(sibs) <= 1 or rid not in matched_root_ids:
+            continue
+        covered = group_covered[rid]
+        group_new_cards = []
+        for nid in sorted(subtree_ids_fn(rid)):
+            if nid in covered:
+                continue
+            node = nodes_by_id.get(nid)
+            if not node or not is_non_empty_card(node):
+                continue
+            group_new_cards.append(
+                {
+                    "noteid": nid,
+                    "root_id": rid,
+                    "title": (node.get("title") or "").strip(),
+                    "bodyPreview": (node.get("bodyPreview") or "").strip(),
+                    "origin": (node.get("origin") or "").strip(),
+                    "label": card_label(node, nid),
+                }
+            )
+        shared_root_groups.append(
+            {
+                "root_id": rid,
+                "root_title": (nodes_by_id.get(rid) or {}).get("title", "") or "(缺失根)",
+                "siblings": sorted(s["stem"] for s in sibs),
+                "covered_count": len(covered),
+                "new_cards": group_new_cards,
+                "new_cards_count": len(group_new_cards),
+            }
+        )
+
     return {
         "mode": "incremental" if target_set is not None else "patrol",
         "target_roots": resolved_targets,
         "missing_target_roots": missing_target_roots,
         "tier1": tier1_items,
+        "shared_root_groups": shared_root_groups,
         "tier2": tier2_candidates,
         "project_impacts": project_impacts,
         "unmounted_roots": unmounted_roots,
@@ -1081,22 +1181,58 @@ def render_compact_markdown(report, vault, study_set, tag_filter, only_new_cards
             "- 警告：未找到指定根 " + ", ".join(f"`{r}`" for r in report["missing_target_roots"])
         )
 
+    shared_groups_with_new = [
+        g for g in (report.get("shared_root_groups") or []) if g.get("new_cards_count", 0) > 0
+    ]
+    shared_new_root_ids = {g["root_id"] for g in shared_groups_with_new}
+
     all_t1 = report["tier1"]
-    if only_new_cards:
-        shown_t1 = [x for x in all_t1 if _tier1_has_actionable_delta(x)]
-        hidden_cnt = len(all_t1) - len(shown_t1)
-    else:
-        shown_t1 = [x for x in all_t1 if x["priority"] != "up-to-date"]
-        hidden_cnt = len(all_t1) - len(shown_t1)
+    shown_t1 = []
+    shared_only_cnt = 0
+    hidden_cnt = 0
+    for item in all_t1:
+        unshared_cards = [
+            c for c in item["new_cards"] if c["root_id"] not in shared_new_root_ids
+        ]
+        shared_cards = [
+            c for c in item["new_cards"] if c["root_id"] in shared_new_root_ids
+        ]
+        if only_new_cards:
+            has_local_delta = bool(
+                unshared_cards
+                or item.get("broken_links")
+                or item.get("cited_content_changed")
+                or item.get("has_conflict")
+            )
+        else:
+            has_local_delta = bool(
+                unshared_cards
+                or item.get("new_relations")
+                or item.get("broken_links")
+                or item.get("cited_content_changed")
+                or item.get("has_conflict")
+            )
+        if has_local_delta:
+            shown_t1.append((item, unshared_cards, shared_cards))
+        elif shared_cards:
+            shared_only_cnt += 1
+        else:
+            hidden_cnt += 1
 
     lines.append(f"### 一级硬绑定课题（展示 {len(shown_t1)}/{len(all_t1)} 篇）")
     if not shown_t1:
-        lines.append("- 无待处理新卡/冲突/断链。")
+        if shared_groups_with_new:
+            lines.append("- 无单篇独立新卡/冲突/断链（共享根未入稿新卡见下方去重汇总）。")
+        else:
+            lines.append("- 无待处理新卡/冲突/断链。")
     else:
-        for item in shown_t1:
+        for item, unshared_cards, shared_cards in shown_t1:
             parts = []
-            if item["new_cards"]:
-                parts.append(f"+{len(item['new_cards'])}卡")
+            if unshared_cards:
+                parts.append(f"+{len(unshared_cards)}卡")
+            if shared_cards:
+                shared_rids = sorted({c["root_id"][:8] for c in shared_cards})
+                parts.append(f"共享根({','.join(shared_rids)})见下")
             if item["new_relations"]:
                 parts.append(f"+{len(item['new_relations'])}边")
             if item.get("has_conflict"):
@@ -1118,9 +1254,31 @@ def render_compact_markdown(report, vault, study_set, tag_filter, only_new_cards
             lines.append(
                 f"- [{item['priority']}] `{item['study_stem']}`({st}) **{item['title']}**｜{' '.join(parts)}{proj_txt}"
             )
+    if shared_only_cnt:
+        lines.append(
+            f"- （另有 {shared_only_cnt} 篇仅含同根共享新卡，已聚合至下方「同根共享课题组」）"
+        )
     if hidden_cnt:
         reason = "无新卡/冲突/断链" if only_new_cards else "已同步"
         lines.append(f"- （其余 {hidden_cnt} 篇{reason}，已省略）")
+
+    if shared_groups_with_new:
+        lines.append("")
+        lines.append(
+            f"### 同根共享课题组（{len(shared_groups_with_new)} 组，去重汇总）"
+        )
+        for grp in shared_groups_with_new:
+            sibs_txt = "、".join(f"`{s}`" for s in grp["siblings"])
+            lines.append(
+                f"- 共享根 **{grp['root_title']}**(`{grp['root_id'][:8]}`)｜同根课题：{sibs_txt}｜组内未入稿 +{grp['new_cards_count']}卡"
+            )
+            for c in grp["new_cards"][:10]:
+                origin = f" [{c['origin']}]" if c["origin"] else ""
+                lines.append(f"  - `{c['noteid'][:8]}` {c['label']}{origin}")
+            if len(grp["new_cards"]) > 10:
+                lines.append(
+                    f"  - ... 其余 {len(grp['new_cards']) - 10} 张见 `--json-out`"
+                )
 
     if report["tier2"]:
         lines.append("")
@@ -1186,6 +1344,11 @@ def render_markdown(
     lines.append("")
 
     # Tier 1
+    shared_groups_with_new = [
+        g for g in (report.get("shared_root_groups") or []) if g.get("new_cards_count", 0) > 0
+    ]
+    shared_new_root_ids = {g["root_id"] for g in shared_groups_with_new}
+
     lines.append("### 一级硬绑定课题（含 MarginNote 入口）")
     tier1_display = (
         [item for item in report["tier1"] if _tier1_has_actionable_delta(item)]
@@ -1197,6 +1360,13 @@ def render_markdown(
     else:
         for item in tier1_display:
             roots_desc = "、".join(f"{r['title']}(`{r['noteid'][:8]}`)" for r in item["subscribed_roots"])
+            shared_map = item.get("shared_root_siblings") or {}
+            shared_stems = sorted({s for lst in shared_map.values() for s in lst})
+            shared_desc = (
+                "；同根共享：" + "、".join(f"`{s}`" for s in shared_stems)
+                if shared_stems
+                else ""
+            )
             proj_desc = (
                 "；关联项目：" + "、".join(p["label"] for p in item["projects"])
                 if item["projects"]
@@ -1205,18 +1375,28 @@ def render_markdown(
             status_badge = f" `{item['status']}`" if item.get("status") else ""
             lines.append(
                 f"- **[{item['priority']}]**{status_badge} `{item['rel_path']}` · **{item['title']}**"
-                f"（订阅根：{roots_desc}{proj_desc}）"
+                f"（订阅根：{roots_desc}{shared_desc}{proj_desc}）"
             )
             if item["priority"] == "up-to-date":
                 lines.append("  - 已同步：无新增卡片、无新增关系、无失效链接。")
                 continue
-            if item["new_cards"]:
-                lines.append(f"  - 新增未入稿卡片（{len(item['new_cards'])}）：")
-                for c in item["new_cards"][:10]:
+            unshared_new_cards = [
+                c for c in item["new_cards"] if c["root_id"] not in shared_new_root_ids
+            ]
+            shared_new_cards = [
+                c for c in item["new_cards"] if c["root_id"] in shared_new_root_ids
+            ]
+            if unshared_new_cards:
+                lines.append(f"  - 新增未入稿卡片（{len(unshared_new_cards)}）：")
+                for c in unshared_new_cards[:10]:
                     origin = f" [{c['origin']}]" if c["origin"] else ""
                     lines.append(f"    - `{c['noteid'][:8]}` {c['label']}{origin}")
-                if len(item["new_cards"]) > 10:
-                    lines.append(f"    - ... 其余 {len(item['new_cards']) - 10} 张见 `--json-out`")
+                if len(unshared_new_cards) > 10:
+                    lines.append(f"    - ... 其余 {len(unshared_new_cards) - 10} 张见 `--json-out`")
+            if shared_new_cards:
+                lines.append(
+                    f"  - 同根共享未入稿卡片（{len(shared_new_cards)}）：已聚合至下方「同根共享课题组」去重展示。"
+                )
             if item["new_relations"]:
                 lines.append(f"  - 新增未入稿关系（{len(item['new_relations'])}）：")
                 for rel in item["new_relations"][:10]:
@@ -1273,6 +1453,20 @@ def render_markdown(
                     f"  - 当前引用指纹（供增量更新写回 `mn_cited_digest`）：`{item['live_cited_digest']}`"
                 )
     lines.append("")
+
+    if shared_groups_with_new:
+        lines.append("### 同根共享课题组（去重汇总）")
+        for grp in shared_groups_with_new:
+            sibs_txt = "、".join(f"`{s}`" for s in grp["siblings"])
+            lines.append(
+                f"- 共享根 **{grp['root_title']}**（`{grp['root_id']}`）｜同根课题：{sibs_txt}｜组内未入稿卡片（{grp['new_cards_count']}）："
+            )
+            for c in grp["new_cards"][:10]:
+                origin = f" [{c['origin']}]" if c["origin"] else ""
+                lines.append(f"  - `{c['noteid'][:8]}` {c['label']}{origin}")
+            if len(grp["new_cards"]) > 10:
+                lines.append(f"  - ... 其余 {len(grp['new_cards']) - 10} 张见 `--json-out`")
+        lines.append("")
 
     # Tier 2
     lines.append("### 二级未绑定候选课题（可首次合入并转正绑定）")

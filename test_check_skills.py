@@ -887,8 +887,8 @@ class TestObSparkZettelkastenContract(unittest.TestCase):
         routing_col = check_skills._extract_table_column(ask_sections["按处境选路"], 1, strip_parens=True)
         self.assertTrue(check_skills._contains_skill_token(routing_col, "ob-spark-zettelkasten"))
 
-        self.assertIn("模型推荐", ask_sections)
-        model_col = check_skills._extract_table_column(ask_sections["模型推荐"], 0, strip_parens=False)
+        self.assertIn("模型推荐与治理分层", ask_sections)
+        model_col = check_skills._extract_table_column(ask_sections["模型推荐与治理分层"], 0, strip_parens=False)
         self.assertTrue(check_skills._contains_skill_token(model_col, "ob-spark-zettelkasten"))
 
         readme_text = (self.REPO_ROOT / "README.md").read_text(encoding="utf-8")
@@ -909,6 +909,80 @@ class TestObSparkZettelkastenContract(unittest.TestCase):
             ci=True,
         )
         self.assertEqual(gov_errors, [], msg=f"Unexpected governance errors: {gov_errors}")
+
+    def test_in_router_false_skips_external_router_coverage_and_allows_ob_topic_split(self) -> None:
+        self.assertIn("ob-topic-split", check_skills.NON_SKILL_IDENTIFIERS)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skills_dir = root / "skills"
+            router_dir = skills_dir / "ask-knowledge"
+            router_dir.mkdir(parents=True)
+            (root / "README.md").write_text(
+                "## Included skills\n- `ask-knowledge`\n",
+                encoding="utf-8",
+            )
+            (router_dir / "SKILL.md").write_text(
+                "---\nname: ask-knowledge\ndisable-model-invocation: true\n---\n\n"
+                "## 按处境选路\n| 处境 | 下一站 |\n| --- | --- |\n| 路由 | `ob-helper` |\n\n"
+                "## 模型推荐与治理分层\n| Skill | 主对话 |\n| --- | --- |\n| `ob-helper` | Neon |\n",
+                encoding="utf-8",
+            )
+            (router_dir / "agents").mkdir(parents=True)
+            (router_dir / "agents" / "openai.yaml").write_text(
+                "policy:\n  allow_implicit_invocation: false\n",
+                encoding="utf-8",
+            )
+            (root / "skill-graph.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "skills": [
+                            {
+                                "id": "ask-knowledge",
+                                "source": "repo",
+                                "layer": "router",
+                                "invocation": "user",
+                                "writes": [],
+                                "owns_specs": [],
+                                "handoffs": [],
+                            },
+                            {
+                                "id": "ob-helper",
+                                "source": "external",
+                                "layer": "external-drill",
+                                "invocation": "model",
+                                "writes": [],
+                                "owns_specs": [],
+                                "handoffs": [],
+                            },
+                            {
+                                "id": "mn-private-helper",
+                                "source": "external",
+                                "in_router": False,
+                                "layer": "mn-infra",
+                                "invocation": "model",
+                                "writes": [],
+                                "owns_specs": [],
+                                "handoffs": [],
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errors, _ = check_skills.check_governance(repo_root=root, skills_root=skills_dir, ci=True)
+            self.assertEqual(errors, [], msg=f"Unexpected governance errors: {errors}")
+
+    def test_run_tests_includes_test_sync_to_cc_switch(self) -> None:
+        self.assertTrue((self.REPO_ROOT / "test_sync_to_cc_switch.py").is_file())
+        passed, failed, failures = check_skills.run_tests(
+            filter_kw="sync_to_cc_switch",
+            repo_root=self.REPO_ROOT,
+            skills_root=self.REPO_ROOT / "skills",
+            verbose=False,
+        )
+        self.assertEqual(failed, 0, msg="\n".join(failures))
+        self.assertEqual(passed, 1)
 
 
 if __name__ == "__main__":

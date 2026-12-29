@@ -76,6 +76,128 @@ weave-reading-id: tk-ir-999999
 """
 
 
+ARCHITECT_SAMPLE_NO_IR_ID = ARCHITECT_SAMPLE.replace("weave-reading-id: tk-ir-123456\n", "")
+
+
+BRIDGE_SAMPLE = """---
+title: 装配线平衡衔接单阅读指引
+date: 2026-12-24
+aliases:
+  - 装配线平衡阅读衔接单
+guide_format: bridge
+projects:
+  - P26_4
+status: active
+---
+
+## 1. 问题锚点与外包边界
+
+上游绑定 [[P26_4]]（`04_Project/`）。核心问题：白天装配线平衡建模卡点时该读哪几页。直接交给 AI：求解器 API 编码与 NP-hard 推导证明，跳过不学。
+
+## 2. 行动队列
+
+### 2.1 冷启动底座
+
+- **01 · Boysen et al. (2008)**（约 20 分钟）—— 只看 Sec. 2 Table 2，拿下变体谱系 ^IR-base0001
+- **02 · Glock et al. (2019)**（约 20 分钟）—— 只看 Sec. 1，建立学习曲线雷达 ✅ 2026-12-20 → [[S01-学习曲线]]
+
+### 2.2 白天卡点队列
+
+- **2026-12-24｜待补读**：强绑定导致 AVALANCHE 返回无解｜路由：**01** · Sec. 3 ^IR-snag0001
+    - 结论：
+    - 落点：
+
+## 3. 症状 → 材料按需路由表
+
+| 现场症状 / 困惑 | 材料编号 | 30 分钟只读页段 | 直接跳过 |
+| --- | --- | --- | --- |
+| 混流超载 | **01** | Sec. 2 Table 2 | Sec. 3 方差分析 |
+
+## 4. 产出与资产追踪
+
+- 常青课题：[[S01-学习曲线]]（`05_Study/`）
+- 技术契约：[[P26_4-技术契约]]（`SPEC.md`）
+
+## 5. 材料索引
+
+1. **`[底座]`** Boysen et al. (2008) ([Sec. 2](marginnote4app://note/AAA-111))
+"""
+
+
+BRIDGE_DORMANT_SAMPLE = BRIDGE_SAMPLE.replace("status: active", "status: dormant")
+
+
+BRIDGE_DORMANT_MINIMAL = """---
+title: 休眠衔接单阅读指引
+date: 2026-12-24
+guide_format: bridge
+projects:
+  - P26_4
+status: dormant
+---
+
+## 1. 问题锚点与外包边界
+
+上游绑定 [[P26_4]]；核心问题：验证休眠状态排期。直接交给 AI：推导证明，跳过不学。
+
+## 2. 行动队列
+
+### 2.1 冷启动底座
+
+- **01 · X 论文**（约 20 分钟）—— 只看 Sec. 1 ^IR-base0001
+
+### 2.2 白天卡点队列
+
+（空）
+
+## 3. 症状 → 材料按需路由表
+
+| 现场症状 / 困惑 | 材料编号 | 30 分钟只读页段 | 直接跳过 |
+| --- | --- | --- | --- |
+
+## 4. 产出与资产追踪
+
+（空）
+
+## 5. 材料索引
+
+1. **`[底座]`** X 论文
+"""
+
+
+BRIDGE_NO_FRONTMATTER_FORMAT = BRIDGE_SAMPLE.replace(
+    "guide_format: bridge\n", ""
+).replace("projects:\n  - P26_4\n", "").replace("status: active\n", "")
+
+
+def build_irdeck(points) -> str:
+    return json.dumps(
+        {
+            "schemaVersion": 1,
+            "topicId": "deck-reading-guide",
+            "topicName": "阅读指引精读",
+            "updatedAt": "2026-12-24T00:00:00.000Z",
+            "deck": {"description": "test"},
+            "points": points,
+        },
+        ensure_ascii=False,
+    )
+
+
+def build_ir_point(rel_path: str, block_id, status: str = "new", kind: str = "base"):
+    pt = {
+        "id": "chunk-test0001",
+        "pointType": "chunk-entry",
+        "materialId": "vault-src-test",
+        "source": {"path": rel_path, "type": "markdown"},
+        "schedule": {"status": status, "manualPriority": 5},
+        "userData": {"title": "测试阅读点"},
+    }
+    if block_id:
+        pt["metadata"] = {"obsidianBlockId": block_id, "guidePointKind": kind}
+    return pt
+
+
 class TestScanGuides(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -251,7 +373,7 @@ class TestScanGuides(unittest.TestCase):
         clips.mkdir(parents=True)
         (clips / "20261214-Valid Clip.md").write_text("# Valid\n", encoding="utf-8")
 
-        good_guide = ARCHITECT_SAMPLE + "\n## 5. 材料索引\n1. [[20261214-Valid Clip#Valid]]\n"
+        good_guide = ARCHITECT_SAMPLE_NO_IR_ID + "\n## 5. 材料索引\n1. [[20261214-Valid Clip#Valid]]\n"
         (personal / "20261214-Good.md").write_text(good_guide, encoding="utf-8")
 
         script = str(SCRIPT_DIR / "scan_guides.py")
@@ -265,7 +387,7 @@ class TestScanGuides(unittest.TestCase):
         self.assertTrue(ok_data["ok"])
         self.assertEqual(ok_data["wikilinks_checked"], 1)
 
-        bad_guide = ARCHITECT_SAMPLE + "\n## 5. 材料索引\n1. [[20261214-Missing Clip]]\n"
+        bad_guide = ARCHITECT_SAMPLE_NO_IR_ID + "\n## 5. 材料索引\n1. [[20261214-Missing Clip]]\n"
         (personal / "20261214-Bad.md").write_text(bad_guide, encoding="utf-8")
 
         bad_proc = subprocess.run(
@@ -278,6 +400,211 @@ class TestScanGuides(unittest.TestCase):
         self.assertFalse(bad_data["ok"])
         self.assertEqual(bad_data["issues"][0]["kind"], "broken_wikilink")
         self.assertIn("20261214-Missing Clip", bad_data["issues"][0]["detail"])
+
+        # File-level weave-reading-id in frontmatter must be flagged.
+        legacy_id_guide = ARCHITECT_SAMPLE + "\n## 5. 材料索引\n1. [[20261214-Valid Clip#Valid]]\n"
+        (personal / "20261214-LegacyId.md").write_text(legacy_id_guide, encoding="utf-8")
+        legacy_proc = subprocess.run(
+            [sys.executable, script, "--vault", str(vault), "verify", "-t", "LegacyId", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(legacy_proc.returncode, 1)
+        legacy_data = json.loads(legacy_proc.stdout)
+        self.assertFalse(legacy_data["ok"])
+        kinds = {i["kind"] for i in legacy_data["issues"]}
+        self.assertIn("legacy_weave_reading_id", kinds)
+
+    def test_bridge_format_detection_and_parsing(self) -> None:
+        guides_dir = Path(self.tmp.name) / "bridge"
+        guides_dir.mkdir()
+        (guides_dir / "20261224-装配线平衡衔接单阅读指引.md").write_text(
+            BRIDGE_SAMPLE, encoding="utf-8"
+        )
+
+        guides = scan_guides.load_guides(guides_dir)
+        self.assertEqual(len(guides), 1)
+        g = guides[0]
+        self.assertEqual(g["format"], "bridge")
+        self.assertEqual(g["status"], "active")
+        self.assertEqual(g["projects"], ["P26_4"])
+        self.assertEqual(g["aliases"], ["装配线平衡阅读衔接单"])
+
+        self.assertEqual(len(g["base_items"]), 2)
+        self.assertEqual(g["base_items"][0]["block_id"], "IR-base0001")
+        self.assertFalse(g["base_items"][0]["done"])
+        self.assertTrue(g["base_items"][1]["done"])
+        self.assertEqual(g["progress"]["base_done"], 1)
+
+        self.assertEqual(len(g["open_snags"]), 1)
+        sn = g["open_snags"][0]
+        self.assertEqual(sn["status"], "待补读")
+        self.assertTrue(sn["needs_ir"])
+        self.assertEqual(sn["block_id"], "IR-snag0001")
+        self.assertEqual(sn["date"], "2026-12-24")
+
+        self.assertEqual(len(g["routing_rows"]), 1)
+        row = g["routing_rows"][0]
+        self.assertIn("混流超载", row["symptom"])
+        self.assertIn("01", row["source"])
+        self.assertEqual(row["read_target"], "Sec. 2 Table 2")
+        self.assertIn("方差分析", row["skip"])
+
+        self.assertEqual(g["asset_count"], 2)
+        targets = [lk["target"] for lk in g["asset_links"]]
+        self.assertIn("S01-学习曲线", targets)
+        self.assertIn("P26_4-技术契约", targets)
+
+    def test_bridge_detected_via_headings_without_frontmatter_format(self) -> None:
+        guides_dir = Path(self.tmp.name) / "bridge-headings"
+        guides_dir.mkdir()
+        (guides_dir / "20261224-无格式字段衔接单.md").write_text(
+            BRIDGE_NO_FRONTMATTER_FORMAT, encoding="utf-8"
+        )
+        guides = scan_guides.load_guides(guides_dir)
+        self.assertEqual(guides[0]["format"], "bridge")
+        self.assertEqual(guides[0]["status"], "active")
+        self.assertEqual(guides[0]["projects"], [])
+
+    def test_index_status_filter_cli(self) -> None:
+        guides_dir = Path(self.tmp.name) / "status-filter"
+        guides_dir.mkdir()
+        (guides_dir / "20261224-ActiveBridge.md").write_text(BRIDGE_SAMPLE, encoding="utf-8")
+        (guides_dir / "20261224-DormantBridge.md").write_text(
+            BRIDGE_DORMANT_SAMPLE, encoding="utf-8"
+        )
+        (guides_dir / "20261224-Architect.md").write_text(
+            ARCHITECT_SAMPLE_NO_IR_ID, encoding="utf-8"
+        )
+
+        script = str(SCRIPT_DIR / "scan_guides.py")
+        active = subprocess.run(
+            [sys.executable, script, "--dir", str(guides_dir), "index", "--status", "active", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        active_data = json.loads(active.stdout)
+        self.assertEqual(active_data["count"], 2)
+        self.assertEqual({g["status"] for g in active_data["guides"]}, {"active"})
+
+        dormant = subprocess.run(
+            [sys.executable, script, "--dir", str(guides_dir), "index", "--status", "dormant", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        dormant_data = json.loads(dormant.stdout)
+        self.assertEqual(dormant_data["count"], 1)
+        self.assertEqual(dormant_data["guides"][0]["file"], "20261224-DormantBridge.md")
+        self.assertEqual(dormant_data["guides"][0]["projects"], ["P26_4"])
+
+    def test_verify_flags_dormant_guide_with_active_ir_points(self) -> None:
+        vault = Path(self.tmp.name) / "vault-dormant"
+        personal = vault / "07_Resource" / "Personal"
+        points_dir = vault / "01_附件" / "weave Incremental reading" / "points"
+        personal.mkdir(parents=True)
+        points_dir.mkdir(parents=True)
+        (vault / "04_Project").mkdir(parents=True)
+        (vault / "04_Project" / "P26_4.md").write_text("# P26_4\n", encoding="utf-8")
+
+        (personal / "20261224-DormantBridge.md").write_text(
+            BRIDGE_DORMANT_MINIMAL, encoding="utf-8"
+        )
+        (points_dir / "阅读指引精读.irdeck").write_text(
+            build_irdeck(
+                [
+                    build_ir_point(
+                        "07_Resource/Personal/20261224-DormantBridge.md",
+                        "IR-base0001",
+                        status="new",
+                        kind="base",
+                    )
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        script = str(SCRIPT_DIR / "scan_guides.py")
+        proc = subprocess.run(
+            [sys.executable, script, "--vault", str(vault), "verify", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        data = json.loads(proc.stdout)
+        kinds = {i["kind"] for i in data["issues"]}
+        self.assertIn("dormant_guide_active_ir", kinds)
+
+        # Same guide but with all points archived must not raise the dormant issue.
+        (points_dir / "阅读指引精读.irdeck").write_text(
+            build_irdeck(
+                [
+                    build_ir_point(
+                        "07_Resource/Personal/20261224-DormantBridge.md",
+                        "IR-base0001",
+                        status="done",
+                        kind="base",
+                    )
+                ]
+            ),
+            encoding="utf-8",
+        )
+        proc2 = subprocess.run(
+            [sys.executable, script, "--vault", str(vault), "verify", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        data2 = json.loads(proc2.stdout)
+        self.assertTrue(data2["ok"])
+
+    def test_verify_flags_active_bridge_missing_projects(self) -> None:
+        vault = Path(self.tmp.name) / "vault-noprojects"
+        personal = vault / "07_Resource" / "Personal"
+        personal.mkdir(parents=True)
+        guide = BRIDGE_SAMPLE.replace(
+            "projects:\n  - P26_4\n", ""
+        )
+        (personal / "20261224-NoProjects.md").write_text(guide, encoding="utf-8")
+
+        script = str(SCRIPT_DIR / "scan_guides.py")
+        proc = subprocess.run(
+            [sys.executable, script, "--vault", str(vault), "verify", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        data = json.loads(proc.stdout)
+        kinds = {i["kind"] for i in data["issues"]}
+        self.assertIn("bridge_missing_projects", kinds)
+
+    def test_checklist_bridge_moved_message(self) -> None:
+        guides_dir = Path(self.tmp.name) / "bridge-checklist"
+        guides_dir.mkdir()
+        (guides_dir / "20261224-装配线平衡衔接单阅读指引.md").write_text(
+            BRIDGE_SAMPLE, encoding="utf-8"
+        )
+        script = str(SCRIPT_DIR / "scan_guides.py")
+        proc = subprocess.run(
+            [sys.executable, script, "--dir", str(guides_dir), "checklist", "--target", "衔接单", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["format"], "bridge")
+        self.assertEqual(data["sections"], [])
+        self.assertEqual(len(data["asset_links"]), 2)
+
+        plain = subprocess.run(
+            [sys.executable, script, "--dir", str(guides_dir), "checklist", "--target", "衔接单"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("技术契约", plain.stdout)
+        self.assertIn("SPEC.md", plain.stdout)
 
 
 if __name__ == "__main__":

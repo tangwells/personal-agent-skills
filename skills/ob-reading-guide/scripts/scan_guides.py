@@ -25,6 +25,11 @@ DEFAULT_CLIPS_REL = Path("07_Resource") / "Clips"
 
 HEADING_RE = re.compile(r"^(#{2,4})\s+(.+?)\s*$")
 CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*-\s*\[([ xX])\]\s*(.+?)\s*$")
+TOP_BULLET_RE = re.compile(r"^-\s+(?!\[[ xX]\])(.+?)\s*$")
+BLOCK_ID_RE = re.compile(r"\^([A-Za-z0-9_-]+)\s*$")
+SNAG_LIST_RE = re.compile(
+    r"^\s*-\s+\*\*(?P<date>[^｜|\*]+?)\s*[｜|]\s*(?P<status>待补读|已反哺|无需补读)\*\*\s*[：:]\s*(?P<body>.+?)\s*$"
+)
 MN_LINK_RE = re.compile(r"marginnote4app://note/[A-Za-z0-9-]+")
 WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\[\]\n]+)\]\]")
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
@@ -227,12 +232,29 @@ def extract_tables(section_lines: List[Tuple[int, str]]) -> List[Dict[str, Any]]
 
 def detect_format(meta: Dict[str, Any], sections: List[Dict[str, Any]]) -> str:
     fmt = str(meta.get("guide_format", "")).strip().lower()
+    if fmt == "bridge":
+        return "bridge"
     if fmt in ("architect", "legacy"):
         return fmt
     titles = " ".join(sec["title"] for sec in sections)
+    bridge_markers = ("2.1 冷启动底座", "2.2 白天卡点队列", "3. 症状", "4. 产出")
+    if sum(1 for m in bridge_markers if m in titles) >= 2:
+        return "bridge"
     markers = ("支柱一", "支柱二", "支柱三", "架构师认知地图", "卡点捕获队列", "黑盒验收")
     hits = sum(1 for m in markers if m in titles)
     return "architect" if hits >= 2 else "legacy"
+
+
+def parse_status(meta: Dict[str, Any]) -> str:
+    raw = str(meta.get("status") or "").strip().lower()
+    return raw if raw in ("active", "dormant", "archived") else "active"
+
+
+def parse_projects(meta: Dict[str, Any]) -> List[str]:
+    raw = meta.get("projects", [])
+    if isinstance(raw, str):
+        return [raw.strip()] if raw.strip() else []
+    return [str(p).strip() for p in raw if str(p).strip()]
 
 
 def parse_guide(path: Path) -> Dict[str, Any]:
@@ -240,6 +262,8 @@ def parse_guide(path: Path) -> Dict[str, Any]:
     meta, body, body_start_line = parse_frontmatter(text)
     sections = parse_sections(body, body_start_line)
     guide_format = detect_format(meta, sections)
+    status = parse_status(meta)
+    projects = parse_projects(meta)
 
     stem_title = DATE_PREFIX_RE.sub("", path.stem)
     title = str(meta.get("title") or stem_title)
@@ -258,16 +282,66 @@ def parse_guide(path: Path) -> Dict[str, Any]:
     mn_links = len(MN_LINK_RE.findall(body))
 
     routing_rows: List[Dict[str, Any]] = []
+    base_items: List[Dict[str, Any]] = []
     pre_checklist: List[Dict[str, Any]] = []
     audit_checklist: List[Dict[str, Any]] = []
     open_snags: List[Dict[str, Any]] = []
+    asset_links: List[Dict[str, Any]] = []
+
+    def extract_block_id(s: str) -> str:
+        m_bid = BLOCK_ID_RE.search(s.strip())
+        return m_bid.group(1) if m_bid else ""
 
     for sec in sections:
         stitle = sec["title"]
+        if sec["level"] >= 3 and (
+            ("0.3" in stitle or "冷启动" in stitle or "底座" in stitle)
+            or ("2.1" in stitle and "底座" in stitle)
+        ):
+            for lineno, line in sec["lines"]:
+                if not line.startswith("- "):
+                    continue
+                m_cb = CHECKBOX_RE.match(line)
+                if m_cb:
+                    raw_text = m_cb.group(2)
+                    done_flag = m_cb.group(1).lower() == "x" or "✅" in raw_text or "已读" in raw_text
+                    base_items.append(
+                        {
+                            "line": lineno,
+                            "done": done_flag,
+                            "block_id": extract_block_id(raw_text),
+                            "text": BLOCK_ID_RE.sub("", raw_text).strip(),
+                        }
+                    )
+                    continue
+                m_bl = TOP_BULLET_RE.match(line)
+                if m_bl:
+                    raw_text = m_bl.group(1)
+                    done_flag = "✅" in raw_text or "已读" in raw_text
+                    base_items.append(
+                        {
+                            "line": lineno,
+                            "done": done_flag,
+                            "block_id": extract_block_id(raw_text),
+                            "text": BLOCK_ID_RE.sub("", raw_text).strip(),
+                        }
+                    )
         if "支柱一" in stitle or "分类谱系" in stitle or "按需路由" in stitle:
             for tbl in extract_tables(sec["lines"]):
                 for row in tbl["rows"]:
                     cells = row["cells"]
+                    if guide_format == "bridge":
+                        routing_rows.append(
+                            {
+                                "line": row["line"],
+                                "symptom": cells[0] if len(cells) > 0 else "",
+                                "variant": "",
+                                "source": cells[1] if len(cells) > 1 else "",
+                                "read_target": cells[2] if len(cells) > 2 else "",
+                                "skip": cells[3] if len(cells) > 3 else "",
+                            }
+                        )
+                        continue
                     routing_rows.append(
                         {
                             "line": row["line"],
@@ -292,7 +366,44 @@ def parse_guide(path: Path) -> Dict[str, Any]:
                     audit_checklist.append(
                         {"line": lineno, "done": m.group(1).lower() == "x", "text": m.group(2)}
                     )
-        if sec["level"] >= 3 and ("4.3" in stitle or "卡点捕获" in stitle):
+        if sec["level"] >= 3 and (
+            "4.3" in stitle
+            or "卡点捕获" in stitle
+            or ("2.2" in stitle and "卡点" in stitle)
+        ):
+            # Support new plain-list snag format first
+            for lineno, line in sec["lines"]:
+                if not line.startswith("- "):
+                    continue
+                m_sn = SNAG_LIST_RE.match(line)
+                if not m_sn:
+                    continue
+                date_val = m_sn.group("date").strip("* ")
+                if date_val == "示例":
+                    continue
+                status_val = m_sn.group("status").strip()
+                raw_body = m_sn.group("body").strip()
+                bid = extract_block_id(raw_body)
+                clean_body = BLOCK_ID_RE.sub("", raw_body).strip()
+                route_val = ""
+                snag_val = clean_body
+                if "｜路由：" in clean_body:
+                    snag_val, route_val = clean_body.split("｜路由：", 1)
+                elif "|路由:" in clean_body:
+                    snag_val, route_val = clean_body.split("|路由:", 1)
+                open_snags.append(
+                    {
+                        "line": lineno,
+                        "date": date_val,
+                        "status": status_val,
+                        "snag": snag_val.strip(),
+                        "source": route_val.strip(),
+                        "block_id": bid,
+                        "needs_ir": status_val == "待补读",
+                        "resolved": status_val in ("已反哺", "无需补读"),
+                    }
+                )
+            # Backward-compatible legacy table parsing
             for tbl in extract_tables(sec["lines"]):
                 for row in tbl["rows"]:
                     cells = row["cells"]
@@ -302,15 +413,59 @@ def parse_guide(path: Path) -> Dict[str, Any]:
                     snag_text = cells[1] if len(cells) > 1 else ""
                     conclusion = cells[3] if len(cells) > 3 else ""
                     if snag_text:
+                        resolved_flag = bool(conclusion.strip()) and "待拆解" not in conclusion
                         open_snags.append(
                             {
                                 "line": row["line"],
                                 "date": first,
+                                "status": "已反哺" if resolved_flag else "待补读",
                                 "snag": snag_text,
                                 "source": cells[2] if len(cells) > 2 else "",
-                                "resolved": bool(conclusion.strip()),
+                                "block_id": "",
+                                "needs_ir": not resolved_flag,
+                                "resolved": resolved_flag,
                             }
                         )
+
+        if "4." in stitle and ("产出" in stitle or "资产" in stitle):
+            in_code = False
+            for lineno, line in sec["lines"]:
+                if line.strip().startswith("```"):
+                    in_code = not in_code
+                    continue
+                if in_code:
+                    continue
+                cleaned = INLINE_CODE_RE.sub("", line)
+                for m in WIKILINK_RE.finditer(cleaned):
+                    raw = m.group(1).strip()
+                    target = raw.split("|", 1)[0].split("#", 1)[0].split("^", 1)[0].strip()
+                    if not target or target.startswith("<"):
+                        continue
+                    asset_links.append({"line": lineno, "raw": raw, "target": target})
+
+    # Fallback: legacy callout-based cold-start base items (> [!tip] 冷启动...)
+    if not base_items:
+        in_base_callout = False
+        for idx, line in enumerate(body.splitlines(), body_start_line):
+            stripped = line.strip()
+            if stripped.startswith("> [!tip]") and ("冷启动" in stripped or "底座" in stripped):
+                in_base_callout = True
+                continue
+            if in_base_callout:
+                if not stripped.startswith(">"):
+                    in_base_callout = False
+                    continue
+                m_cb = CHECKBOX_RE.match(line)
+                if m_cb:
+                    raw_text = m_cb.group(2)
+                    base_items.append(
+                        {
+                            "line": idx,
+                            "done": m_cb.group(1).lower() == "x" or "✅" in raw_text,
+                            "block_id": extract_block_id(raw_text),
+                            "text": BLOCK_ID_RE.sub("", raw_text).strip(),
+                        }
+                    )
 
     return {
         "file": path.name,
@@ -319,16 +474,27 @@ def parse_guide(path: Path) -> Dict[str, Any]:
         "aliases": aliases,
         "weave_reading_id": str(meta.get("weave-reading-id", "")),
         "format": guide_format,
+        "status": status,
+        "projects": projects,
         "headings": [
             {"level": s["level"], "title": s["title"], "line": s["start_line"]}
             for s in sections
             if s["level"] <= 3
         ],
+        "base_items": base_items,
         "routing_rows": routing_rows,
         "pre_checklist": pre_checklist,
         "audit_checklist": audit_checklist,
         "open_snags": open_snags,
-        "progress": {"done": done_boxes, "total": total_boxes, "mn_links": mn_links},
+        "asset_links": asset_links,
+        "asset_count": len(asset_links),
+        "progress": {
+            "done": done_boxes,
+            "total": total_boxes,
+            "base_done": sum(1 for b in base_items if b["done"]),
+            "base_total": len(base_items),
+            "mn_links": mn_links,
+        },
         "_sections": sections,
         "_text": text,
     }
@@ -493,14 +659,64 @@ def extract_wikilinks(body: str, body_start_line: int) -> List[Dict[str, Any]]:
     return links
 
 
+def _extract_ir_block_id(point: Dict[str, Any]) -> Optional[str]:
+    meta = point.get("metadata") or {}
+    obs_id = meta.get("obsidianBlockId")
+    if isinstance(obs_id, str) and obs_id.strip():
+        return obs_id.strip().lstrip("^")
+    for field in ("resumeLink", "notes"):
+        val = meta.get(field)
+        if isinstance(val, str):
+            m = re.search(r"#\^([A-Za-z0-9_-]+)", val)
+            if m:
+                return m.group(1)
+    return None
+
+
+def _is_ir_point_active(point: Dict[str, Any]) -> bool:
+    status = str((point.get("schedule") or {}).get("status") or "").strip().lower()
+    return status not in ("done", "removed", "archived", "completed")
+
+
+def _infer_ir_kind(point: Dict[str, Any]) -> str:
+    meta = point.get("metadata") or {}
+    k = str(meta.get("guidePointKind") or "").strip().lower()
+    if k in ("base", "snag"):
+        return k
+    title = str((point.get("userData") or {}).get("title") or meta.get("pointTitle") or "")
+    return "snag" if "卡点" in title else "base"
+
+
+def is_personal_guide_path(src_path: str) -> bool:
+    """True when a (possibly absolute) path points inside 07_Resource/Personal."""
+    parts = [p for p in src_path.replace("\\", "/").split("/") if p not in ("", ".")]
+    return any(
+        parts[i] == "07_Resource" and parts[i + 1] == "Personal"
+        for i in range(len(parts) - 1)
+    )
+
+
 def verify_guides(
-    guides: List[Dict[str, Any]], vault_dir: Path
+    guides: List[Dict[str, Any]],
+    vault_dir: Path,
+    check_ir: bool = True,
+    single_target: bool = False,
 ) -> Dict[str, Any]:
     stems = collect_vault_stems(vault_dir)
     issues: List[Dict[str, Any]] = []
     checked_links = 0
 
     for g in guides:
+        if g["format"] == "bridge":
+            if g.get("status") == "active" and not g.get("projects"):
+                issues.append(
+                    {
+                        "file": g["file"],
+                        "line": 1,
+                        "kind": "bridge_missing_projects",
+                        "detail": "active bridge guide has empty frontmatter `projects` (must bind an upstream active project/problem)",
+                    }
+                )
         meta, body, body_start_line = parse_frontmatter(g["_text"])
         links = extract_wikilinks(body, body_start_line)
         checked_links += len(links)
@@ -516,6 +732,15 @@ def verify_guides(
                         "detail": f"[[{lk['raw']}]] -> target `{lk['target']}` not found in vault",
                     }
                 )
+        if check_ir and g.get("weave_reading_id"):
+            issues.append(
+                {
+                    "file": g["file"],
+                    "line": 1,
+                    "kind": "legacy_weave_reading_id",
+                    "detail": f"frontmatter still contains whole-file weave-reading-id `{g['weave_reading_id']}`",
+                }
+            )
         if g["format"] == "architect":
             if not g["pre_checklist"]:
                 issues.append(
@@ -546,10 +771,157 @@ def verify_guides(
                         }
                     )
 
+    ir_checked = False
+    if check_ir:
+        plugin_data = vault_dir / ".obsidian" / "plugins" / "weave-incremental-reading" / "data.json"
+        points_dir = vault_dir / "01_附件" / "weave Incremental reading" / "points"
+        if plugin_data.is_file() or points_dir.is_dir():
+            ir_checked = True
+        if plugin_data.is_file() and not single_target:
+            try:
+                cfg = json.loads(plugin_data.read_text(encoding="utf-8"))
+                rules = (cfg.get("incrementalReading") or {}).get("folderSubscription", {}).get("rules", [])
+                for r in rules:
+                    if str(r.get("folderPath") or "").strip().rstrip("/") == "07_Resource/Personal" and r.get("enabled", True):
+                        issues.append(
+                            {
+                                "file": ".obsidian/plugins/weave-incremental-reading/data.json",
+                                "line": 1,
+                                "kind": "personal_folder_subscribed",
+                                "detail": "07_Resource/Personal is still enabled in Weave IR folderSubscription.rules",
+                            }
+                        )
+            except Exception as exc:
+                issues.append(
+                    {
+                        "file": ".obsidian/plugins/weave-incremental-reading/data.json",
+                        "line": 1,
+                        "kind": "ir_config_parse_error",
+                        "detail": str(exc),
+                    }
+                )
+
+        active_ir_by_file_block: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        active_bases_by_file: Dict[str, List[str]] = {}
+        active_ir_by_file: Dict[str, List[Dict[str, Any]]] = {}
+        selected_rel_paths = {f"07_Resource/Personal/{g['file']}" for g in guides}
+
+        if points_dir.is_dir():
+            for deck_file in sorted(points_dir.glob("*.irdeck")):
+                try:
+                    deck_data = json.loads(deck_file.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    issues.append(
+                        {
+                            "file": deck_file.name,
+                            "line": 1,
+                            "kind": "ir_deck_parse_error",
+                            "detail": str(exc),
+                        }
+                    )
+                    continue
+                for pt in deck_data.get("points") or []:
+                    src_path = str((pt.get("source") or {}).get("path") or "").strip()
+                    bid = _extract_ir_block_id(pt)
+                    if is_personal_guide_path(src_path) and bid is None:
+                        if not single_target or src_path in selected_rel_paths:
+                            issues.append(
+                                {
+                                    "file": deck_file.name,
+                                    "line": 1,
+                                    "kind": "whole_guide_in_ir",
+                                    "detail": f"whole-file guide reading point remains: `{src_path}` (`{pt.get('id')}`)",
+                                }
+                            )
+                    if deck_file.name == "阅读指引精读.irdeck" and _is_ir_point_active(pt):
+                        if single_target and src_path not in selected_rel_paths:
+                            continue
+                        active_ir_by_file.setdefault(src_path, []).append(
+                            {"id": pt.get("id"), "kind": _infer_ir_kind(pt), "bid": bid}
+                        )
+                        kind = _infer_ir_kind(pt)
+                        if bid:
+                            active_ir_by_file_block[(src_path, bid)] = {"deck": deck_file.name, "kind": kind, "point": pt}
+                            fp = vault_dir / src_path
+                            if not fp.is_file() or not re.search(rf"(?:^|\s)\^{re.escape(bid)}(?:\s|$)", fp.read_text(encoding="utf-8"), re.MULTILINE):
+                                issues.append(
+                                    {
+                                        "file": src_path,
+                                        "line": 1,
+                                        "kind": "dangling_ir_point",
+                                        "detail": f"active IR point `{pt.get('id')}` references missing block anchor `^{bid}`",
+                                    }
+                                )
+                        if kind == "base" and src_path:
+                            active_bases_by_file.setdefault(src_path, []).append(bid or str(pt.get("id")))
+
+            for src_path, bids in active_bases_by_file.items():
+                if len(bids) > 1:
+                    issues.append(
+                        {
+                            "file": Path(src_path).name,
+                            "line": 1,
+                            "kind": "base_wip_exceeded",
+                            "detail": f"guide has {len(bids)} active base reading points (max 1): {', '.join(bids)}",
+                        }
+                    )
+
+            for g in guides:
+                if g.get("status") not in ("dormant", "archived"):
+                    continue
+                rel_path = f"07_Resource/Personal/{g['file']}"
+                pts = active_ir_by_file.get(rel_path) or []
+                if pts:
+                    ids = ", ".join(str(p["id"]) for p in pts)
+                    issues.append(
+                        {
+                            "file": g["file"],
+                            "line": 1,
+                            "kind": "dormant_guide_active_ir",
+                            "detail": f"guide `status: {g['status']}` still has {len(pts)} active reading point(s) in 阅读指引精读.irdeck: {ids}",
+                        }
+                    )
+
+            for g in guides:
+                rel_path = f"07_Resource/Personal/{g['file']}"
+                for b in g.get("base_items", []):
+                    bid = b.get("block_id") or ""
+                    if b["done"] and bid and (rel_path, bid) in active_ir_by_file_block:
+                        issues.append(
+                            {
+                                "file": g["file"],
+                                "line": b["line"],
+                                "kind": "stale_active_ir_point",
+                                "detail": f"completed base item `^{bid}` is still active in 阅读指引精读.irdeck",
+                            }
+                        )
+                for sn in g.get("open_snags", []):
+                    bid = sn.get("block_id") or ""
+                    if sn.get("needs_ir"):
+                        if not bid or (rel_path, bid) not in active_ir_by_file_block:
+                            issues.append(
+                                {
+                                    "file": g["file"],
+                                    "line": sn["line"],
+                                    "kind": "untracked_open_snag",
+                                    "detail": f"4.3 待补读 snag missing active IR point in 阅读指引精读.irdeck (`{sn['snag'][:40]}`)",
+                                }
+                            )
+                    elif bid and (rel_path, bid) in active_ir_by_file_block:
+                        issues.append(
+                            {
+                                "file": g["file"],
+                                "line": sn["line"],
+                                "kind": "stale_active_ir_point",
+                                "detail": f"resolved 4.3 snag `^{bid}` is still active in 阅读指引精读.irdeck",
+                            }
+                        )
+
     return {
         "vault_dir": str(vault_dir),
         "guides_checked": len(guides),
         "wikilinks_checked": checked_links,
+        "ir_checked": ir_checked,
         "issue_count": len(issues),
         "ok": len(issues) == 0,
         "issues": issues,
@@ -673,6 +1045,9 @@ def extract_section_text(guide: Dict[str, Any], kind: str) -> Dict[str, Any]:
         "format": guide["format"],
         "sections": [],
     }
+    if guide["format"] == "bridge":
+        result["asset_links"] = guide.get("asset_links", [])
+        return result
     if guide["format"] != "architect":
         result["headings"] = guide["headings"]
         return result
@@ -708,16 +1083,19 @@ def format_index_markdown(guides: List[Dict[str, Any]], guides_dir: Path) -> str
         return f"No reading guides found in `{guides_dir}`."
     lines = [f"# Reading Guides Index (`{guides_dir}`, total={len(guides)})", ""]
     for g in guides:
-        tag = "[architect]" if g["format"] == "architect" else "[legacy]"
+        tag = f"[{g['format']}]"
         prog = g["progress"]
         snags_open = sum(1 for s in g["open_snags"] if not s["resolved"])
+        base_str = f"base: {prog.get('base_done', 0)}/{prog.get('base_total', 0)}, " if prog.get("base_total", 0) else ""
         lines.append(
-            f"- **{g['title']}** {tag} — `{g['file']}` "
-            f"(checkboxes: {prog['done']}/{prog['total']}, MN links: {prog['mn_links']}, "
-            f"routing rows: {len(g['routing_rows'])}, open snags: {snags_open})"
+            f"- **{g['title']}** {tag} (status: {g['status']}) — `{g['file']}` "
+            f"({base_str}checkboxes: {prog['done']}/{prog['total']}, MN links: {prog['mn_links']}, "
+            f"routing rows: {len(g['routing_rows'])}, assets: {g['asset_count']}, open snags: {snags_open})"
         )
         if g["aliases"]:
             lines.append(f"  - aliases: {', '.join(g['aliases'])}")
+        if g["projects"]:
+            lines.append(f"  - projects: {', '.join(g['projects'])}")
         h2s = [h["title"] for h in g["headings"] if h["level"] == 2]
         if h2s:
             lines.append(f"  - H2: {' | '.join(h2s)}")
@@ -754,6 +1132,22 @@ def format_search_markdown(query: str, matches: List[Dict[str, Any]]) -> str:
 
 def format_checklist_markdown(data: Dict[str, Any]) -> str:
     lines = [f"# Checklist: {data['title']} (`{data['file']}`, format={data['format']})", ""]
+    if data["format"] == "bridge":
+        lines.append(
+            "该指引为衔接式（bridge）格式：开工对齐与交付验收清单已迁出阅读指引。"
+        )
+        lines.append(
+            "执行类检查清单请查对应 `04_Project/` 项目笔记；硬资产执行/验收契约请查 `技术契约`（`SPEC.md` / `MODEL.md`）。"
+        )
+        if data.get("asset_links"):
+            lines.append("")
+            lines.append("该指引 `4. 产出与资产追踪` 已登记的去向：")
+            seen: Set[str] = set()
+            for lk in data["asset_links"]:
+                if lk["target"] not in seen:
+                    seen.add(lk["target"])
+                    lines.append(f"  - [[{lk['raw']}]]")
+        return "\n".join(lines)
     if data["format"] != "architect":
         lines.append("该指引目前为旧格式（legacy），尚未建立第 4 节架构师对齐与黑盒验收清单。")
         if data.get("headings"):
@@ -826,6 +1220,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_idx = sub.add_parser("index", help="List all reading guides with format and routing summary.")
     p_idx.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_idx.add_argument(
+        "--status",
+        choices=("all", "active", "dormant", "archived"),
+        default="all",
+        help="Filter guides by frontmatter status (default: all).",
+    )
 
     p_search = sub.add_parser("search", help="Search reading guides by symptom, concept, or keyword.")
     p_search.add_argument("--query", "-q", required=True, help="Search query text.")
@@ -848,8 +1248,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_clips.add_argument("--clips-dir", dest="clips_dir", help="Override Clips directory path.")
     p_clips.add_argument("--json", action="store_true", help="Emit JSON output.")
 
-    p_ver = sub.add_parser("verify", help="Verify wikilink targets and architect guide structural integrity.")
+    p_ver = sub.add_parser("verify", help="Verify wikilink targets, architect guide structure, and Weave IR consistency.")
     p_ver.add_argument("--target", "-t", default="", help="Optional single guide filename, title, or alias.")
+    p_ver.add_argument("--skip-ir", action="store_true", help="Skip Weave IR .irdeck and folderSubscription checks.")
     p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     return parser
@@ -878,6 +1279,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     guides = load_guides(guides_dir)
 
     if args.command == "index":
+        if args.status != "all":
+            guides = [g for g in guides if g["status"] == args.status]
         if args.json:
             payload = {
                 "guides_dir": str(guides_dir),
@@ -918,7 +1321,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"Error: reading guide not found matching `{args.target}` in `{guides_dir}`.", file=sys.stderr)
                 return 1
             selected = [found]
-        report = verify_guides(selected, vault_dir)
+        report = verify_guides(selected, vault_dir, check_ir=not args.skip_ir, single_target=bool(args.target))
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
