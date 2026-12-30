@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SCRIPT_DIR="$(CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(CDPATH="" cd -- "${SCRIPT_DIR}/.." && pwd -P)"
+SCRIPT_PATH="${REPO_ROOT}/scripts/check.sh"
+
+ENG_SANDBOX_BIN="${ENG_SANDBOX_BIN:-${HOME:-}/.config/engineering-qa/eng_sandbox_run.py}"
+if [ "$(uname -s)" = "Darwin" ] && [ "${ENG_SANDBOX_ACTIVE:-0}" != "1" ] && [ -f "$ENG_SANDBOX_BIN" ]; then
+  if [ "${ENG_SANDBOX:-1}" = "0" ]; then
+    echo "WARNING: ENG_SANDBOX=0 — bypassing local OS sandbox for scripts/check.sh" >&2
+  else
+    echo "[sandbox] wrapping scripts/check.sh via eng_sandbox_run.py (--deny-network)"
+    exec python3 "$ENG_SANDBOX_BIN" --workspace "$REPO_ROOT" --deny-network -- bash "$SCRIPT_PATH" "$@"
+  fi
+fi
 
 cd "${REPO_ROOT}"
 
