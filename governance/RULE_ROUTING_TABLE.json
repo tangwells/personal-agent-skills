@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "ssot_path": "governance/TEAM_RULES_SSOT.md",
+  "ssot_logical_path": "~/Developer/agent-skills/governance/TEAM_RULES_SSOT.md",
+  "routing_table_path": "governance/RULE_ROUTING_TABLE.json",
+  "memory_pointer_template": "公共规则 SSOT：~/Developer/agent-skills/governance/TEAM_RULES_SSOT.md（路由表：~/Developer/agent-skills/governance/RULE_ROUTING_TABLE.json；本文件仅留专属单行事实）",
+  "weekly_memory_audit": {
+    "owner_bot": "财务主管",
+    "schedule": "周一 10:00",
+    "mode": "readonly_scan_then_needs_you",
+    "blind_delete_forbidden": true
+  },
+  "bots": [
+    {
+      "name": "小秘",
+      "tier": "coordination",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "项目管理主管",
+      "tier": "coordination",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "工程主管",
+      "tier": "coordination",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "知识管理主管",
+      "tier": "coordination",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "财务主管",
+      "tier": "operations",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "算法工程师",
+      "tier": "execution",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "IE工程师",
+      "tier": "execution",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "前端工程师",
+      "tier": "execution",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "MN与Anki负责人",
+      "tier": "execution",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "工程质检官",
+      "tier": "qa",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    },
+    {
+      "name": "知识质检官",
+      "tier": "qa",
+      "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005"]
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "TR-001",
+      "title": "执行类模型分层规范",
+      "anchor": "tr-001-model-tiering",
+      "applies_to": ["all"],
+      "coordination_soul_sync": [],
+      "dedup_keywords": [
+        "Gemini\\s+Helium",
+        "Codex\\s+DeepSeek",
+        "严禁.*xhigh",
+        "执行类模型分层"
+      ]
+    },
+    {
+      "rule_id": "TR-002",
+      "title": "主聊天缓存治理与跨 Bot 上下文隔离规范",
+      "anchor": "tr-002-context-isolation-cache",
+      "applies_to": ["all"],
+      "coordination_soul_sync": [],
+      "dedup_keywords": [
+        "--chat\\s+new",
+        "3[–-]8\\s*行结论",
+        "03:00[–-]03:30",
+        "0-Token\\s*阈值脚本"
+      ]
+    },
+    {
+      "rule_id": "TR-003",
+      "title": "按需 `/in-your-own-words` 规范",
+      "anchor": "tr-003-on-demand-in-your-own-words",
+      "applies_to": ["all"],
+      "coordination_soul_sync": [],
+      "dedup_keywords": [
+        "/in-your-own-words.*不再默认",
+        "不再默认启用.*in-your-own-words",
+        "按需.*in-your-own-words"
+      ]
+    },
+    {
+      "rule_id": "TR-004",
+      "title": "跨 Bot 派单原文传递与软硬边界分离规范",
+      "anchor": "tr-004-verbatim-handoff-boundaries",
+      "applies_to": ["all"],
+      "coordination_soul_sync": [
+        "小秘",
+        "项目管理主管",
+        "工程主管",
+        "知识管理主管"
+      ],
+      "dedup_keywords": [
+        "原样附带.*原始需求",
+        "软硬边界分离",
+        "硬边界.*参考启发",
+        "严禁.*参考启发.*强制"
+      ]
+    },
+    {
+      "rule_id": "TR-005",
+      "title": "Bot 记忆极轻化与周度记忆洁净巡检规范",
+      "anchor": "tr-005-lightweight-memory-hygiene",
+      "applies_to": ["all"],
+      "coordination_soul_sync": [],
+      "dedup_keywords": [
+        "周一\\s*10:00.*记忆",
+        "周度记忆洁净巡检",
+        "严禁任何\\s*AI\\s*盲删",
+        "只留专属单行事实"
+      ]
+    }
+  ]
+}

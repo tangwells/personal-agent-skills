@@ -1,0 +1,208 @@
+"""Structural, schema, and redaction tests for governance team rules SSOT and routing table."""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SSOT_PATH = REPO_ROOT / "governance" / "TEAM_RULES_SSOT.md"
+ROUTING_PATH = REPO_ROOT / "governance" / "RULE_ROUTING_TABLE.json"
+AGENTS_PATH = REPO_ROOT / "AGENTS.md"
+README_PATH = REPO_ROOT / "README.md"
+
+EXPECTED_RULE_IDS = ("TR-001", "TR-002", "TR-003", "TR-004", "TR-005")
+EXPECTED_COORDINATION_BOTS = (
+    "小秘",
+    "项目管理主管",
+    "工程主管",
+    "知识管理主管",
+)
+EXPECTED_ALL_BOTS = (
+    "小秘",
+    "项目管理主管",
+    "工程主管",
+    "知识管理主管",
+    "财务主管",
+    "算法工程师",
+    "IE工程师",
+    "前端工程师",
+    "MN与Anki负责人",
+    "工程质检官",
+    "知识质检官",
+)
+
+MAC_USER_PREFIX = "/" + "Users" + "/"
+WIN_USER_PREFIX = "C:\\" + "Users" + "\\"
+UUID_RE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)"
+)
+ANCHOR_TAG_RE = re.compile(r'<a\s+id="([a-z0-9-]+)"\s*></a>')
+RULE_HEADING_RE = re.compile(r"^##\s+(TR-\d{3})\b", re.MULTILINE)
+
+
+class TestTeamRulesSSOT(unittest.TestCase):
+    def _load_routing(self) -> dict:
+        self.assertTrue(ROUTING_PATH.is_file(), f"Missing routing table: {ROUTING_PATH}")
+        data = json.loads(ROUTING_PATH.read_text(encoding="utf-8"))
+        self.assertIsInstance(data, dict)
+        return data
+
+    def _load_ssot(self) -> str:
+        self.assertTrue(SSOT_PATH.is_file(), f"Missing SSOT document: {SSOT_PATH}")
+        return SSOT_PATH.read_text(encoding="utf-8")
+
+    def test_required_files_exist(self) -> None:
+        self.assertTrue(SSOT_PATH.is_file(), "governance/TEAM_RULES_SSOT.md must exist")
+        self.assertTrue(ROUTING_PATH.is_file(), "governance/RULE_ROUTING_TABLE.json must exist")
+
+    def test_routing_table_schema_and_bots(self) -> None:
+        data = self._load_routing()
+        self.assertEqual(data.get("schema_version"), 1)
+        self.assertEqual(data.get("ssot_path"), "governance/TEAM_RULES_SSOT.md")
+        self.assertIn("TEAM_RULES_SSOT.md", data.get("memory_pointer_template", ""))
+
+        audit = data.get("weekly_memory_audit")
+        self.assertIsInstance(audit, dict)
+        self.assertEqual(audit.get("owner_bot"), "财务主管")
+        self.assertIn("周一", audit.get("schedule", ""))
+        self.assertIn("10:00", audit.get("schedule", ""))
+        self.assertTrue(audit.get("blind_delete_forbidden"))
+
+        bots = data.get("bots")
+        self.assertIsInstance(bots, list)
+        bot_names = [b.get("name") for b in bots]
+        self.assertEqual(len(bot_names), len(EXPECTED_ALL_BOTS))
+        self.assertEqual(set(bot_names), set(EXPECTED_ALL_BOTS))
+        self.assertEqual(len(set(bot_names)), len(bot_names))
+
+        allowed_bot_keys = {"name", "tier", "rules"}
+        unexpected_keys = [
+            (b.get("name"), sorted(set(b.keys()) - allowed_bot_keys))
+            for b in bots
+            if set(b.keys()) - allowed_bot_keys
+        ]
+        self.assertEqual(unexpected_keys, [])
+
+    def test_rules_structure_uniqueness_and_patterns(self) -> None:
+        data = self._load_routing()
+        rules = data.get("rules")
+        self.assertIsInstance(rules, list)
+        rule_ids = [r.get("rule_id") for r in rules]
+        self.assertEqual(rule_ids, list(EXPECTED_RULE_IDS))
+        self.assertEqual(len(set(rule_ids)), len(rule_ids))
+
+        valid_roles = set(EXPECTED_ALL_BOTS) | {"all"}
+        invalid_applies = [
+            (r["rule_id"], role)
+            for r in rules
+            for role in r.get("applies_to", [])
+            if role not in valid_roles
+        ]
+        self.assertEqual(invalid_applies, [])
+
+        empty_applies = [r["rule_id"] for r in rules if not r.get("applies_to")]
+        self.assertEqual(empty_applies, [])
+
+        empty_keywords = [
+            r["rule_id"]
+            for r in rules
+            if not isinstance(r.get("dedup_keywords"), list) or not r["dedup_keywords"]
+        ]
+        self.assertEqual(empty_keywords, [])
+
+        bad_regexes = []
+        self.assertEqual(len(rules), len(EXPECTED_RULE_IDS))
+        for rule in rules:
+            keywords = rule["dedup_keywords"]
+            self.assertTrue(len(keywords) > 0)
+            for pattern in keywords:
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    bad_regexes.append((rule["rule_id"], pattern, str(exc)))
+        self.assertEqual(bad_regexes, [])
+
+        by_id = {r["rule_id"]: r for r in rules}
+        self.assertEqual(
+            set(by_id["TR-004"].get("coordination_soul_sync", [])),
+            set(EXPECTED_COORDINATION_BOTS),
+        )
+
+    def test_ssot_and_routing_table_one_to_one_anchors(self) -> None:
+        ssot = self._load_ssot()
+        data = self._load_routing()
+        rules = data["rules"]
+
+        ssot_rule_ids = RULE_HEADING_RE.findall(ssot)
+        self.assertEqual(ssot_rule_ids, list(EXPECTED_RULE_IDS))
+
+        ssot_anchors = set(ANCHOR_TAG_RE.findall(ssot))
+        routing_anchors = [r.get("anchor") for r in rules]
+        self.assertEqual(len(set(routing_anchors)), len(EXPECTED_RULE_IDS))
+        self.assertEqual(ssot_anchors, set(routing_anchors))
+
+        missing_titles = [r["rule_id"] for r in rules if r["title"] not in ssot]
+        self.assertEqual(missing_titles, [])
+
+    def test_ssot_core_clauses_present(self) -> None:
+        ssot = self._load_ssot()
+        required_snippets = (
+            "Gemini Helium",
+            "medium",
+            "Codex DeepSeek",
+            "high",
+            "xhigh",
+            "--chat new",
+            "--item",
+            "3–8 行",
+            "03:00–03:30",
+            "财务主管",
+            "/in-your-own-words",
+            "硬边界",
+            "参考启发",
+            "SOUL.md",
+            "MEMORY.md",
+            "周一 10:00",
+            "Needs you",
+            "严禁任何 AI 盲删",
+        )
+        missing = [s for s in required_snippets if s not in ssot]
+        self.assertEqual(missing, [])
+
+    def test_bot_rule_references_have_no_dangling_ids(self) -> None:
+        data = self._load_routing()
+        valid_ids = {r["rule_id"] for r in data["rules"]}
+        dangling = [
+            (b["name"], rid)
+            for b in data["bots"]
+            for rid in b.get("rules", [])
+            if rid not in valid_ids
+        ]
+        self.assertEqual(dangling, [])
+
+    def test_redaction_and_no_local_paths_or_uuids(self) -> None:
+        ssot = self._load_ssot()
+        routing_raw = ROUTING_PATH.read_text(encoding="utf-8")
+        combined = f"{ssot}\n{routing_raw}"
+        self.assertNotIn(MAC_USER_PREFIX, combined, "Governance files contain macOS user path")
+        self.assertNotIn(WIN_USER_PREFIX, combined, "Governance files contain Windows user path")
+        self.assertEqual(UUID_RE.findall(combined), [], "Governance files contain UUID")
+        self.assertEqual(SECRET_RE.findall(combined), [], "Governance files contain secret pattern")
+
+    def test_repo_indexes_link_governance_ssot(self) -> None:
+        agents = AGENTS_PATH.read_text(encoding="utf-8")
+        readme = README_PATH.read_text(encoding="utf-8")
+        self.assertIn("governance/TEAM_RULES_SSOT.md", agents)
+        self.assertIn("governance/RULE_ROUTING_TABLE.json", agents)
+        self.assertIn("governance/TEAM_RULES_SSOT.md", readme)
+        self.assertIn("governance/RULE_ROUTING_TABLE.json", readme)
+
+
+if __name__ == "__main__":
+    unittest.main()
