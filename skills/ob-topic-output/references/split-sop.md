@@ -82,7 +82,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
 ### H2 迁移映射
 | `fromTopic` | `oldH2` | `toTopic` | `newH2` | `rewritten` | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `<sourceTopic>` | 原 H2 标题 | `<S_new1>` | 目标 H2（≤28 字） | `false` / `true` | `false` 无损保留掌握度；`true` 归 `L0` |
+| `<sourceTopic>` | 原 H2 标题 | `<S_new1>` | 目标 H2（≤28 字） | `false` / `true` | 标记蓝图是否改写标题；仅用于正文/反链迁移，不迁移逐 H2 掌握度 |
 
 ### 文件级双链修正（`fileLinkOverrides`，默认保留 `[[S_old]]`）
 | `file` | `oldLink` | `newLink` | 语义错位理由 |
@@ -168,17 +168,16 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
         - **零丢卡硬门禁（`SPLIT_MN_CARD_LOSS`）**：原 `sourceTopic` 全部有效 `marginnote4app://` UUID 减去目标合并集与 `explicitlyDroppedMnIds` 后必须为空，否则 `exit 2` 阻断；
         - 保留其余既有硬门禁（私有脱敏词表零命中、禁无授权写 `常青`、`H2 ≤ 28 字`、4 空格嵌套列表、`mn_cited_digest` 等）。
     - **全库 `#H2` 反链自动重写**：扫描活目录 `03_Area`、`04_Project`、`05_Study`、`06_日志`、`07_Resource`、`08_假设`（跳过 `.obsidian`、`.trash`、`01_附件`、`Agent Deck`、`10_Archive`），按 `h2Moves` 重写 `[[fromTopic#oldH2]]` 并保留 `|alias`，同时应用 `fileLinkOverrides`；被改写的外部文件落盘前统一备份至 `<backup-dir>/backlinks/<relpath>`；写后校验 `broken_h2_links == 0`，失败自动回滚。
-6. **无损迁移 Socratic / `orca-ir-queue` 状态**：
+6. **迁移课题级 Socratic / `orca-ir-queue` 状态**：
     ```sh
     python3 ~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py migrate-split \
       --manifest <artifact dir>/scratch/split-manifest.json \
       [--vault <path>] [--today YYYY-MM-DD] [--dry-run] [--json]
     ```
-    - 迁移 `~/.local/state/orca-ir-queue/socratic-state/<sourceTopic>.json` 并经 `orca-ir-queue sync-batch` 原子更新队列；
-    - `rewritten: false` 的 H2 无损迁移 `level`/`passedAt`/`deferred`/`lastCheckedDate`/考评历史及 Anki L4 放行资格；
-    - `rewritten: true` 或目标课题新增的 H2 重置为 `L0`；
-    - 新建目标课题继承 `max(source_businessPriority, derived_priority)`；
-    - 若某课题全部 H2 均达 L4，沿用既有 S3 `+7d` 规则。
+    - 以原子写入维护 v4 课题级状态（`stage`、`startedAt`、`masteredAt`、`graduated*`、`savedState`），并经 `orca-ir-queue sync-batch` 更新队列；H2 主张每次由目标 Markdown 动态解析，不在状态文件中逐节保存分数或考评历史；
+    - 新拆分目标建立 `stage=S2` 状态并继承父课题 `startedAt`（父为空则保持未开练）；已有目标状态完整保留，仅在自身 `startedAt` 为空或晚于父课题时回填更早的父 `startedAt`，防止已放行 Anki 卡回退；
+    - 新建目标队列项继承源课题业务优先级（源无状态时按目标标签推导）；已开练项 `intervalDays=2`、排期为 `+2d`，未开练项为 `1` 天；已有目标队列项只同步标题/主题标签，不改其既有排期与优先级；
+    - `rewritten` 仅描述正文 H2 标题/内容是否改写；本次迁移不据此复制、重置或重算任何逐 H2 掌握度。
 7. **公开篇自动发布**：若任一目标课题为 `publish: true`（含更新与新建），按 `SKILL.md` 第 4 节执行 `publish_garden.py` 完成脱敏与签章双重校验后自动发布。
 8. **拆后回读验收**：
     - 运行 `ob_study_lint.py --only bloat` 确认原篇与新篇均已退出亮灯（或符合预期）；
@@ -192,7 +191,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
 ### 质检核查要点
 - `split-manifest.json` 含有效 `ownerApprovalRef`，`sourceTopic`/`targetTopics` 与 staged 文件集合严格一致；多篇拆分目录中每份 `<stem>.qa-verdict.json` 均绑定 `artifactSha256 == staged_sha256` 且 `packetSha256 == splitManifestSha256`。
 - `explicitlyDroppedMnIds` 与蓝图一致，无非授权丢卡（零丢卡硬门禁 `SPLIT_MN_CARD_LOSS` 通过）。
-- `rewritten: false` 的 H2 主张与核心论证确实未作实质改写（避免把重写内容伪装为免考迁移）。
+- `rewritten: false` 的 H2 主张与核心论证确实未作实质改写；核查迁移报告只宣称课题级 `startedAt` 继承与既有状态保留，不虚构逐 H2 掌握度迁移。
 - 每篇拆分后课题主题内聚、无重复堆砌、`H2 ≤ 28 字`、嵌套列表 4 空格缩进合规、无未经授权直写 `常青`。
 - `publish: true` 篇通过 **Neon High** 公网脱敏专检且私有脱敏词表零命中。
 - `fileLinkOverrides` 仅修正蓝图声明的语义错位文件级链接；`--dry-run` 预演无异常外部文件误改。
@@ -200,5 +199,5 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
 ### 回滚与安全边界
 - **课题文件备份**：`ob_topic_apply.py` 写前备份原 `sourceTopic` 及被覆写目标篇至 `<backup-dir>`（默认 `<vault>/.obsidian/backups/ob-topic-output/`）。
 - **外部反链备份与自动回滚**：被改写的外部反链文件全部备份至 `<backup-dir>/backlinks/<relpath>`；写后 `broken_h2_links != 0` 时脚本自动回滚并退出非 0。
-- **学习状态备份**：`socratic_ir.py migrate-split` 以原子写入落盘 `~/.local/state/orca-ir-queue/socratic-state/<topicId>.json`，且不破坏原有 `<sourceTopic>.json` 状态与队列快照（备份位于 `~/.local/state/orca-ir-queue/backups/`）。
+- **学习状态边界**：`socratic_ir.py migrate-split` 以原子写入落盘目标 `~/.local/state/orca-ir-queue/socratic-state/<topicId>.json` 并保留既有目标状态；源状态仅在源同时为目标时按上述继承规则更新，不删除其他课题状态。课题文件与反链回滚仍由 `ob_topic_apply.py` 的备份链负责。
 - **库级兜底**：执行前已通过 `obsidian-mirror` 留存单向镜像快照；任何跨步异常可按备份目录逐层还原，绝不修改 iCloud 原库外未授权文件，也绝不自动改写 MarginNote。

@@ -98,7 +98,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --delta
 
 当本 Job 关联的所有 `mn-zettelkasten` 批次完工后，由 `job_runner.py` 在 `--chat new` 净窗唤醒执行 `~/.gemini/config/skills/ob-topic-output/scripts/ob_mn_sync_check.py --roots <本次变动根UUID...>` 并按三档自动分流（手调入口 100% 保持兼容）：
 
-1. **已有绑定课题增量更新（自动）**：命中 `05_Study/` 已有硬绑定课题的新卡/新边，按**一课题一 `topic_output` Ticket（一课题一净窗）**自动完成 Delta Sync 起草 → `--chat new` 质检盲审（Neon High 脱敏+语义）→ `~/.gemini/config/skills/ob-topic-output/scripts/ob_topic_apply.py --job-id <jobId>` 验签落盘 → `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py sync-h2` 补考同步 → `~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py --job-id <jobId>` 自动发布。
+1. **已有绑定课题增量更新（自动）**：命中 `05_Study/` 已有硬绑定课题的新卡/新边，按**一课题一 `topic_output` Ticket（一课题一净窗）**自动完成 Delta Sync 起草 → `--chat new` 质检盲审（Neon High 脱敏+语义）→ `~/.gemini/config/skills/ob-topic-output/scripts/ob_topic_apply.py --job-id <jobId>` 验签落盘 → `~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py --job-id <jobId>` 自动发布。
 2. **满足拉式门槛的新建课题（自动起草 + 红灯兜底）**：未绑定簇满足拉式门槛（被当前 Job 关联的活跃项目/阅读指引/Area/假设倒逼，或已汇聚 `≥2` 个不同来源）时，自动派生新建课题 Ticket 走净窗起草与盲审（疑似重复建文、脱敏命中、直写 `常青` 仍由质检官硬拦截转红灯）。
 3. **纯单书 P2 储备（静默止步）**：不满足拉式门槛的单书纯定义/分类知识标记为 `skipped_p2`，静默留在 MarginNote 与 Anki，不注水个人知识库（在最终 Job 终报中一行交代）。
 
@@ -143,7 +143,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_topic_apply.py \
 
 若报告含阻塞项（退出码非 0），立即定点修复并重跑（含重新申请签章，若产物字节变化）直至 `PASS`。
 
-落盘回读 `PASS` 后，若本次增量新增或实质改写已有课题（尤其已毕业 `常青` 课题）的 H2 主张，立即提示/执行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py sync-h2 --topic <S编号>`，仅激活新增/改动 H2 补考（绝不重置已达标 H2 的 `level`/`passedAt`）；已毕业课题在 `orca-ir-queue` 中的条目会被重新激活至次日（`today+1d`）进入增量补考队列。
+落盘回读 `PASS` 后不调用逐 H2 补考同步。已毕业常青课题的新增或改写默认保持 `状态: 常青`、毕业队列项与 `savedState`，不自动踢回每日队列或重置 `startedAt`；若主人之后明确要求重新开练，另行处理既有 S4 状态与队列，本流程不隐式重开。
 
 ### 写后自动发布（Digital Garden）
 
@@ -180,9 +180,9 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py \
    - **修正反驳**：依据冲突关系或已结案假设卡显式修订受影响的判断与边界；
    - **消解开放问题**：更新或移除已获回答的条目；同步清理/替换不再依赖的失效 MN 引用；
    - **提炼/修订 H2 主张句**：新证据改变主张边界时提议改写 H2；**改动任何既有 H2 前，先全库检索 `[[<S编号>#<旧H2>]]` 引用**，在预览中列出受影响文件并在用户确认后同步更新；
-   - **拆分过宽课题**：单篇课题膨胀出彼此独立的机制群，或触发 `--only bloat` 亮灯且经 Neon 语义复核判定低内聚时，按 [`references/split-sop.md`](references/split-sop.md) 走两步治理（主人拍板拆分蓝图 → `知识质检官` 隔离盲审签章 → `~/.gemini/config/skills/ob-topic-output/scripts/ob_topic_apply.py --split-manifest` 拆写并全库重写 `#H2` 反链 → `socratic_ir.py`（`migrate-split`）无损迁移掌握度与 Anki 放行）。
+   - **拆分过宽课题**：单篇课题膨胀出彼此独立的机制群，或触发 `--only bloat` 亮灯且经 Neon 语义复核判定低内聚时，按 [`references/split-sop.md`](references/split-sop.md) 走两步治理（主人拍板拆分蓝图 → `知识质检官` 隔离盲审签章 → `~/.gemini/config/skills/ob-topic-output/scripts/ob_topic_apply.py --split-manifest` 拆写并全库重写 `#H2` 反链 → `socratic_ir.py`（`migrate-split`）继承父课题 `startedAt` 并保住 Anki 放行）。
 4. **未绑定/`雏形` 课题转正**：首次合入尚缺 MN 绑定的课题时，于 frontmatter 补写 `mn_roots:` 列表（存放根 UUID），使其纳入精确 UUID 差集追踪（不写入正文顶部引文块）；`雏形` 课题首次合入 H2 论证后，将 `状态` 晋升为 `生长中`。
-5. **增量补考联动**：本轮新增 H2 或实质改写既有 H2 主张（尤其已毕业 `常青` 课题）落盘验收后，提示/执行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py sync-h2 --topic <S编号>`，仅激活新增/改动 H2 的补考；不重复激活未改动的已达标 H2。
+5. **增量更新联动**：v4 不保存或同步逐 H2 掌握度，也不因新增/改写 H2 自动重排已毕业课题；`生长中` 课题下次原版训练直接读取当前 Markdown H2 链，`常青` 课题默认保持 `常青` 与毕业状态。
 
 ## 全库只读体检与开放问题汇总
 

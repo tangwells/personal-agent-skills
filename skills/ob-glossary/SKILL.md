@@ -1,6 +1,6 @@
 ---
 name: ob-glossary
-description: 维护 Obsidian 两级术语库（07_Resource/术语/）单一写入源。在直接定名、OB 五流程（闪念/假设/课题输出/主题思辨/阅读指引）遇冲突或边界词、socratic-tutor 收尾、文档收割或跨层晋升时调用。
+description: 维护 Obsidian 两级术语库（07_Resource/术语/）单一写入源。在直接定名、OB 五流程（闪念/假设/课题输出/主题思辨/阅读指引）遇冲突或边界词、文档收割或跨层晋升时调用。
 argument-hint: "待定名/修订的术语（可注明领域/项目） | 从 [[文档]] 收割 | 晋升 <术语> 到 <领域ID> | 校验"
 ---
 
@@ -9,11 +9,11 @@ argument-hint: "待定名/修订的术语（可注明领域/项目） | 从 [[�
 ## 定位与边界
 
 - **职责**：维护 `<vault>/07_Resource/术语/` 两级术语库（`areas/<领域ID>/GLOSSARY.md` 与 `projects/<项目ID>/GLOSSARY.md`）的**单一写入真身**（Vocabulary underneath），支持显式定名、批量收割、跨层晋升与上游内联拉起。
-- **双层术语分工**：领域通用规范词及其标准概念定义归 MN `知识树` 承载（AI 维护的成文前整理台 + 1 跳神经复习底座，本 skill 只读引用其定义，不重复落盘）；个人知识库 `07_Resource/术语/` 仅收个人/项目场景边界词、偏俗语与易混称，并作为其唯一写入真身。
+- **双层术语分工**：领域通用规范词及其标准概念定义归 MN `知识树` 承载（AI 维护的成文前整理台，本 skill 只读引用其定义，不重复落盘）；个人知识库 `07_Resource/术语/` 仅收个人/项目场景边界词、偏俗语与易混称，并作为其唯一写入真身。
 - **写权边界**：仅允许写入 `07_Resource/术语/`（`GLOSSARY.md`、`GLOSSARY-MAP.md`）以及回填 `03_Area/`、`04_Project/` 目标页的 `glossary:` 字段与 `tab: 术语库` 双链；不写入 `05_Study/`、`06_日志/`、`08_假设/` 或 MarginNote。
 - **外部规范指针**：
   - 格式规范、懒创建与三处同步细则（执行写操作前务必先读取）→ `~/.gemini/config/skills/ob-glossary/references/glossary-spec.md`
-  - 跨网阶段边界与 `socratic-tutor` 收尾统一拉起契约 → `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`（§1、§3、§4.1）
+  - 跨网阶段边界与按需拉起契约 → `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`（§1、§3）
 - **只读工具脚本**（查词、聚合两级词表与写后校验）：
   ```sh
   python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py index
@@ -27,7 +27,7 @@ argument-hint: "待定名/修订的术语（可注明领域/项目） | 从 [[�
 
 | 意图 | 进入模式 |
 | --- | --- |
-| 直接录入/辨析/修订术语，或由上游 OB 技能 / `socratic-tutor` 收尾拉起 | **模式 1：内联质询与增量录入 / 冲突修订** |
+| 直接录入/辨析/修订术语，或由上游 OB 技能 / 实际术语冲突拉起 | **模式 1：内联质询与增量录入 / 冲突修订** |
 | 从 `05_Study/`、`07_Resource/Personal/`（如 `4.3`）、`04_Project/` 或 `03_Area/` 批量提词 | **模式 2：指定文档批量收割** |
 | 将 `projects/<Pxx>` 术语晋升至 `areas/<Axx>`、合并去重或归档退役词库 | **模式 3：跨层晋升与存量修订** |
 | 仅检查术语库健康度、三处同步或禁用词碰撞 | **只读体检**（运行 `python3 ~/.gemini/config/skills/ob-glossary/scripts/glossary_tool.py verify` 并汇报） |
@@ -68,5 +68,4 @@ argument-hint: "待定名/修订的术语（可注明领域/项目） | 从 [[�
 ## 交接
 
 - **上游 OB 五技能内联返回**（`ob-capture-spark`、`ob-hypothesis`、`ob-topic-output`、`ob-theme-review`、`ob-reading-guide`；会话策略：`Continue`）：模式 1 落盘校验完成后，用一句话回报最新规范词与写入路径，立即交还上下文恢复原主流程。
-- **`socratic-tutor` 收尾联动**（会话策略：`Continue`；触发时机与暂记规则见 `shared-protocols.md` §4.1）：在训练/子技能收尾阶段承接暂记术语并按模式 1 落盘，完成后交还结果。
 - **独立显式调用**：交付落盘路径与 `verify` 零错结论后即停止，不越界改动其他目录。

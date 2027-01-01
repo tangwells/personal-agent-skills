@@ -32,7 +32,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 复用与治理（Obsidian + 外部节点）
     ├── 衔接式阅读指引（问题↔知识，07_Resource/Personal）：ob-reading-guide（`guide_format: bridge`；无书单/未命中时三源盘点 + deep-research 补缺）
     ├── 常青课题综合（05_Study）：ob-topic-output（雏形 → 生长中 → 常青；含膨胀诊断 ob_study_lint.py --only bloat 与受控拆分 split-sop.md）
-    ├── 闭卷掌握度训练（外部）：socratic-tutor（仅限 05_Study/ 课题；每日与阅读指引精读共入「今日增量学习」全排期滚动交替队列：S2a 免分拣以问代讲 / S2b 以问代讲与闭卷交替 + 间隔回马枪，跨天 L4，全量通关；含无感神经复习与毕业退场）
+    ├── 原版对话训练（外部）：socratic-tutor（上游原版不改；只接 `05_Study/` 当前 H2 主张链；`queue` 纯按优先级/到期排序；自动存原版 `save state` 纯文本，混合终测通过转 S3，常青压测后 `graduate`）
     ├── 主题思辨与涌现（开卷压力测试/orca-ir-queue/晋级常青）：ob-theme-review
     ├── 假设验证（08_假设）：ob-hypothesis（结案沉淀 MN 并回流课题）
     ├── Area 活基线巡检与签核（03_Area）：ob-area-audit（周/月/季只读巡检、回写拦截与熔断）
@@ -41,7 +41,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
     ├── 开工 / 写 `SPEC` 前的主干对齐：in-your-own-words（只读 1–3 段线性复述，按需查词静默对齐规范词）
     ├── 多轮迭代后 / 大里程碑收尾的代码库瘦身（按需只读）：lean-code-audit（仅输出删、合并或替换为标准库的行动清单）
     ├── 待拍板问题 / 未定边界 / 术语歧义：grilling（`/grill-me`，同会话 `Continue` 逐轮拍板）
-    └── 底层受控术语库（07_Resource/术语）：ob-glossary（唯一写入源；OB 五技能内联、socratic-tutor 收尾拉起）
+    └── 底层受控术语库（07_Resource/术语）：ob-glossary（唯一写入源；OB 五技能与显式冲突时按需内联）
 ```
 
 ## 按处境选路
@@ -60,13 +60,13 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 | MarginNote 连接、授权或底层能力读取失败 | `mn-bridge` | 在连接层完成诊断，不绕过运行时规程 |
 | 刚完成 MN 生长查影响面，或要把已连接知识写成/增量重构 `05_Study/` 课题 | `ob-topic-output`（写文/重构**新开会话**；纯同步检查可 `Continue`） | 跑完 `ob_mn_sync_check.py` 或交付合规课题（首次合入转 `生长中`） |
 | `05_Study/` 课题膨胀（核心 H2≥5 或正文≥7000 字）或需受控拆分迁链 | `ob-topic-output`（按 `ob-topic-output/references/split-sop.md`；**新开会话**） | `ob_study_lint.py`（`--only bloat`） + 蓝图拍板 → 质检盲审签章 → `ob_topic_apply.py`（`--split-manifest`） + `socratic_ir.py`（`migrate-split`） |
-| 课题 `生长中` 但待首次以问代讲，或闭卷讲不清/不会推演（S2a/S2b） | `socratic-tutor`（**每天新开「今日增量学习」会话**；`socratic_ir.py`（`queue`）经 `orca-ir-queue` CLI 合并扫描 `study` 与 `guide` 全量到期项滚动交替推进，取消 3 篇硬上限；静默加载 OB 双链 + MN 1 跳节点） | 滚动交替（每 2 条高优主线插 1 条树突保鲜槽；点评完无缝直出下一棒，课题单棒按掌握信号自然收口，`L0` 回归原版以问代讲（不甩大段讲义、一次 1 题、开场与等级变动亮 `█`/`░` ASCII 技能图），推进中穿插跨自然日间隔回马枪（禁对当日 `L0` 回马枪，未过降级重访），需 `@MN与Anki负责人` 裁原文时异步派出不阻塞）；**显式说「结束 / 收工 / 写入」才批量落盘**（`record-batch` + 必要时 `ir_points.py`（`sync-batch`）；回检降回 `<4` 清空 `passedAt`）；单 H2 达 `L1`（当日封顶 `L1`、非 `deferred`）即并行解锁对应 Anki 新卡前排资格，跨天无提示达 `L4`，全量通关（含 `deferred`）转 S3，晋级 `常青` 后 `graduate`（`done --reason graduated`）退场 |
-| `orca-ir-queue` 推回旧课题跨课题/项目碰撞、扫描休眠资产，或压测 ≥L4 课题晋级 `常青` | `ob-theme-review`（**新开会话**） | 完成开卷思辨与增量分流；经 ≥2 轮独立对抗追问可拍板晋级 `常青` |
+| 课题处于 S2（待开练/进行中），需按原版流程理解或通过混合终测 | `socratic-tutor`（**新开会话**；先跑 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py queue`；`study` 读当前 H2 链，`guide` 只走阅读指引门禁） | 队列严格按 `(-businessPriority, nextReviewAt, itemId)` 排序并全量返回；暂停以 `record --saved-state-file` 保存原版纯文本并顺延 `+2d`，混合终测通过用 `--mastered` 转 S3（`+7d`）；`startedAt` 非空即课题级放行 Anki，`masteredAt` 只表示课题终测通过 |
+| `orca-ir-queue` 推回旧课题跨课题/项目碰撞、扫描休眠资产，或 S3 课题 `dueS3[]` 待压测 | `ob-theme-review`（**新开会话**） | 完成开卷思辨与增量分流；经受独立对抗压测且主人拍板后可晋级 `常青`，回读后执行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py graduate` |
 | 有待证伪判断需立假设卡、挑战判定标准、补证据或结案回流 | `ob-hypothesis` | 完成晋升/挑战/证据或结案沉淀（MN + 关联课题） |
 | 例行周/月/季 Area 活基线巡检、排查回写拦截/依赖断链，或对 Area 签核/熔断 | `ob-area-audit` | 输出绿灯静音简报，获批签核/豁免/归档均经预览确认与回读 |
 | 出现值得保留的新问题、项目判断或待研究方向 | `ob-capture-spark` | 闪念写入当日日志（领域/项目闪念对齐两级术语库）并明确下一站 |
 | 需对单个孤立闪念或子脉络给出只读归树与树内五类关系挂接建议 | `ob-spark-zettelkasten`（亦由 `orca-sparktree` 触发） | 输出 3–8 行结论 + 唯一合法 `sparktree-organize-v1` JSON，待确认后落盘 |
-| 新增/辨析/修订边界词、批量收割候选术语，或将项目术语晋升至领域级 | `ob-glossary`（亦由 OB 五技能内联、`socratic-tutor` 收尾拉起） | 通过「边界/消歧」门槛，三处同步落盘且 `glossary_tool.py` 校验零错 |
+| 新增/辨析/修订边界词、批量收割候选术语，或将项目术语晋升至领域级 | `ob-glossary`（亦由 OB 五技能或实际术语冲突按需内联） | 通过「边界/消歧」门槛，三处同步落盘且 `glossary_tool.py` 校验零错 |
 | 开工、改文档或进入 `/grill-me` 前，只把原始需求对齐成主干（查词仅静默规范用词） | `in-your-own-words` | 线性复述经用户确认主干对齐；待决边界与歧义统一交接 `/grill-me` |
 | 多轮 AI 迭代后、大里程碑收尾或配合 `/improve-codebase-architecture`，需要按需检查代码冗余 | `lean-code-audit`（仅手动调用、只读） | 输出含路径、行号、原因与验证命令的删/合并/替换为标准库行动清单 |
 | 存在待拍板问题、未定边界或术语歧义，需要逐轮拍板 | `grilling`（`/grill-me`，同会话 `Continue`） | 设计树所有分支完成拍板，用户确认达成共享理解 |
@@ -83,7 +83,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 
 给出一站后即停止，不自动串跑整条链路；所有写入遵循目标 skill 的确认边界。
 
-- **口语“下一个待处理阅读点”默认口径**：当用户询问“下一个待处理的阅读点是啥”或类似口语化问题时，默认经 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py`（`queue`，底层调用 `orca-ir-queue` CLI）合并扫描 `study` 与 `guide` 条目，按本地时间（UTC+8）筛选截至今日及之前到期的活跃项（排除 `done`/`suspended` 与远期休眠项），按 `(优先级降序, 到期时间升序)` 直接返回榜首那一条（若跨日临近有更高优先级项即将到期，附一句提示）。
+- **口语“下一个待处理阅读点”默认口径**：当用户询问“下一个待处理的阅读点是啥”或类似口语化问题时，默认运行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py queue`（经 `orca-ir-queue` CLI），取截至今日到期的活跃 `study` 与 `guide` 主列表，严格按 `(-businessPriority, nextReviewAt, itemId)` 返回榜首；到期 S3 课题只在 `dueS3[]` 单列，不混入主列表。
 - **拆书早触发并行反哺**：`mn-dissect` 经 `知识质检官` 签章落库后，不等下游 `mn-distill` 完成，即刻并行回传深链触发 `ob-reading-guide` 反哺、`orca-ir-queue` 归档与精简候选 `05_Study/` 课题清单。
 
 ## 模型推荐与治理分层
