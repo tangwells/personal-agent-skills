@@ -75,9 +75,16 @@
       "applies_to": ["all"],
       "coordination_soul_sync": [],
       "dedup_keywords": [
-        "Gemini\\s+Helium",
+        "deepseek-flash|DeepSeek-V4\\.1-Flash",
         "Codex\\s+DeepSeek",
-        "严禁.*xhigh",
+        "严禁.*deepseek-v4-pro",
+        "Gemini Helium.*Medium.*一次修过",
+        "Gemini\\s+Helium",
+        "工程质检官.*知识质检官.*Gemini\\s+Neon",
+        "跨模型族异构盲审",
+        "09:00[–-]12:00.*14:00[–-]18:00",
+        "5\\s*折半价.*缓存命中\\s*`?\\$0\\.003",
+        "xhigh.*禁用|禁用.*xhigh|严禁.*xhigh",
         "执行类模型分层"
       ]
     },

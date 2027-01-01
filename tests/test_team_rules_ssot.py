@@ -161,11 +161,15 @@ class TestTeamRulesSSOT(unittest.TestCase):
     def test_ssot_core_clauses_present(self) -> None:
         ssot = self._load_ssot()
         required_snippets = (
+            "Codex `deepseek-flash`",
+            "DeepSeek-V4.1-Flash",
+            "--agent codex --model deepseek-flash --effort high",
+            "deepseek-v4-pro",
             "Gemini Helium",
-            "medium",
-            "Codex DeepSeek",
-            "high",
             "xhigh",
+            "Gemini Neon",
+            "跨模型族异构盲审",
+            "5 折半价",
             "--chat new",
             "--item",
             "3–8 行",
@@ -195,6 +199,211 @@ class TestTeamRulesSSOT(unittest.TestCase):
         )
         missing = [s for s in required_snippets if s not in ssot]
         self.assertEqual(missing, [])
+
+    def test_tr001_dual_pool_routing_clauses(self) -> None:
+        ssot = self._load_ssot()
+        data = self._load_routing()
+        by_id = {r["rule_id"]: r for r in data["rules"]}
+        self.assertIn("TR-001", by_id)
+        tr001 = by_id["TR-001"]
+        self.assertEqual(tr001.get("title"), "执行类模型分层规范")
+        self.assertEqual(tr001.get("anchor"), "tr-001-model-tiering")
+
+        section_match = re.search(
+            r'<a\s+id="tr-001-model-tiering"\s*></a>\s*##\s+TR-001\b.*?(?=\n---\n|\Z)',
+            ssot,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(section_match, "Missing TR-001 section in TEAM_RULES_SSOT.md")
+        section = section_match.group(0)
+
+        for snippet in (
+            "代码实现、单测、脚本编写、重构、仓库级检索排查",
+            "Codex `deepseek-flash`",
+            "DeepSeek-V4.1-Flash",
+            "--agent codex --model deepseek-flash --effort high",
+            "严禁使用 `deepseek-v4-pro`",
+            "同一工程切片或知识 Ticket",
+            "判黄灯打回（R1 失败）",
+            "R2 修复必须自动回退至 `Gemini Helium (Medium)` 一次修过",
+            "严禁让 `deepseek-flash` 在硬骨头上反复拉扯",
+            "拖累昂贵的 `Gemini Neon High` R2 复审",
+            "L1 架构规划",
+            "单向门 ADR",
+            "编排决策",
+            "L4 前端 0→1 视觉设计",
+            "知识强协议终审",
+            "`工程质检官`/`知识质检官`",
+            "均保留 **`Gemini Neon`**",
+            "跨模型族异构盲审",
+            "`xhigh` 依旧禁用",
+            "北京时间 UTC+8",
+            "高峰原价仅限非中国法定节假日的工作日",
+            "09:00–12:00",
+            "14:00–18:00",
+            "工作日 `18:00–次日 09:00`",
+            "午休 `12:00–14:00`",
+            "周末全天",
+            "法定节假日全天",
+            "5 折半价",
+            "缓存命中 `$0.003` / 未命中 `$0.15` / 输出 `$0.60` /M",
+        ):
+            self.assertIn(snippet, section)
+
+        for stale in (
+            "停止使用 Codex DeepSeek",
+            "执行类任务默认使用 **Gemini Helium",
+            "常规默认统一 `medium`",
+        ):
+            self.assertNotIn(stale, section)
+
+        patterns = [re.compile(p) for p in tr001.get("dedup_keywords", [])]
+        for probe in (
+            "Codex `deepseek-flash` / DeepSeek-V4.1-Flash",
+            "停止使用 Codex DeepSeek",
+            "Codex DeepSeek Flash",
+            "严禁使用 `deepseek-v4-pro`",
+            "R2 修复必须自动回退至 `Gemini Helium (Medium)` 一次修过",
+            "工程质检官/知识质检官均保留 Gemini Neon",
+            "跨模型族异构盲审",
+            "09:00–12:00 与 14:00–18:00",
+            "09:00-12:00 与 14:00-18:00",
+            "均为 5 折半价（缓存命中 `$0.003`",
+            "`xhigh` 依旧禁用",
+        ):
+            self.assertTrue(
+                any(pattern.search(probe) for pattern in patterns),
+                f"TR-001 dedup_keywords do not cover canonical clause: {probe}",
+            )
+
+        # Ensure en-dash / ASCII hyphen window and Codex DeepSeek regexes match specifically
+        codex_ds_matches = [p for p in patterns if p.search("停止使用 Codex DeepSeek")]
+        self.assertTrue(codex_ds_matches, "TR-001 dedup_keywords must match stale '停止使用 Codex DeepSeek'")
+        self.assertTrue(
+            any(p.search("Codex DeepSeek Flash") for p in patterns),
+            "TR-001 dedup_keywords must match 'Codex DeepSeek Flash'",
+        )
+        self.assertTrue(
+            any(p.search("09:00-12:00 与 14:00-18:00") for p in patterns),
+            "TR-001 dedup_keywords must match ASCII hyphen peak hours",
+        )
+        self.assertTrue(
+            any(p.search("09:00–12:00 与 14:00–18:00") for p in patterns),
+            "TR-001 dedup_keywords must match en-dash peak hours",
+        )
+
+    def test_derived_skill_routing_docs_stay_aligned_with_tr001(self) -> None:
+        common_stale = (
+            "停用 Codex DeepSeek",
+            "停止使用 Codex DeepSeek",
+            "统一委派 **Gemini Helium**",
+            "统一使用 **Gemini Helium**",
+            "全部执行类与脚本维护工作统一派给 **Gemini Helium**",
+            "编写维护交 **Gemini Helium**",
+            "调用 **Gemini Helium**",
+        )
+        per_file_expectations = {
+            REPO_ROOT / "skills" / "ask-knowledge" / "SKILL.md": (
+                "Codex `deepseek-flash`",
+                "严禁 `deepseek-v4-pro`",
+                "`Gemini Helium (Medium)`",
+                "R2 修复必须自动回退",
+                "`xhigh`",
+            ),
+            REPO_ROOT / "skills" / "ask-knowledge" / "references" / "shared-protocols.md": (
+                "Codex `deepseek-flash`",
+                "严禁 `deepseek-v4-pro`",
+                "`Gemini Helium (Medium)`",
+                "R2 修复自动回退",
+                "`xhigh`",
+            ),
+            REPO_ROOT / "skills" / "ob-topic-output" / "SKILL.md": (
+                "Codex `deepseek-flash`",
+                "严禁 `deepseek-v4-pro`",
+                "`Gemini Helium (Medium)`",
+                "R2 修复自动回退",
+                "`xhigh`",
+            ),
+            REPO_ROOT / "skills" / "ob-topic-output" / "references" / "delegation.md": (
+                "Codex `deepseek-flash`",
+                "严禁 `deepseek-v4-pro`",
+                "`Gemini Helium (Medium)`",
+                "R2 修复自动回退",
+                "`xhigh`",
+            ),
+            REPO_ROOT / "skills" / "ob-topic-output" / "references" / "split-sop.md": (
+                "Codex `deepseek-flash`",
+                "严禁 `deepseek-v4-pro`",
+                "`Gemini Helium (Medium)`",
+                "R2 修复自动回退",
+                "`xhigh`",
+            ),
+        }
+
+        self.assertTrue(common_stale, "common_stale blacklist must not be empty")
+        self.assertEqual(len(per_file_expectations), 5)
+        doc_texts = {
+            path: path.read_text(encoding="utf-8")
+            for path in per_file_expectations
+        }
+        stale_hits = [
+            (str(path.relative_to(REPO_ROOT)), stale)
+            for path, text in doc_texts.items()
+            for stale in common_stale
+            if stale in text
+        ]
+        self.assertEqual(stale_hits, [], f"Stale routing phrases found: {stale_hits}")
+
+        missing_required = [
+            (str(path.relative_to(REPO_ROOT)), required)
+            for path, required_snippets in per_file_expectations.items()
+            for required in required_snippets
+            if required not in doc_texts[path]
+        ]
+        self.assertEqual(missing_required, [], f"Missing TR-001 clauses: {missing_required}")
+
+        graph_path = REPO_ROOT / "skill-graph.json"
+        graph = json.loads(graph_path.read_text(encoding="utf-8"))
+        skills_by_id = {node["id"]: node for node in graph.get("skills", [])}
+        expected_deepseek_nodes = (
+            "mn-bridge",
+            "mn-audit",
+            "mn-review-collect",
+            "mn-anki-reconcile",
+            "mn-card-diagnose",
+            "mn-search",
+            "ob-reading-guide",
+            "ob-area-audit",
+        )
+        self.assertEqual(len(expected_deepseek_nodes), 8)
+        checked_nodes = 0
+        for skill_id in expected_deepseek_nodes:
+            self.assertIn(skill_id, skills_by_id, f"Missing node in skill-graph.json: {skill_id}")
+            model_tier = skills_by_id[skill_id].get("model_tier", {})
+            primary = model_tier.get("primary", "")
+            thinking = model_tier.get("thinking", "")
+            self.assertIn(
+                "Codex DeepSeek Flash",
+                primary,
+                f"skill-graph.json node {skill_id} primary must include 'Codex DeepSeek Flash', got: {primary!r}",
+            )
+            self.assertNotIn(
+                "Hydrogen",
+                primary,
+                f"skill-graph.json node {skill_id} primary must not retain 'Hydrogen', got: {primary!r}",
+            )
+            self.assertNotIn(
+                "Helium",
+                primary,
+                f"skill-graph.json node {skill_id} primary must not retain 'Helium', got: {primary!r}",
+            )
+            self.assertIn(
+                "high",
+                thinking,
+                f"skill-graph.json node {skill_id} thinking must include 'high', got: {thinking!r}",
+            )
+            checked_nodes += 1
+        self.assertEqual(checked_nodes, len(expected_deepseek_nodes))
 
     def test_tr006_post_close_retro_trigger_clauses(self) -> None:
         ssot = self._load_ssot()

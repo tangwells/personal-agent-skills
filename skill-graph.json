@@ -48,8 +48,8 @@
       "owns_specs": [],
       "handoffs": [],
       "model_tier": {
-        "primary": "Gemini 4 Hydrogen",
-        "thinking": "low",
+        "primary": "Codex DeepSeek Flash",
+        "thinking": "high",
         "subagent": "none"
       }
     },
@@ -121,8 +121,8 @@
         { "to": "mn-zettelkasten", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini 4 Hydrogen / Neon",
-        "thinking": "medium",
+        "primary": "Gemini 4 Neon / Codex DeepSeek Flash",
+        "thinking": "medium / high",
         "subagent": "pro (stage 3 semantic rewrite)"
       }
     },
@@ -143,8 +143,8 @@
         { "to": "mn-anki-reconcile", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini 4 Hydrogen",
-        "thinking": "low-medium",
+        "primary": "Codex DeepSeek Flash",
+        "thinking": "high",
         "subagent": "none"
       }
     },
@@ -163,8 +163,8 @@
         { "to": "mn-review-collect", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini 4 Hydrogen",
-        "thinking": "low-medium",
+        "primary": "Codex DeepSeek Flash",
+        "thinking": "high",
         "subagent": "none"
       }
     },
@@ -248,8 +248,8 @@
         { "to": "ob-topic-output", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini Neon / Helium",
-        "thinking": "medium",
+        "primary": "Gemini Neon / Codex DeepSeek Flash",
+        "thinking": "medium / high",
         "subagent": "none"
       }
     },
@@ -265,8 +265,8 @@
         { "to": "mn-dissect", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini Helium",
-        "thinking": "low",
+        "primary": "Codex DeepSeek Flash",
+        "thinking": "high",
         "subagent": "none"
       }
     },
@@ -291,8 +291,8 @@
         { "to": "ob-capture-spark", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini 4 Hydrogen (lookup) / Neon (author/refactor)",
-        "thinking": "low / medium-high",
+        "primary": "Codex DeepSeek Flash (lookup/validate) / Neon (author/refactor)",
+        "thinking": "high / medium-high",
         "subagent": "deep-research (pre-selection)"
       }
     },
@@ -411,8 +411,8 @@
         { "to": "ob-hypothesis", "context": "continue" }
       ],
       "model_tier": {
-        "primary": "Gemini 4 Hydrogen (scan) / Neon (cross-area semantic review)",
-        "thinking": "low-medium",
+        "primary": "Codex DeepSeek Flash (scan) / Neon (cross-area semantic review)",
+        "thinking": "high / medium-high",
         "subagent": "none"
       }
     },

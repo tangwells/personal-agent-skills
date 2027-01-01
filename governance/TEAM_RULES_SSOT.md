@@ -2,7 +2,7 @@
 
 > **权威位置**：`~/Developer/agent-skills/governance/TEAM_RULES_SSOT.md`（Git 版本管理，仓内相对路径 `governance/TEAM_RULES_SSOT.md`）。  
 > **机器路由表**：[`governance/RULE_ROUTING_TABLE.json`](RULE_ROUTING_TABLE.json)（零第三方依赖，供各 Bot `MEMORY.md` 单行指针与周度只读记忆扫描脚本引用）。  
-> **批复依据**：主人于 2026-12-31 在 Item 168 的 `Needs you` 卡片确认全部 3 项口径。  
+> **批复依据**：主人于 2026-12-31 在 Item 168 的 `Needs you` 卡片确认原三端口径；2027-01-02 在 Item 197 批复本版 `TR-001` 双池分层路由、防反噬熔断与错峰计费升级，覆盖旧 L2 默认口径。<br>
 > **脱敏红线**：本文件与路由表严禁出现本机绝对用户路径、真实姓名、公司内部专词、私有 Bot UUID 或任何凭据/Token。
 
 ## 规则总览
@@ -22,12 +22,13 @@
 ## TR-001 执行类模型分层规范
 
 - **核心条款**：
-  - 执行类任务默认使用 **Gemini Helium（`medium`）**。
-  - **停止使用 Codex DeepSeek**。
-  - 复杂排障与高难重构按需升级至 **`high`**。
-  - **严禁使用 `xhigh`**。
+  - **双池分层路由**：L2 执行类任务（代码实现、单测、脚本编写、重构、仓库级检索排查）默认改派 **Codex `deepseek-flash`**（**DeepSeek-V4.1-Flash**，CLI 参数 `--agent codex --model deepseek-flash --effort high`）；**严禁使用 `deepseek-v4-pro`**。
+  - **防反噬熔断红线**：同一工程切片或知识 Ticket 用 `deepseek-flash` 首轮执行后，若被质检官判黄灯打回（R1 失败），**R2 修复必须自动回退至 `Gemini Helium (Medium)` 一次修过**，严禁让 `deepseek-flash` 在硬骨头上反复拉扯、拖累昂贵的 `Gemini Neon High` R2 复审。
+  - **高阶与异构质检保留红线**：L1 架构规划、单向门 ADR、编排决策，L4 前端 0→1 视觉设计与知识强协议终审，以及 `工程质检官`/`知识质检官` 均保留 **`Gemini Neon`**（L1 高阶决策与既有高危/强协议终审按门禁用 High，常规盲审用 Medium），维持跨模型族异构盲审；**`xhigh` 依旧禁用**。
+  - **半价错峰口径（北京时间 UTC+8）**：DeepSeek 高峰原价仅限非中国法定节假日的工作日 `09:00–12:00` 与 `14:00–18:00`；其余时段（工作日 `18:00–次日 09:00`、午休 `12:00–14:00`、周末全天、法定节假日全天）均为 5 折半价（缓存命中 `$0.003` / 未命中 `$0.15` / 输出 `$0.60` /M）。
 - **例外与边界**：
-  - 本规则仅约束执行类任务模型路由；盲审、签章与门禁分级继续遵循工程/知识 QA 门禁契约（如 `~/Developer/AGENTS.md` 与 `~/.config/engineering-qa/CONTRACT.md`）。
+  - R2 自动回退只适用于同一工程切片或知识 Ticket 的 `deepseek-flash` 首轮黄灯返工，不改变其他 L2 任务的默认路由；盲审、签章与门禁分级继续遵循工程/知识 QA 门禁契约（如 `~/Developer/AGENTS.md`、`~/.config/engineering-qa/CONTRACT.md` 与知识 QA 契约）。
+  - 本规则约束 LLM 模型路由与 DeepSeek 计费时段口径，不改变 L0 确定性脚本的 0 Token 执行层，也不降低高阶决策与异构质检保留红线。
 
 ---
 
