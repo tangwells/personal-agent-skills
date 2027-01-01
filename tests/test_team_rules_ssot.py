@@ -13,7 +13,7 @@ ROUTING_PATH = REPO_ROOT / "governance" / "RULE_ROUTING_TABLE.json"
 AGENTS_PATH = REPO_ROOT / "AGENTS.md"
 README_PATH = REPO_ROOT / "README.md"
 
-EXPECTED_RULE_IDS = ("TR-001", "TR-002", "TR-003", "TR-004", "TR-005")
+EXPECTED_RULE_IDS = ("TR-001", "TR-002", "TR-003", "TR-004", "TR-005", "TR-006")
 EXPECTED_COORDINATION_BOTS = (
     "小秘",
     "项目管理主管",
@@ -133,6 +133,14 @@ class TestTeamRulesSSOT(unittest.TestCase):
             set(by_id["TR-004"].get("coordination_soul_sync", [])),
             set(EXPECTED_COORDINATION_BOTS),
         )
+        self.assertEqual(
+            set(by_id["TR-006"].get("coordination_soul_sync", [])),
+            {"工程主管"},
+        )
+        self.assertEqual(
+            set(by_id["TR-006"].get("applies_to", [])),
+            {"工程主管", "工程质检官"},
+        )
 
     def test_ssot_and_routing_table_one_to_one_anchors(self) -> None:
         ssot = self._load_ssot()
@@ -171,9 +179,63 @@ class TestTeamRulesSSOT(unittest.TestCase):
             "周一 10:00",
             "Needs you",
             "严禁任何 AI 盲删",
+            "/retro",
+            "≥ 3 轮",
+            "RED_ESCALATE",
+            "重复出现 ≥ 2 次",
+            "同类联查项",
+            "PASS",
+            "红灯中止",
+            "--chat new --type handoff",
+            "工程质检官",
+            "工程主管",
+            "每周一 09:00",
+            "Shift Left",
+            "去重",
         )
         missing = [s for s in required_snippets if s not in ssot]
         self.assertEqual(missing, [])
+
+    def test_tr006_post_close_retro_trigger_clauses(self) -> None:
+        ssot = self._load_ssot()
+        data = self._load_routing()
+        by_id = {r["rule_id"]: r for r in data["rules"]}
+        self.assertIn("TR-006", by_id)
+        tr006 = by_id["TR-006"]
+        self.assertEqual(tr006.get("anchor"), "tr-006-post-close-retro-trigger")
+
+        section_match = re.search(
+            r'<a\s+id="tr-006-post-close-retro-trigger"\s*></a>\s*##\s+TR-006\b.*?(?=\n---\n|\Z)',
+            ssot,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(section_match, "Missing TR-006 section in TEAM_RULES_SSOT.md")
+        section = section_match.group(0)
+
+        for snippet in (
+            "同一 Spec / 功能链条累计返工或追加 FIX 轮次",
+            "≥ 3 轮",
+            "触发满 2 轮 `RED_ESCALATE` 后仍需追加修复",
+            "同一类阻塞缺陷在返工中",
+            "重复出现 ≥ 2 次",
+            "不在返工途中打断交付",
+            "同类联查项",
+            "最终签章 `PASS` 结案",
+            "红灯中止",
+            "工程质检官",
+            "工程主管",
+            "--chat new --type handoff",
+            "/retro",
+            "台账/笔记标明",
+            "每周一 09:00",
+            "Shift Left",
+            "不重复派单",
+        ):
+            self.assertIn(snippet, section)
+
+        bot_rules = {b["name"]: set(b.get("rules", [])) for b in data["bots"]}
+        self.assertIn("TR-006", bot_rules["工程主管"])
+        self.assertIn("TR-006", bot_rules["工程质检官"])
 
     def test_bot_rule_references_have_no_dangling_ids(self) -> None:
         data = self._load_routing()
