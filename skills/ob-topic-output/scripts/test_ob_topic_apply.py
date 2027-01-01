@@ -234,7 +234,7 @@ weave-reading-id: tk-ir-999
             encoding="utf-8",
         )
 
-        # Staged update omits publish and weave-reading-id -> must preserve both!
+        # Staged update omits publish and legacy weave-reading-id -> must preserve publish only!
         (self.staged / "S26Q4_001.md").write_text(
             f"""---
 tags:
@@ -317,7 +317,7 @@ publish: true
         self.assertEqual(rep["publish_notes"], ["05_Study/S26Q4_001.md", "05_Study/S26Q4_002.md"])
 
         disk_001 = (self.vault / "05_Study" / "S26Q4_001.md").read_text(encoding="utf-8")
-        self.assertIn("weave-reading-id: tk-ir-999", disk_001)
+        self.assertNotIn("weave-reading-id:", disk_001)
         self.assertIn("publish: true", disk_001)
         self.assertIn("mn_cited_digest:", disk_001)
         n1 = next(n for n in rep["notes"] if n["stem"] == "S26Q4_001")

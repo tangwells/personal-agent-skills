@@ -168,17 +168,17 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
         - **零丢卡硬门禁（`SPLIT_MN_CARD_LOSS`）**：原 `sourceTopic` 全部有效 `marginnote4app://` UUID 减去目标合并集与 `explicitlyDroppedMnIds` 后必须为空，否则 `exit 2` 阻断；
         - 保留其余既有硬门禁（私有脱敏词表零命中、禁无授权写 `常青`、`H2 ≤ 28 字`、4 空格嵌套列表、`mn_cited_digest` 等）。
     - **全库 `#H2` 反链自动重写**：扫描活目录 `03_Area`、`04_Project`、`05_Study`、`06_日志`、`07_Resource`、`08_假设`（跳过 `.obsidian`、`.trash`、`01_附件`、`Agent Deck`、`10_Archive`），按 `h2Moves` 重写 `[[fromTopic#oldH2]]` 并保留 `|alias`，同时应用 `fileLinkOverrides`；被改写的外部文件落盘前统一备份至 `<backup-dir>/backlinks/<relpath>`；写后校验 `broken_h2_links == 0`，失败自动回滚。
-6. **无损迁移 Socratic / Weave 状态**：
+6. **无损迁移 Socratic / `orca-ir-queue` 状态**：
     ```sh
     python3 ~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py migrate-split \
       --manifest <artifact dir>/scratch/split-manifest.json \
-      [--vault <path>] [--today YYYY-MM-DD] [--dry-run] [--no-reload] [--force-offline] [--json]
+      [--vault <path>] [--today YYYY-MM-DD] [--dry-run] [--json]
     ```
-    - 写前自动备份 `socratic-state/<sourceTopic>.json` 与 `默认专题.irdeck`；
+    - 迁移 `~/.local/state/orca-ir-queue/socratic-state/<sourceTopic>.json` 并经 `orca-ir-queue sync-batch` 原子更新队列；
     - `rewritten: false` 的 H2 无损迁移 `level`/`passedAt`/`deferred`/`lastCheckedDate`/考评历史及 Anki L4 放行资格；
     - `rewritten: true` 或目标课题新增的 H2 重置为 `L0`；
     - 新建目标课题继承 `max(source_businessPriority, derived_priority)`；
-    - 若某课题全部 H2 均达 L4，沿用既有 S3 `+7d` 规则；末尾执行**单次** Weave 热重载。
+    - 若某课题全部 H2 均达 L4，沿用既有 S3 `+7d` 规则。
 7. **公开篇自动发布**：若任一目标课题为 `publish: true`（含更新与新建），按 `SKILL.md` 第 4 节执行 `publish_garden.py` 完成脱敏与签章双重校验后自动发布。
 8. **拆后回读验收**：
     - 运行 `ob_study_lint.py --only bloat` 确认原篇与新篇均已退出亮灯（或符合预期）；
@@ -200,5 +200,5 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
 ### 回滚与安全边界
 - **课题文件备份**：`ob_topic_apply.py` 写前备份原 `sourceTopic` 及被覆写目标篇至 `<backup-dir>`（默认 `<vault>/.obsidian/backups/ob-topic-output/`）。
 - **外部反链备份与自动回滚**：被改写的外部反链文件全部备份至 `<backup-dir>/backlinks/<relpath>`；写后 `broken_h2_links != 0` 时脚本自动回滚并退出非 0。
-- **学习状态备份**：`socratic_ir.py migrate-split` 写前备份 `socratic-state/<sourceTopic>.json` 与 `默认专题.irdeck`。
+- **学习状态备份**：`socratic_ir.py migrate-split` 以原子写入落盘 `~/.local/state/orca-ir-queue/socratic-state/<topicId>.json`，且不破坏原有 `<sourceTopic>.json` 状态与队列快照（备份位于 `~/.local/state/orca-ir-queue/backups/`）。
 - **库级兜底**：执行前已通过 `obsidian-mirror` 留存单向镜像快照；任何跨步异常可按备份目录逐层还原，绝不修改 iCloud 原库外未授权文件，也绝不自动改写 MarginNote。

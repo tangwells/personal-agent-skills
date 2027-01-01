@@ -287,7 +287,6 @@ def parse_study_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
         "updated": "",
         "has_legacy_dates": False,
         "publish": None,
-        "weave_reading_id": "",
         "split_waiver": None,
     }
     if not lines or lines[0].strip() != "---":
@@ -360,8 +359,6 @@ def parse_study_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
             meta["has_legacy_dates"] = True
         elif key == "publish":
             meta["publish"] = parse_bool(val)
-        elif key == "weave-reading-id":
-            meta["weave_reading_id"] = strip_quotes(val)
         elif key == "split_waiver":
             if not val:
                 current_key = "split_waiver"
@@ -731,7 +728,6 @@ def lint_vault(
     study_stems = set(headings_by_stem.keys())
     status_counts: Dict[str, int] = collections.Counter()
     publish_count = 0
-    weave_count = 0
     doing_queue: List[Dict[str, Any]] = []
 
     missing_area_tag: List[Dict[str, str]] = []
@@ -741,7 +737,6 @@ def lint_vault(
     missing_open_questions: List[Dict[str, str]] = []
     glossary_avoid_hits: List[Dict[str, str]] = []
     nested_list_indent_issues: List[Dict[str, Any]] = []
-    stub_in_weave: List[Dict[str, str]] = []
     overwide_mn_roots: List[Dict[str, Any]] = []
 
     broken_study_links: List[Dict[str, str]] = []
@@ -796,8 +791,6 @@ def lint_vault(
         status_counts[status] += 1
         if meta["publish"] is True:
             publish_count += 1
-        if meta["weave_reading_id"]:
-            weave_count += 1
 
         tags_norm = [sync_check.normalize_tag(t) for t in meta["tags"] if sync_check.normalize_tag(t)]
         tags_lower = [t.lower() for t in tags_norm]
@@ -857,10 +850,6 @@ def lint_vault(
                 line_offset=note.get("fm_line_offset", 0),
             )
         )
-
-        if meta["status"] == "雏形":
-            if meta["weave_reading_id"]:
-                stub_in_weave.append({"stem": stem, "title": title, "rel_path": rel_path})
 
         if len(meta["mn_roots"]) > max_roots:
             overwide_mn_roots.append(
@@ -1225,7 +1214,6 @@ def lint_vault(
             "doing_count": len(doing_queue),
             "doing_overloaded": len(doing_queue) > max_doing,
             "publish_count": publish_count,
-            "weave_count": weave_count,
             "mn_image_count": len(mn_files_on_disk),
             "open_question_counts": {k: len(v) for k, v in open_questions.items()},
         },
@@ -1240,7 +1228,6 @@ def lint_vault(
             "missing_open_questions": missing_open_questions,
             "glossary_avoid_hits": glossary_avoid_hits,
             "nested_list_indent_issues": nested_list_indent_issues,
-            "stub_in_weave": stub_in_weave,
             "overwide_mn_roots": overwide_mn_roots,
             "shared_mn_roots": shared_mn_roots,
             "broken_study_links": broken_study_links,
@@ -1359,7 +1346,7 @@ def render_markdown(report: Dict[str, Any], only: str = "all") -> str:
         f"- 总数：{s['total_notes']} 篇（状态：{', '.join(f'{k} {v}' for k, v in sorted(s['status_counts'].items()))}）",
         f"- `doing`：{s['doing_count']} 篇（建议上限 ≤{th['max_doing']}"
         + ("，**超载**" if s["doing_overloaded"] else "")
-        + f"）｜`publish: true`：{s['publish_count']} 篇｜Weave：{s['weave_count']} 篇",
+        + f"）｜`publish: true`：{s['publish_count']} 篇",
         f"- 开放问题：{s['open_question_counts']['mn_todo']} 条 `[MN待办]`、"
         f"{s['open_question_counts']['hypothesis']} 条 `待证假设`、"
         f"{s['open_question_counts']['material_gap']} 条 `材料缺口`"
@@ -1462,11 +1449,6 @@ def render_markdown(report: Dict[str, Any], only: str = "all") -> str:
                     f"`{x['stem']}:L{x['line']}`({x['indent']}空格)"
                     for x in iss["nested_list_indent_issues"]
                 )
-            )
-        if iss["stub_in_weave"]:
-            lines.append(
-                f"- `雏形` 却加入 Weave（{len(iss['stub_in_weave'])}）："
-                + "、".join(f"`{x['stem']}`" for x in iss["stub_in_weave"])
             )
         if iss["overwide_mn_roots"]:
             lines.append(

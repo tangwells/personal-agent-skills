@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -472,7 +474,6 @@ def parse_guide(path: Path) -> Dict[str, Any]:
         "path": str(path),
         "title": title,
         "aliases": aliases,
-        "weave_reading_id": str(meta.get("weave-reading-id", "")),
         "format": guide_format,
         "status": status,
         "projects": projects,
@@ -659,32 +660,82 @@ def extract_wikilinks(body: str, body_start_line: int) -> List[Dict[str, Any]]:
     return links
 
 
-def _extract_ir_block_id(point: Dict[str, Any]) -> Optional[str]:
-    meta = point.get("metadata") or {}
-    obs_id = meta.get("obsidianBlockId")
-    if isinstance(obs_id, str) and obs_id.strip():
-        return obs_id.strip().lstrip("^")
-    for field in ("resumeLink", "notes"):
-        val = meta.get(field)
-        if isinstance(val, str):
-            m = re.search(r"#\^([A-Za-z0-9_-]+)", val)
-            if m:
-                return m.group(1)
-    return None
+ORCA_CLI_TIMEOUT_SECONDS = 30
 
 
-def _is_ir_point_active(point: Dict[str, Any]) -> bool:
-    status = str((point.get("schedule") or {}).get("status") or "").strip().lower()
-    return status not in ("done", "removed", "archived", "completed")
+def safe_resolve_under(root: Path, rel_path: str | Path) -> Path:
+    """Resolve `rel_path` strictly under `root`, rejecting absolute paths, `..`, and symlink escapes."""
+    raw = str(rel_path if rel_path is not None else "")
+    if not raw or "\x00" in raw:
+        raise ValueError(f"Invalid relative path: `{rel_path!r}`")
+    norm_raw = raw.replace("\\", "/")
+    if norm_raw.startswith("/") or Path(raw).is_absolute():
+        raise ValueError(f"Absolute path not allowed under `{root}`: `{rel_path}`")
+    if re.match(r"^[A-Za-z]:", norm_raw):
+        raise ValueError(f"Absolute drive path not allowed under `{root}`: `{rel_path}`")
+    parts = [p for p in norm_raw.split("/") if p]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"Path traversal (`..`) not allowed under `{root}`: `{rel_path}`")
+    try:
+        root_resolved = root.resolve()
+        resolved = (root_resolved / norm_raw).resolve()
+    except OSError as exc:
+        raise ValueError(f"Failed to resolve path `{rel_path}` under `{root}`: {exc}") from exc
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError(f"Resolved path escapes vault root `{root_resolved}`: `{rel_path}`")
+    return resolved
 
 
-def _infer_ir_kind(point: Dict[str, Any]) -> str:
-    meta = point.get("metadata") or {}
-    k = str(meta.get("guidePointKind") or "").strip().lower()
-    if k in ("base", "snag"):
-        return k
-    title = str((point.get("userData") or {}).get("title") or meta.get("pointTitle") or "")
-    return "snag" if "卡点" in title else "base"
+def _resolve_orca_cli_command() -> List[str]:
+    import os
+
+    env_bin = str(os.environ.get("ORCA_IR_QUEUE_BIN") or "").strip()
+    if env_bin:
+        expanded = str(Path(env_bin).expanduser())
+        return ["node", expanded] if expanded.lower().endswith(".js") else [expanded]
+    local_bin = Path.home() / ".local" / "bin" / "orca-ir-queue"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return [str(local_bin)]
+    which_bin = shutil.which("orca-ir-queue")
+    if which_bin:
+        return [which_bin]
+    fallback_js = Path.home() / "Developer" / "orca-ir-queue" / "dist" / "cli.js"
+    if fallback_js.is_file():
+        return ["node", str(fallback_js)]
+    raise RuntimeError(
+        "orca-ir-queue CLI not found. Set ORCA_IR_QUEUE_BIN or install ~/.local/bin/orca-ir-queue."
+    )
+
+
+def _load_guide_queue_items() -> List[Dict[str, Any]]:
+    import os
+
+    cmd = _resolve_orca_cli_command() + ["list", "--source-kind", "guide", "--status", "all", "--json"]
+    env = os.environ.copy()
+    if env.get("ORCA_IR_QUEUE_STATE_DIR"):
+        env["ORCA_IR_QUEUE_STATE_DIR"] = str(Path(env["ORCA_IR_QUEUE_STATE_DIR"]).expanduser())
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=ORCA_CLI_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"orca-ir-queue timed out after {ORCA_CLI_TIMEOUT_SECONDS}s") from exc
+    except OSError as exc:
+        raise RuntimeError(f"failed to execute orca-ir-queue: {exc}") from exc
+
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip() or f"exit={res.returncode}"
+        raise RuntimeError(detail)
+    payload = json.loads((res.stdout or "").strip() or "{}")
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        raise RuntimeError(str(payload.get("error") or payload.get("code") or "CLI error"))
+    items = payload.get("items") if isinstance(payload, dict) else []
+    return list(items or [])
 
 
 def is_personal_guide_path(src_path: str) -> bool:
@@ -732,15 +783,6 @@ def verify_guides(
                         "detail": f"[[{lk['raw']}]] -> target `{lk['target']}` not found in vault",
                     }
                 )
-        if check_ir and g.get("weave_reading_id"):
-            issues.append(
-                {
-                    "file": g["file"],
-                    "line": 1,
-                    "kind": "legacy_weave_reading_id",
-                    "detail": f"frontmatter still contains whole-file weave-reading-id `{g['weave_reading_id']}`",
-                }
-            )
         if g["format"] == "architect":
             if not g["pre_checklist"]:
                 issues.append(
@@ -773,87 +815,77 @@ def verify_guides(
 
     ir_checked = False
     if check_ir:
-        plugin_data = vault_dir / ".obsidian" / "plugins" / "weave-incremental-reading" / "data.json"
-        points_dir = vault_dir / "01_附件" / "weave Incremental reading" / "points"
-        if plugin_data.is_file() or points_dir.is_dir():
-            ir_checked = True
-        if plugin_data.is_file() and not single_target:
-            try:
-                cfg = json.loads(plugin_data.read_text(encoding="utf-8"))
-                rules = (cfg.get("incrementalReading") or {}).get("folderSubscription", {}).get("rules", [])
-                for r in rules:
-                    if str(r.get("folderPath") or "").strip().rstrip("/") == "07_Resource/Personal" and r.get("enabled", True):
-                        issues.append(
-                            {
-                                "file": ".obsidian/plugins/weave-incremental-reading/data.json",
-                                "line": 1,
-                                "kind": "personal_folder_subscribed",
-                                "detail": "07_Resource/Personal is still enabled in Weave IR folderSubscription.rules",
-                            }
-                        )
-            except Exception as exc:
-                issues.append(
-                    {
-                        "file": ".obsidian/plugins/weave-incremental-reading/data.json",
-                        "line": 1,
-                        "kind": "ir_config_parse_error",
-                        "detail": str(exc),
-                    }
-                )
-
+        ir_checked = True
         active_ir_by_file_block: Dict[Tuple[str, str], Dict[str, Any]] = {}
         active_bases_by_file: Dict[str, List[str]] = {}
         active_ir_by_file: Dict[str, List[Dict[str, Any]]] = {}
         selected_rel_paths = {f"07_Resource/Personal/{g['file']}" for g in guides}
 
-        if points_dir.is_dir():
-            for deck_file in sorted(points_dir.glob("*.irdeck")):
+        queue_items: Optional[List[Dict[str, Any]]] = None
+        try:
+            queue_items = _load_guide_queue_items()
+        except Exception as exc:
+            issues.append(
+                {
+                    "file": "orca-ir-queue",
+                    "line": 1,
+                    "kind": "ir_cli_error",
+                    "detail": str(exc),
+                }
+            )
+
+        if queue_items is not None:
+            for item in queue_items:
+                src_path = str(item.get("sourcePath") or "").strip()
+                status = str(item.get("status") or "").strip().lower()
+                if status != "active":
+                    continue
+                if single_target and src_path not in selected_rel_paths:
+                    continue
+                bid_raw = item.get("blockId")
+                bid = str(bid_raw).strip().lstrip("^") if bid_raw else None
+                kind = str(item.get("guidePointKind") or "base").strip().lower()
+                item_id = item.get("id")
+                active_ir_by_file.setdefault(src_path, []).append(
+                    {"id": item_id, "kind": kind, "bid": bid}
+                )
                 try:
-                    deck_data = json.loads(deck_file.read_text(encoding="utf-8"))
-                except Exception as exc:
+                    fp = safe_resolve_under(vault_dir, src_path)
+                except (ValueError, OSError) as exc:
                     issues.append(
                         {
-                            "file": deck_file.name,
+                            "file": src_path,
                             "line": 1,
-                            "kind": "ir_deck_parse_error",
-                            "detail": str(exc),
+                            "kind": "invalid_ir_path",
+                            "detail": f"active IR point `{item_id}` has unsafe sourcePath outside vault: {exc}",
                         }
                     )
                     continue
-                for pt in deck_data.get("points") or []:
-                    src_path = str((pt.get("source") or {}).get("path") or "").strip()
-                    bid = _extract_ir_block_id(pt)
-                    if is_personal_guide_path(src_path) and bid is None:
-                        if not single_target or src_path in selected_rel_paths:
-                            issues.append(
-                                {
-                                    "file": deck_file.name,
-                                    "line": 1,
-                                    "kind": "whole_guide_in_ir",
-                                    "detail": f"whole-file guide reading point remains: `{src_path}` (`{pt.get('id')}`)",
-                                }
-                            )
-                    if deck_file.name == "阅读指引精读.irdeck" and _is_ir_point_active(pt):
-                        if single_target and src_path not in selected_rel_paths:
-                            continue
-                        active_ir_by_file.setdefault(src_path, []).append(
-                            {"id": pt.get("id"), "kind": _infer_ir_kind(pt), "bid": bid}
+                if bid:
+                    active_ir_by_file_block[(src_path, bid)] = {"kind": kind, "item": item}
+                    try:
+                        file_text = fp.read_text(encoding="utf-8") if fp.is_file() else None
+                    except OSError as exc:
+                        issues.append(
+                            {
+                                "file": src_path,
+                                "line": 1,
+                                "kind": "invalid_ir_path",
+                                "detail": f"active IR point `{item_id}` unreadable path: {exc}",
+                            }
                         )
-                        kind = _infer_ir_kind(pt)
-                        if bid:
-                            active_ir_by_file_block[(src_path, bid)] = {"deck": deck_file.name, "kind": kind, "point": pt}
-                            fp = vault_dir / src_path
-                            if not fp.is_file() or not re.search(rf"(?:^|\s)\^{re.escape(bid)}(?:\s|$)", fp.read_text(encoding="utf-8"), re.MULTILINE):
-                                issues.append(
-                                    {
-                                        "file": src_path,
-                                        "line": 1,
-                                        "kind": "dangling_ir_point",
-                                        "detail": f"active IR point `{pt.get('id')}` references missing block anchor `^{bid}`",
-                                    }
-                                )
-                        if kind == "base" and src_path:
-                            active_bases_by_file.setdefault(src_path, []).append(bid or str(pt.get("id")))
+                        continue
+                    if file_text is None or not re.search(rf"(?:^|\s)\^{re.escape(bid)}(?:\s|$)", file_text, re.MULTILINE):
+                        issues.append(
+                            {
+                                "file": src_path,
+                                "line": 1,
+                                "kind": "dangling_ir_point",
+                                "detail": f"active IR point `{item_id}` references missing block anchor `^{bid}`",
+                            }
+                        )
+                if kind == "base" and src_path:
+                    active_bases_by_file.setdefault(src_path, []).append(bid or str(item_id))
 
             for src_path, bids in active_bases_by_file.items():
                 if len(bids) > 1:
@@ -878,7 +910,7 @@ def verify_guides(
                             "file": g["file"],
                             "line": 1,
                             "kind": "dormant_guide_active_ir",
-                            "detail": f"guide `status: {g['status']}` still has {len(pts)} active reading point(s) in 阅读指引精读.irdeck: {ids}",
+                            "detail": f"guide `status: {g['status']}` still has {len(pts)} active reading point(s) in orca-ir-queue: {ids}",
                         }
                     )
 
@@ -892,7 +924,7 @@ def verify_guides(
                                 "file": g["file"],
                                 "line": b["line"],
                                 "kind": "stale_active_ir_point",
-                                "detail": f"completed base item `^{bid}` is still active in 阅读指引精读.irdeck",
+                                "detail": f"completed base item `^{bid}` is still active in orca-ir-queue",
                             }
                         )
                 for sn in g.get("open_snags", []):
@@ -904,7 +936,7 @@ def verify_guides(
                                     "file": g["file"],
                                     "line": sn["line"],
                                     "kind": "untracked_open_snag",
-                                    "detail": f"4.3 待补读 snag missing active IR point in 阅读指引精读.irdeck (`{sn['snag'][:40]}`)",
+                                    "detail": f"待补读 snag missing active IR point in orca-ir-queue (`{sn['snag'][:40]}`)",
                                 }
                             )
                     elif bid and (rel_path, bid) in active_ir_by_file_block:
@@ -913,7 +945,7 @@ def verify_guides(
                                 "file": g["file"],
                                 "line": sn["line"],
                                 "kind": "stale_active_ir_point",
-                                "detail": f"resolved 4.3 snag `^{bid}` is still active in 阅读指引精读.irdeck",
+                                "detail": f"resolved snag `^{bid}` is still active in orca-ir-queue",
                             }
                         )
 
@@ -1248,9 +1280,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_clips.add_argument("--clips-dir", dest="clips_dir", help="Override Clips directory path.")
     p_clips.add_argument("--json", action="store_true", help="Emit JSON output.")
 
-    p_ver = sub.add_parser("verify", help="Verify wikilink targets, architect guide structure, and Weave IR consistency.")
+    p_ver = sub.add_parser("verify", help="Verify wikilink targets, architect guide structure, and orca-ir-queue consistency.")
     p_ver.add_argument("--target", "-t", default="", help="Optional single guide filename, title, or alias.")
-    p_ver.add_argument("--skip-ir", action="store_true", help="Skip Weave IR .irdeck and folderSubscription checks.")
+    p_ver.add_argument("--skip-ir", action="store_true", help="Skip orca-ir-queue consistency checks.")
     p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     return parser

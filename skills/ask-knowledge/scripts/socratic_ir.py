@@ -1,81 +1,41 @@
 #!/usr/bin/env python3
-"""Socratic tutoring state manager for `05_Study/` topics inside Weave Incremental Reading.
+"""Socratic tutoring state manager for `05_Study/` topics backed by `orca-ir-queue`.
 
 Persists AI-readable Socratic mastery state (L0-L5 per H2 subskill) as one JSON
-file per topic under `01_附件/weave Incremental reading/socratic-state/`, and
-updates the matching `chunk-entry` point inside `默认专题.irdeck` in place.
-Mirrors the proven safety patterns of `ob-reading-guide/scripts/ir_points.py`:
-timestamped backups under `.obsidian/plugins/weave-incremental-reading/backups/socratic-ir/`,
-Obsidian CLI write-safety guard, atomic writes, and plugin reload.
+file per topic under `<stateDir>/socratic-state/` (default
+`~/.local/state/orca-ir-queue/socratic-state/`), and manages scheduling state
+strictly through the `orca-ir-queue` CLI (no direct Weave `.irdeck` I/O, no
+Obsidian process locks, no plugin reloads, no `2099` graduation placeholder).
 
-v2 (backward compatible with v1 state fields):
-- Business priority is fully decoupled from the L0-L5 understanding levels:
-  `init`/`record`/`sync-h2` never overwrite an existing Weave `priorityScore` /
-  `manualPriority` from L levels. Only an explicit `--priority` or
-  `set-priority` updates it; points without any priority are initialised from
-  `derive_business_priority()` (active `doing` project tags -> 8, `Area/*` -> 5,
-  otherwise 3).
-- Per-H2 footnote parsing maps inline `[^n]` refs to their
-  `marginnote4app://note/<UUID>` definitions, strictly excluding `## 开放问题`.
-- Stage/schedule logic: any H2 below L4 -> S2 (interval by min level); all H2
-  >= L4 -> one-shot S3 `+7d` stress reminder; `graduate` parks the Weave point
-  at 2099 (`suspended`, `[L5/5 · 常青已毕业]`) instead of the old `+30d` loop;
-  new H2s on a graduated topic (`sync-h2`) trigger a make-up exam for the new
-  H2 only and re-graduate directly once it passes.
-- `prune-stubs` removes `状态: 雏形` chunk-entry points from `默认专题.irdeck`;
-  `due` and `export-priorities` filter them out too.
-- `export-priorities` now emits `schemaVersion: 2` with single-H2 release
-  fields (`releasedH2s`, `releasedNoteIds`, `businessPriority`, `graduated`).
-
-v3 (backward compatible with v1/v2 state files):
-- State schemaVersion is 3 with `triaged`, `subStage` (`S2a|S2b|S3|S4`; root
-  `stage` stays `S2|S3|S4`), and per-H2 `deferred`, `readAt`, `lastCheckedDate`.
-- Full-pass mastery: ALL H2s (including deferred ones, excluding `## 开放问题`)
-  must reach L4 before entering S3 (`+7d`).
-- Cross-day L4 & L0->L1 first-read hard guards on `record` / `record-batch`
-  (bypassable only with `--force-same-day`).
-- New Weave title prefixes (`[新 · 待分拣]` for S2a, `[S2 · 读r/N · 通p/N]`
-  with optional ` · 延d` for S2b) and focus-based interval ladder
-  (`skipped +2d`, `S3 +7d`, `L1/L2 +1d`, `L3/new L4 +2d`, unchanged `+1d`).
-  Business priority (`priorityScore` / `manualPriority`) is never overwritten.
-- New commands: `pick` (read-only micro-batch), `triage` (bootstrap +
-  defer/undefer + title sync), `record-batch` (all-or-nothing preflight +
-  single backup + single plugin reload). Enhanced `record` with `--input` alias,
-  `--skipped`, `--triaged`, `--defer`, `--undefer`, `--focus`, `--today`,
-  `--force-same-day`.
-- `export-priorities` keeps its `schemaVersion: 2` backward-compatible contract,
-  adds top-level `releaseMinLevel: 1` (Anki front-row release decoupled from
-  Socratic L4/S3/graduation), normalizes all exported timestamps to strict UTC
-  ISO, and exposes `releasedAt` / `latestReleasedAt` while keeping `passedAt`
-  strictly for `level >= 4`.
-
-- v3.1 (full rolling interleaved queue):
-  - New read-only `queue` command merges `默认专题.irdeck` (`05_Study/` S2) and
-    `阅读指引精读.irdeck` (active due base/snag block points) into one rolling
-    interleaved queue with no 3-item cap (dendrite slot every 3rd position:
-    3, 6, 9...), separating `dueS3` reminders.
-  - `pick` keeps 100% v3 backward compatibility and gains optional `--all`.
-  - `export-priorities` keeps its `schemaVersion: 2` backward-compatible contract,
-  adds top-level `releaseMinLevel: 1` (Anki front-row release decoupled from
-  Socratic L4/S3/graduation), normalizes all exported timestamps to strict UTC
-  ISO, and exposes `releasedAt` / `latestReleasedAt` while keeping `passedAt`
-  strictly for `level >= 4`.
+Semantic separation with `orca-ir-queue`:
+- Normal learning progression (`init`, `triage`, `record`, `record-batch`,
+  `set-priority`, `sync-h2`, `migrate-split`) uses `update` / `upsert` and
+  NEVER increments `deferCount`.
+- Explicit skips/defers (`record --skipped`, `record-batch` `skipped`) use
+  `reschedule`, preserving `priority` and `status` while incrementing `deferCount`.
+- Graduation (`graduate`, or graduated/evergreen re-exam completion) uses
+  `done --reason graduated` (`status: "done", doneReason: "graduated",
+  graduated: true`) instead of a `2099-01-01` placeholder date.
+- `sync-h2` on a graduated or evergreen topic reactivates the queue item via
+  `upsert` (`status: "active", doneReason: null, nextReviewAt: today+1d`)
+  without resetting existing passed H2 progress or overriding business priority.
 
 Commands:
-- queue:          read-only unified rolling queue (study S2 + reading guides, dendrite every 3rd)
-- due:            list active 05_Study points sorted by due-ness (excludes 雏形)
-- pick:           read-only micro-batch picker (S2 main + dendrite, separate S3; optional --all)
-- status:         show topic frontmatter, H2 claim chain, Weave schedule and Socratic state
-- init:           bootstrap socratic-state/<topicId>.json from H2 headings
-- triage:         mark topic triaged, defer/undefer H2s, sync Weave title
-- record:         merge a session result and reschedule the Weave point (decoupled priority)
-- record-batch:   batch-record multiple topics with atomic single backup & reload
-- graduate:       park a topic at 2099 graduation (stage S4, `常青已毕业`)
-- sync-h2:        append newly added Markdown H2s (make-up exam on graduated topics)
-- prune-stubs:    remove `状态: 雏形` chunk-entry points and rebuild the index
-- set-priority:   repair the business priority of one topic (explicit or --auto)
-- dedupe:         remove duplicate chunk-entry points sharing the same source.path
-- export-priorities: read-only v2 priority export for the MN/Anki side
+- queue:             read-only unified rolling queue (study S2 + reading guides, dendrite every 3rd)
+- due:               list active 05_Study items sorted by due-ness (excludes 雏形)
+- pick:              read-only micro-batch picker (S2 main + dendrite, separate S3; optional --all)
+- status:            show topic frontmatter, H2 claim chain, queue schedule and Socratic state
+- init:              bootstrap socratic-state/<topicId>.json from H2 headings
+- triage:            mark topic triaged, defer/undefer H2s, sync queue title
+- record:            merge a session result and reschedule the queue item (decoupled priority)
+- record-batch:      batch-record multiple topics with atomic single sync-batch
+- graduate:          mark a topic done with reason=graduated (stage S4, 常青已毕业)
+- sync-h2:           append newly added Markdown H2s (make-up exam on graduated topics)
+- prune-stubs:       remove `状态: 雏形` study items from orca-ir-queue
+- set-priority:      update the business priority of one topic (explicit or --auto)
+- dedupe:            remove duplicate study items sharing the same sourcePath
+- migrate-split:     migrate Socratic state and queue items according to a split manifest
+- export-priorities: read-only v2 priority export for MN/Anki consumers
 """
 
 from __future__ import annotations
@@ -83,11 +43,13 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -102,30 +64,21 @@ DEFAULT_VAULT = (
     / "Documents"
     / "Obsidian"
 )
-PLUGIN_REL = Path(".obsidian") / "plugins" / "weave-incremental-reading"
-INDEX_JSON_REL = PLUGIN_REL / "cache" / "incremental-reading" / "point-files-index.json"
-BACKUP_DIR_REL = PLUGIN_REL / "backups" / "socratic-ir"
-WEAVE_DATA_REL = Path("01_附件") / "weave Incremental reading"
-POINTS_DIR_REL = WEAVE_DATA_REL / "points"
-STATE_DIR_REL = WEAVE_DATA_REL / "socratic-state"
-DECK_FILENAME = "默认专题.irdeck"
-GUIDE_DECK_FILENAME = "阅读指引精读.irdeck"
+DEFAULT_STATE_DIR_REL = Path(".local") / "state" / "orca-ir-queue"
+SOCRATIC_STATE_SUBDIR = "socratic-state"
+SOURCE_DECK_LABEL = "orca-ir-queue"
 STUDY_REL = "05_Study"
 PROJECT_REL = "04_Project"
 
-# Verified against weave-incremental-reading/main.js (IRStateMachineV4 + V3
-# public state mapping + i18n `states`): these are the enum values the plugin
-# recognises for `schedule.status`; we never invent new ones.
-VALID_WEAVE_STATUSES = {"new", "learning", "review", "suspended", "queued", "scheduled", "active"}
-TERMINAL_WEAVE_STATUSES = {"done", "archived", "completed", "removed"}
+DEFAULT_CLI_TIMEOUT = 30.0
 DORMANT_YEAR = 2099
-DORMANT_ISO = "2099-01-01T00:00:00.000Z"
+TERMINAL_QUEUE_STATUSES = {"done", "archived", "completed", "removed"}
 
 SCHEMA_VERSION = 3
 # Anki front-row unlock threshold (decoupled from Socratic L4/S3/graduation).
 ANKI_RELEASE_MIN_LEVEL = 1
 
-# Understanding-level scheduling is separated from business priority now.
+# Understanding-level scheduling is separated from business priority.
 S2A_TITLE_PREFIX = "[新 · 待分拣]"
 S3_INTERVAL_DAYS = 7
 S3_TITLE_PREFIX = "[L4/5 · S3 待压测]"
@@ -134,7 +87,6 @@ SKIPPED_INTERVAL_DAYS = 2
 
 OPEN_QUESTIONS_HEADING = "开放问题"
 
-UUID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 MARGINNOTE_NOTE_URL_RE = re.compile(
     r"marginnote4app://note/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})"
 )
@@ -143,7 +95,175 @@ INLINE_FOOTNOTE_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 
 
 # ---------------------------------------------------------------------------
-# Time helpers (mirrors ir_points.py)
+# Errors & orca-ir-queue CLI adapter
+# ---------------------------------------------------------------------------
+
+
+class OrcaIrQueueError(RuntimeError):
+    """Structured error raised when invoking or parsing `orca-ir-queue` CLI."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"[{code}] {message}")
+        self.code = code
+        self.message = message
+
+
+def resolve_state_dir(override: Optional[str] = None) -> Path:
+    if override and str(override).strip():
+        return Path(str(override).strip()).expanduser().resolve()
+    from_env = os.environ.get("ORCA_IR_QUEUE_STATE_DIR")
+    if from_env and from_env.strip():
+        return Path(from_env.strip()).expanduser().resolve()
+    return (Path.home() / DEFAULT_STATE_DIR_REL).resolve()
+
+
+def resolve_socratic_state_dir(state_dir: Path) -> Path:
+    return state_dir / SOCRATIC_STATE_SUBDIR
+
+
+def socratic_state_path(state_dir: Path, topic_id: str) -> Path:
+    """Return a contained path `<state_dir>/socratic-state/<topic_id>.json`."""
+    tid = str(topic_id or "").strip()
+    if not tid or "\x00" in tid or "/" in tid or "\\" in tid or tid in (".", ".."):
+        raise ValueError(f"Invalid topic id for state path: `{topic_id!r}`")
+    root = resolve_socratic_state_dir(state_dir)
+    return safe_resolve_under(root, f"{tid}.json")
+
+
+def resolve_orca_ir_queue_cmd() -> List[str]:
+    """Resolve the `orca-ir-queue` CLI command according to documented precedence."""
+    env_bin = (os.environ.get("ORCA_IR_QUEUE_BIN") or "").strip()
+    if env_bin:
+        expanded = str(Path(env_bin).expanduser())
+        if expanded.lower().endswith(".js"):
+            return ["node", expanded]
+        return [expanded]
+
+    home = Path.home()
+    local_bin = home / ".local" / "bin" / "orca-ir-queue"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return [str(local_bin)]
+
+    found = shutil.which("orca-ir-queue")
+    if found:
+        return [found]
+
+    fallback_js = home / "Developer" / "orca-ir-queue" / "dist" / "cli.js"
+    if fallback_js.is_file():
+        return ["node", str(fallback_js)]
+
+    raise OrcaIrQueueError(
+        "ORCA_IR_QUEUE_NOT_FOUND",
+        "Cannot locate `orca-ir-queue` CLI. Set ORCA_IR_QUEUE_BIN, install "
+        "~/.local/bin/orca-ir-queue, add it to PATH, or build ~/Developer/orca-ir-queue/dist/cli.js.",
+    )
+
+
+def run_orca_cli(
+    args: List[str],
+    *,
+    state_dir: Path,
+    timeout: float = DEFAULT_CLI_TIMEOUT,
+) -> Dict[str, Any]:
+    """Invoke `orca-ir-queue` CLI with explicit timeout and structured error handling."""
+    cmd = resolve_orca_ir_queue_cmd() + list(args)
+    env = dict(os.environ)
+    env["ORCA_IR_QUEUE_STATE_DIR"] = str(state_dir)
+    try:
+        res = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OrcaIrQueueError(
+            "CLI_TIMEOUT",
+            f"orca-ir-queue timed out after {timeout}s for command `{args[0] if args else ''}`.",
+        ) from exc
+    except OSError as exc:
+        raise OrcaIrQueueError(
+            "CLI_OS_ERROR",
+            f"Failed to execute orca-ir-queue ({cmd[0]}): {exc}",
+        ) from exc
+
+    stdout = (res.stdout or "").strip()
+    stderr = (res.stderr or "").strip()
+
+    if res.returncode != 0:
+        err_code = f"CLI_EXIT_{res.returncode}"
+        err_msg = stderr or stdout or f"exit code {res.returncode}"
+        if stderr:
+            try:
+                parsed_err = json.loads(stderr)
+                if isinstance(parsed_err, dict):
+                    err_code = str(parsed_err.get("code") or err_code)
+                    err_msg = str(parsed_err.get("error") or err_msg)
+            except json.JSONDecodeError:
+                pass
+        raise OrcaIrQueueError(err_code, err_msg)
+
+    if not stdout:
+        return {"ok": True}
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise OrcaIrQueueError(
+            "CLI_BAD_JSON",
+            f"Invalid JSON returned by orca-ir-queue: {exc}",
+        ) from exc
+    if not isinstance(payload, dict):
+        raise OrcaIrQueueError("CLI_BAD_JSON", "Expected JSON object from orca-ir-queue.")
+    if payload.get("ok") is False:
+        raise OrcaIrQueueError(
+            str(payload.get("code") or "CLI_ERROR"),
+            str(payload.get("error") or "orca-ir-queue returned ok=false"),
+        )
+    return payload
+
+
+def run_orca_sync_batch(
+    ops: List[Dict[str, Any]],
+    *,
+    state_dir: Path,
+    dry_run: bool = False,
+    timeout: float = DEFAULT_CLI_TIMEOUT,
+) -> Dict[str, Any]:
+    """Execute a transactional `sync-batch` operation list via a temporary spec file."""
+    if not ops:
+        return {"ok": True, "dryRun": dry_run, "results": []}
+    with tempfile.TemporaryDirectory(prefix="socratic_ir_batch_") as tmp_dir:
+        spec_path = Path(tmp_dir) / "batch-spec.json"
+        atomic_write_json(spec_path, ops)
+        cli_args = ["sync-batch", "--spec", str(spec_path)]
+        if dry_run:
+            cli_args.append("--dry-run")
+        cli_args.append("--json")
+        return run_orca_cli(cli_args, state_dir=state_dir, timeout=timeout)
+
+
+def list_queue_items(
+    state_dir: Path,
+    *,
+    source_kind: Optional[str] = None,
+    status: str = "all",
+    timeout: float = DEFAULT_CLI_TIMEOUT,
+) -> List[Dict[str, Any]]:
+    args = ["list", "--status", status]
+    if source_kind:
+        args.extend(["--source-kind", source_kind])
+    args.append("--json")
+    payload = run_orca_cli(args, state_dir=state_dir, timeout=timeout)
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise OrcaIrQueueError("CLI_BAD_JSON", "Expected `items` list from orca-ir-queue list.")
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Time helpers
 # ---------------------------------------------------------------------------
 
 
@@ -170,13 +290,12 @@ def date_key_add_days(date_key: str, days: int) -> str:
 
 
 def date_key_to_iso(date_key: str) -> str:
-    """Convert YYYY-MM-DD (local day start) to ISO UTC, as Weave IR does."""
+    """Convert YYYY-MM-DD (local day start) to strict UTC ISO."""
     try:
         dt = datetime.strptime(date_key.strip(), "%Y-%m-%d")
     except (ValueError, AttributeError):
         return utc_now_iso()
-    local_tz = datetime.now().astimezone().tzinfo
-    aware = dt.replace(tzinfo=local_tz).astimezone(timezone.utc)
+    aware = dt.astimezone().astimezone(timezone.utc)
     return aware.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
@@ -236,11 +355,7 @@ def iso_to_local_date_key(iso_value: Any) -> Optional[str]:
 
 
 def is_review_due_on_date(next_review: Optional[str], today_key: str) -> bool:
-    """Return True iff `next_review` falls on or before local calendar date `today_key`.
-
-    Equivalent to timestamp strictly `<` local midnight of `today_key + 1d`, and
-    handles non-`Z` ISO offsets (e.g. `+08:00`) without lexicographic errors.
-    """
+    """Return True iff `next_review` falls on or before local calendar date `today_key`."""
     if not next_review:
         return False
     local_date = iso_to_local_date_key(next_review)
@@ -259,143 +374,22 @@ def load_json(path: Path) -> Dict[str, Any]:
         return json.load(f)
 
 
-def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+def atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    with tmp_path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp_path, path)
-
-
-def backup_files(vault: Path, files: List[Path], label: str) -> Optional[Path]:
-    existing: List[Path] = []
-    seen: set = set()
-    for p in files:
-        if not p.exists():
-            continue
-        key = str(p.resolve())
-        if key in seen:
-            continue
-        seen.add(key)
-        existing.append(p)
-    if not existing:
-        return None
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    dest = vault / BACKUP_DIR_REL / f"{stamp}-{label}"
-    dest.mkdir(parents=True, exist_ok=True)
-    for src in existing:
-        shutil.copy2(src, dest / src.name)
-    return dest
-
-
-# ---------------------------------------------------------------------------
-# Obsidian / plugin safety helpers (mirrors ir_points.py)
-# ---------------------------------------------------------------------------
-
-
-def is_obsidian_running() -> bool:
+    tmp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+    tmp_path = safe_resolve_under(path.parent, tmp_name)
     try:
-        res = subprocess.run(
-            ["pgrep", "-x", "Obsidian"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        return res.returncode == 0
-    except FileNotFoundError:
-        return False
-
-
-def check_obsidian_cli(vault_name: str) -> Tuple[bool, str]:
-    cli = shutil.which("obsidian")
-    if not cli:
-        return False, "obsidian CLI not found in PATH"
-    try:
-        res = subprocess.run(
-            [cli, f"vault={vault_name}", "version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        out = (res.stdout or res.stderr or "").strip()
-        if res.returncode != 0 or out.startswith("Error:") or not out:
-            return False, out or f"exit={res.returncode}"
-        return True, out
-    except Exception as exc:
-        return False, str(exc)
-
-
-def reload_weave_ir_plugin(vault_name: str) -> Tuple[bool, str]:
-    cli = shutil.which("obsidian")
-    if not cli:
-        return False, "obsidian CLI not found in PATH"
-    try:
-        res = subprocess.run(
-            [cli, f"vault={vault_name}", "plugin:reload", "id=weave-incremental-reading"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        out = (res.stdout or res.stderr or "").strip()
-        if res.returncode != 0 or out.startswith("Error:"):
-            return False, out or f"exit={res.returncode}"
-        return True, out or "reloaded"
-    except Exception as exc:
-        return False, str(exc)
-
-
-def check_write_safety(vault: Path, force_offline: bool = False) -> Tuple[bool, bool, str]:
-    """Return (ok_to_write, should_reload_after, message)."""
-    running = is_obsidian_running()
-    if not running:
-        return True, False, "Obsidian is not running; offline safe write."
-    if force_offline:
-        return True, False, "Obsidian is running; proceeding due to --force-offline."
-    vault_name = vault.name
-    cli_ok, cli_msg = check_obsidian_cli(vault_name)
-    if not cli_ok:
-        return (
-            False,
-            False,
-            f"Blocked: Obsidian is running but `obsidian` CLI is unavailable ({cli_msg}). "
-            "Close Obsidian or enable Obsidian CLI before modifying .irdeck files.",
-        )
-    return True, True, f"Obsidian running; CLI ready ({cli_msg}). Will reload plugin after write."
-
-
-def rebuild_point_files_index(
-    vault: Path, override_decks: Optional[Dict[Path, Dict[str, Any]]] = None
-) -> Dict[str, Any]:
-    points_dir = vault / POINTS_DIR_REL
-    overrides = override_decks or {}
-    all_paths = (
-        sorted(set(list(points_dir.glob("*.irdeck")) + list(overrides.keys())))
-        if points_dir.is_dir()
-        else sorted(overrides.keys())
-    )
-    entries: List[Dict[str, Any]] = []
-    for p in all_paths:
-        data = overrides[p] if p in overrides else load_json(p)
-        pts = data.get("points") or []
-        rel_file = normalize_rel_path(str(p), vault)
-        entries.append(
-            {
-                "topicId": data.get("topicId") or p.stem,
-                "topicName": data.get("topicName") or p.stem,
-                "file": rel_file,
-                "pointCount": len(pts),
-                "updatedAt": data.get("updatedAt") or utc_now_iso(),
-                "pointIds": [str(x.get("id")) for x in pts if x.get("id")],
-            }
-        )
-    return {
-        "schemaVersion": 1,
-        "updatedAt": utc_now_iso(),
-        "files": entries,
-    }
+        with tmp_path.open("w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -416,21 +410,35 @@ def safe_resolve_under(root: Path, rel_path: str | Path) -> Path:
     parts = [p for p in norm_raw.split("/") if p]
     if any(p == ".." for p in parts):
         raise ValueError(f"Path traversal (`..`) not allowed under `{root}`: `{rel_path}`")
-    root_resolved = root.resolve()
-    resolved = (root_resolved / norm_raw).resolve()
+    try:
+        root_resolved = root.resolve()
+        resolved = (root_resolved / norm_raw).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Failed to resolve path `{rel_path}` under `{root}`: {exc}") from exc
     if not resolved.is_relative_to(root_resolved):
         raise ValueError(f"Resolved path escapes root `{root_resolved}`: `{rel_path}`")
     return resolved
 
 
-def normalize_rel_path(path_str: str, vault: Path) -> str:
-    p = Path(path_str)
+def normalize_rel_path(path_str: str, base_root: Path) -> str:
+    raw = str(path_str if path_str is not None else "")
+    if not raw or "\x00" in raw:
+        raise ValueError(f"Invalid path: `{path_str!r}`")
+    try:
+        base_resolved = base_root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Failed to resolve base root `{base_root}`: {exc}") from exc
+    p = Path(raw)
     if p.is_absolute():
         try:
-            return p.resolve().relative_to(vault.resolve()).as_posix()
-        except ValueError:
-            return p.as_posix()
-    return str(path_str).replace("\\", "/").lstrip("/")
+            p_resolved = p.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"Failed to resolve path `{path_str}`: {exc}") from exc
+        if not p_resolved.is_relative_to(base_resolved):
+            raise ValueError(f"Path `{path_str}` escapes base root `{base_resolved}`")
+        return p_resolved.relative_to(base_resolved).as_posix()
+    resolved = safe_resolve_under(base_resolved, raw)
+    return resolved.relative_to(base_resolved).as_posix()
 
 
 def resolve_topic_selector(selector: str, vault: Path) -> Tuple[str, str, Path]:
@@ -440,12 +448,13 @@ def resolve_topic_selector(selector: str, vault: Path) -> Tuple[str, str, Path]:
         raise ValueError("Topic selector cannot be empty")
     as_path = Path(raw)
     if as_path.is_absolute():
-        if not as_path.is_file():
-            raise FileNotFoundError(f"Target file not found: `{raw}`")
         rel = normalize_rel_path(str(as_path), vault)
         if not rel.startswith(f"{STUDY_REL}/"):
             raise ValueError(f"Topic must live under `{STUDY_REL}/`; got `{rel}`")
-        return Path(rel).stem, rel, as_path
+        safe_path = safe_resolve_under(vault, rel)
+        if not safe_path.is_file():
+            raise FileNotFoundError(f"Target file not found: `{raw}`")
+        return Path(rel).stem, rel, safe_path
 
     rel = raw.replace("\\", "/")
     if rel.startswith("./"):
@@ -521,20 +530,8 @@ def parse_h2_claims(text: str) -> List[str]:
 
 
 def parse_h2_sections_with_notes(text: str) -> List[Dict[str, Any]]:
-    """Parse every non-`## 开放问题` H2 section with its footnote-backed MN note UUIDs.
-
-    Footnote definitions are matched with `^[^label]: value` lines (indented
-    continuation lines are supported) and scanned for `marginnote4app://note/`
-    URLs. Inline references `[^label]` inside each H2 body are mapped to the
-    UUIDs of their definitions. UUIDs are uppercased, deduplicated and kept in
-    first-appearance order. References inside `## 开放问题` are strictly excluded.
-
-    Returns `[{"id": "SS1", "h2": "...", "noteIds": ["UUID..."]}, ...]`.
-    """
+    """Parse every non-`## 开放问题` H2 section with its footnote-backed MN note UUIDs."""
     lines = text.splitlines()
-
-    # Pass 1: footnote definitions (label -> ordered UUID list). Fenced code
-    # blocks are skipped so a code sample cannot forge a definition.
     footnote_notes: Dict[str, List[str]] = {}
     current_def: Optional[str] = None
     in_fence = False
@@ -565,8 +562,6 @@ def parse_h2_sections_with_notes(text: str) -> List[Dict[str, Any]]:
             elif stripped:
                 current_def = None
 
-    # Pass 2: walk H2 sections, collecting body lines per section (stopping at
-    # `## 开放问题`) and skipping headings inside fenced code blocks.
     sections: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None
     in_fence = False
@@ -590,7 +585,6 @@ def parse_h2_sections_with_notes(text: str) -> List[Dict[str, Any]]:
         if current is not None:
             current["body"].append(line)
 
-    # Pass 3: resolve inline references per section (fences excluded again).
     for section in sections:
         note_ids: List[str] = []
         in_fence = False
@@ -610,55 +604,59 @@ def parse_h2_sections_with_notes(text: str) -> List[Dict[str, Any]]:
     return sections
 
 
+def extract_fm_list(fm: Dict[str, Any], key: str) -> List[str]:
+    raw = fm.get(key) or []
+    if isinstance(raw, str):
+        raw = [raw]
+    out: List[str] = []
+    for item in raw:
+        val = str(item).strip()
+        if val and val not in out:
+            out.append(val)
+    return out
+
+
+def extract_fm_tags(fm: Dict[str, Any]) -> List[str]:
+    return extract_fm_list(fm, "tags")
+
+
 # ---------------------------------------------------------------------------
 # Business priority derivation (decoupled from L0-L5)
 # ---------------------------------------------------------------------------
 
 
 def collect_active_project_labels(vault: Path) -> List[str]:
-    """Normalized project labels of active (`tags` contains `doing`) projects.
-
-    Collects `Project/*` values from the project's own `tags` and strips the
-    leading `#` from `aliases` entries such as `#Project/示例项目甲`,
-    deduplicating while preserving first-seen order.
-    """
+    """Normalized project labels of active (`tags` contains `doing`) projects."""
     labels: List[str] = []
-    project_dir = vault / PROJECT_REL
+    try:
+        project_dir = safe_resolve_under(vault, PROJECT_REL)
+    except ValueError:
+        return labels
     if not project_dir.is_dir():
         return labels
     for proj_file in sorted(project_dir.glob("*.md")):
         try:
-            fm = parse_frontmatter(proj_file.read_text(encoding="utf-8"))
-        except OSError:
+            safe_proj = safe_resolve_under(vault, (Path(PROJECT_REL) / proj_file.name).as_posix())
+            fm = parse_frontmatter(safe_proj.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             continue
-        tags = fm.get("tags") or []
-        if isinstance(tags, str):
-            tags = [tags]
-        if "doing" not in [str(t).strip() for t in tags]:
+        tags = extract_fm_tags(fm)
+        if "doing" not in tags:
             continue
         for tag in tags:
-            value = str(tag).strip()
-            if value.startswith("Project/"):
-                if value not in labels:
-                    labels.append(value)
-        aliases = fm.get("aliases") or []
-        if isinstance(aliases, str):
-            aliases = [aliases]
-        for alias in aliases:
-            value = str(alias).strip()
-            if value.startswith("#"):
-                value = value[1:].strip()
-                if value and value not in labels:
-                    labels.append(value)
+            if tag.startswith("Project/") and tag not in labels:
+                labels.append(tag)
+        for alias in extract_fm_list(fm, "aliases"):
+            if alias.startswith("#"):
+                val = alias[1:].strip()
+                if val and val not in labels:
+                    labels.append(val)
     return labels
 
 
 def derive_business_priority(vault: Path, fm: Dict[str, Any]) -> int:
     """Decoupled business priority: active doing project hit -> 8, Area -> 5, else 3."""
-    tags = fm.get("tags") or []
-    if isinstance(tags, str):
-        tags = [tags]
-    tags = [str(t).strip() for t in tags]
+    tags = extract_fm_tags(fm)
     if "doing" in tags:
         return 8
     active_project_labels = collect_active_project_labels(vault)
@@ -670,7 +668,94 @@ def derive_business_priority(vault: Path, fm: Dict[str, Any]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# State schema
+# Queue item helpers
+# ---------------------------------------------------------------------------
+
+
+def item_source_path(item: Dict[str, Any]) -> str:
+    return str(item.get("sourcePath") or "").replace("\\", "/").strip()
+
+
+def find_study_items_by_path(items: List[Dict[str, Any]], rel_path: str) -> List[Tuple[int, Dict[str, Any]]]:
+    return [
+        (i, it)
+        for i, it in enumerate(items)
+        if it.get("sourceKind") == "study" and item_source_path(it) == rel_path
+    ]
+
+
+def is_item_graduated(item: Optional[Dict[str, Any]], state: Optional[Dict[str, Any]] = None) -> bool:
+    if state and bool(state.get("graduated")):
+        return True
+    if not item:
+        return False
+    if bool(item.get("graduated")):
+        return True
+    return str(item.get("status") or "") == "done" and str(item.get("doneReason") or "") == "graduated"
+
+
+def item_is_better(
+    cand: Dict[str, Any], cand_idx: int, best: Dict[str, Any], best_idx: int
+) -> bool:
+    """Keeper preference: lastReviewedAt > priority > earliest createdAt > first index."""
+    lr_c = str(cand.get("lastReviewedAt") or "")
+    lr_b = str(best.get("lastReviewedAt") or "")
+    if lr_c != lr_b:
+        return lr_c > lr_b
+    pc = float(numeric_priority(cand.get("priority"), 0))
+    pb = float(numeric_priority(best.get("priority"), 0))
+    if pc != pb:
+        return pc > pb
+    cc = str(cand.get("createdAt") or "")
+    cb = str(best.get("createdAt") or "")
+    if cc != cb:
+        return cc < cb
+    return cand_idx < best_idx
+
+
+def canonical_item_in_group(entries: List[Tuple[int, Dict[str, Any]]]) -> Dict[str, Any]:
+    keeper_idx, keeper = entries[0]
+    for cand_idx, cand in entries[1:]:
+        if item_is_better(cand, cand_idx, keeper, keeper_idx):
+            keeper, keeper_idx = cand, cand_idx
+    return keeper
+
+
+def numeric_priority(raw: Any, fallback: int) -> Any:
+    """Return a guaranteed non-null finite numeric priority (int when whole, else float)."""
+    if isinstance(raw, bool) or raw is None:
+        return fallback
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            return fallback
+        return int(raw) if raw.is_integer() else raw
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return fallback
+        return int(val) if val.is_integer() else val
+    except (TypeError, ValueError):
+        return fallback
+
+
+def clamp_business_priority(raw: Any, fallback: int) -> int:
+    """Normalize and clamp priority to integer in [1, 10] for cross-bot v2 contract."""
+    val = numeric_priority(raw, fallback)
+    try:
+        rounded = int(round(float(val)))
+    except (TypeError, ValueError, OverflowError):
+        rounded = int(fallback)
+    return max(1, min(10, rounded))
+
+
+def queue_item_tags(fm: Dict[str, Any]) -> List[str]:
+    return [t for t in extract_fm_tags(fm) if t.startswith(("Project/", "Area/"))]
+
+
+# ---------------------------------------------------------------------------
+# State schema (v3, backward compatible with v1/v2)
 # ---------------------------------------------------------------------------
 
 
@@ -699,9 +784,7 @@ def bootstrap_state(
     *,
     triaged: bool = False,
 ) -> Dict[str, Any]:
-    subskills = [
-        new_subskill(f"SS{i}", h2) for i, h2 in enumerate(h2_claims, start=1)
-    ]
+    subskills = [new_subskill(f"SS{i}", h2) for i, h2 in enumerate(h2_claims, start=1)]
     return {
         "schemaVersion": SCHEMA_VERSION,
         "topicId": topic_id,
@@ -726,7 +809,6 @@ def bootstrap_state(
 def compute_sub_stage(
     subskills: List[Dict[str, Any]], *, triaged: bool, graduated: bool = False
 ) -> str:
-    """Return `S2a | S2b | S3 | S4` while root `stage` stays `S2 | S3 | S4`."""
     levels = [int(s.get("level") or 0) for s in subskills]
     if levels and min(levels) >= 4:
         return "S4" if graduated else "S3"
@@ -749,15 +831,9 @@ def ensure_state_v3_fields(state: Dict[str, Any]) -> Dict[str, Any]:
         sub.setdefault("deferred", False)
         sub["deferred"] = bool(sub.get("deferred"))
         if "passedAt" not in sub:
-            if level >= 4:
-                sub["passedAt"] = sub.get("lastCheckedAt") or state.get("updatedAt") or None
-            else:
-                sub["passedAt"] = None
+            sub["passedAt"] = (sub.get("lastCheckedAt") or state.get("updatedAt") or None) if level >= 4 else None
         if "readAt" not in sub:
-            if level >= 1:
-                sub["readAt"] = sub.get("lastCheckedAt") or state.get("updatedAt") or None
-            else:
-                sub["readAt"] = None
+            sub["readAt"] = (sub.get("lastCheckedAt") or state.get("updatedAt") or None) if level >= 1 else None
         elif sub.get("readAt") is None and level >= 1:
             sub["readAt"] = sub.get("lastCheckedAt") or state.get("updatedAt") or None
         if "lastCheckedDate" not in sub or sub.get("lastCheckedDate") is None:
@@ -768,9 +844,7 @@ def ensure_state_v3_fields(state: Dict[str, Any]) -> Dict[str, Any]:
             )
     if "triaged" not in state or state["triaged"] is None:
         state["triaged"] = bool(
-            has_progress
-            or bool(state.get("history"))
-            or bool(state.get("graduated"))
+            has_progress or bool(state.get("history")) or bool(state.get("graduated"))
         )
     else:
         state["triaged"] = bool(state["triaged"])
@@ -782,7 +856,14 @@ def ensure_state_v3_fields(state: Dict[str, Any]) -> Dict[str, Any]:
     return state
 
 
-ensure_state_v2_fields = ensure_state_v3_fields
+def load_socratic_state(state_dir: Path, topic_id: str) -> Optional[Dict[str, Any]]:
+    path = socratic_state_path(state_dir, topic_id)
+    if not path.is_file():
+        return None
+    try:
+        return ensure_state_v3_fields(load_json(path))
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def compute_overall(
@@ -812,20 +893,7 @@ def compute_session_plan(
     focus_level: Optional[int] = None,
     upgraded_levels: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
-    """Deterministic v3 stage/subStage/title/schedule plan; never touches business priority.
-
-    - All H2s (including deferred ones) must reach >= 4 to exit S2.
-    - S2a (`triaged == False`): `[新 · 待分拣]`
-    - S2b (`triaged == True`): `[S2 · 读{read}/{total} · 通{passed}/{total}( · 延{d})]`
-    - S3 (all >= 4, not graduated): `[L4/5 · S3 待压测]`, `+7d` (unless skipped -> `+2d`)
-    - S4 (all >= 4, graduated, not require_s3): `[L5/5 · 常青已毕业]`, 2099 dormant
-    - S2 interval ladder:
-      - `skipped == True`: `+2d`
-      - focus level (`focus_level` if given, else max upgraded level):
-        - 1 or 2 -> `+1d`
-        - >= 3 (incl. newly L4 while other H2s remain < 4) -> `+2d`
-        - no upgrade / 0 -> `+1d`
-    """
+    """Deterministic v3 stage/subStage/title/schedule plan; never touches business priority."""
     levels = [int(s.get("level") or 0) for s in subskills]
     read_count = sum(1 for lv in levels if lv >= 1)
     passed_count = sum(1 for lv in levels if lv >= 4)
@@ -913,7 +981,6 @@ def compute_session_plan(
 
 
 def parse_token_list(raw: Any) -> List[str]:
-    """Normalize comma-separated CLI strings or JSON lists into clean unique tokens."""
     if raw is None:
         return []
     items: List[str] = []
@@ -926,10 +993,7 @@ def parse_token_list(raw: Any) -> List[str]:
     return items
 
 
-def resolve_subskill_target(
-    subskills: List[Dict[str, Any]], token: str
-) -> Dict[str, Any]:
-    """Match a subskill by exact ID (e.g. `SS2`) or exact H2 heading text."""
+def resolve_subskill_target(subskills: List[Dict[str, Any]], token: str) -> Dict[str, Any]:
     wanted = str(token or "").strip()
     for sub in subskills:
         if str(sub.get("id") or "") == wanted:
@@ -948,7 +1012,6 @@ def apply_defer_changes(
     defer_tokens: List[str],
     undefer_tokens: List[str],
 ) -> Dict[str, List[str]]:
-    """Apply --defer / --undefer toggles by ID or exact H2 heading."""
     defer_targets = [resolve_subskill_target(subskills, tok) for tok in defer_tokens]
     undefer_targets = [resolve_subskill_target(subskills, tok) for tok in undefer_tokens]
     defer_ids = {str(s["id"]) for s in defer_targets}
@@ -996,17 +1059,7 @@ def merge_incoming_state(
     today_date: Optional[str] = None,
     force_same_day: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Merge a full or partial session JSON onto the base state; return (state, diff).
-
-    Enforces v3 rules unless `force_same_day=True`:
-    - First read (prev_level == 0): max allowed new level is 1.
-    - Promotion from < 4 to >= 4: requires `prev_lastCheckedDate < today_date`
-      (strictly cross calendar day) AND `unpromptedRecallPassed == True`.
-    - Already >= 4 staying >= 4 does not trigger the guard.
-    - Upgrading a subskill automatically clears `deferred = False`.
-    - `readAt` is stamped on the first session where level >= 1; `passedAt` on
-      first >= 4 (cleared if dropped below 4); `lastCheckedDate` updated on check.
-    """
+    """Merge a full or partial session JSON onto the base state; return (state, diff)."""
     eff_today = parse_date_key(today_date) if today_date else today_date_key()
     diff: Dict[str, Any] = {}
     state = ensure_state_v3_fields(json.loads(json.dumps(base)))
@@ -1060,7 +1113,6 @@ def merge_incoming_state(
             prev_last_checked_at = target.get("lastCheckedAt")
             prev_last_checked_date = target.get("lastCheckedDate")
 
-            # Validate incoming level type/range before applying v3 guards.
             if "level" in raw:
                 new_level_raw = raw["level"]
                 if not isinstance(new_level_raw, int) or isinstance(new_level_raw, bool):
@@ -1116,8 +1168,6 @@ def merge_incoming_state(
                 level = int(raw.get("level") or 0)
                 if level > prev_level:
                     upgraded_levels.append(level)
-                    # Upgrading auto-clears deferred unless caller explicitly kept it?
-                    # Spec: if upgraded in this session, auto-set deferred=False.
                     target["deferred"] = False
                 if level >= 1 and not target.get("readAt"):
                     target["readAt"] = now
@@ -1146,43 +1196,33 @@ def merge_incoming_state(
             new_at_nonempty = isinstance(new_at_raw, str) and bool(new_at_raw.strip())
             new_date_nonempty = isinstance(new_date_raw, str) and bool(new_date_raw.strip())
             has_new_at = (
-                "lastCheckedAt" in raw
-                and new_at_nonempty
-                and new_at_raw != prev_last_checked_at
+                "lastCheckedAt" in raw and new_at_nonempty and new_at_raw != prev_last_checked_at
             )
             has_new_date = (
-                "lastCheckedDate" in raw
-                and new_date_nonempty
-                and new_date_raw != prev_last_checked_date
+                "lastCheckedDate" in raw and new_date_nonempty and new_date_raw != prev_last_checked_date
             )
 
             if check_changed:
                 if not has_new_at:
                     target["lastCheckedAt"] = now
                 if not has_new_date:
-                    if has_new_at:
-                        target["lastCheckedDate"] = (
-                            iso_to_local_date_key(new_at_raw) or eff_today
-                        )
-                    else:
-                        target["lastCheckedDate"] = eff_today
-            elif any(k in raw for k in check_keys):
-                if has_new_at and (
-                    "lastCheckedDate" not in raw or not new_date_nonempty
-                ):
                     target["lastCheckedDate"] = (
                         iso_to_local_date_key(new_at_raw) or eff_today
+                        if has_new_at
+                        else eff_today
                     )
+            elif any(k in raw for k in check_keys):
+                if has_new_at and ("lastCheckedDate" not in raw or not new_date_nonempty):
+                    target["lastCheckedDate"] = iso_to_local_date_key(new_at_raw) or eff_today
                 elif new_level > 0:
                     if "lastCheckedAt" not in raw or not new_at_nonempty:
                         target["lastCheckedAt"] = now
                     if "lastCheckedDate" not in raw or not new_date_nonempty:
-                        if new_at_nonempty:
-                            target["lastCheckedDate"] = (
-                                iso_to_local_date_key(new_at_raw) or eff_today
-                            )
-                        else:
-                            target["lastCheckedDate"] = eff_today
+                        target["lastCheckedDate"] = (
+                            iso_to_local_date_key(new_at_raw) or eff_today
+                            if new_at_nonempty
+                            else eff_today
+                        )
 
         if level_changes:
             diff["subskillLevels"] = level_changes
@@ -1245,206 +1285,38 @@ def merge_incoming_state(
     return state, diff
 
 
-def build_notes_summary(state: Dict[str, Any], state_file_rel: str) -> str:
-    subs = " ".join(
-        f"{s['id']}:L{s.get('level', 0)}({s.get('independentChecks', 0)})"
-        + ("[延]" if s.get("deferred") else "")
-        for s in state.get("subskills", [])
-    )
-    focus = ",".join(state.get("nextFocus") or [])
-    graduated = "1" if state.get("graduated") else "0"
-    triaged = "1" if state.get("triaged") else "0"
-    return (
-        f"stage={state.get('stage')}\n"
-        f"subStage={state.get('subStage')}\n"
-        f"triaged={triaged}\n"
-        f"overallLevel={state.get('overallLevel')}\n"
-        f"overallPercent={state.get('overallPercent')}\n"
-        f"graduated={graduated}\n"
-        f"subskills={subs}\n"
-        f"nextFocus={focus}\n"
-        f"lastSessionAt={state.get('lastSessionAt') or '-'}\n"
-        f"stateFile={state_file_rel}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Deck helpers
-# ---------------------------------------------------------------------------
-
-
-def load_deck(vault: Path) -> Tuple[Path, Dict[str, Any]]:
-    deck_path = vault / POINTS_DIR_REL / DECK_FILENAME
-    if not deck_path.is_file():
-        raise FileNotFoundError(f"Deck not found: `{deck_path}`")
-    return deck_path, load_json(deck_path)
-
-
-def point_source_path(point: Dict[str, Any]) -> str:
-    return str((point.get("source") or {}).get("path") or "").replace("\\", "/").strip()
-
-
-def find_points_by_path(deck: Dict[str, Any], rel_path: str) -> List[Tuple[int, Dict[str, Any]]]:
-    return [
-        (i, p)
-        for i, p in enumerate(deck.get("points") or [])
-        if (p.get("pointType") or "chunk-entry") == "chunk-entry"
-        and point_source_path(p) == rel_path
-    ]
-
-
-def decide_schedule_status(current: Any, level: int) -> str:
-    """L0 always stays `new`; otherwise preserve a verified status, never invent one."""
-    if level == 0:
-        return "new"
-    if isinstance(current, str) and current.strip() in VALID_WEAVE_STATUSES:
-        return current.strip()
-    return "new"
-
-
-def apply_point_update(
-    point: Dict[str, Any],
-    *,
-    title_prefix: str,
-    level: int,
-    interval_days: int,
-    priority_explicit: Optional[int],
-    priority_derived: int,
-    next_review_at: str,
-    status: str,
-    now: str,
-    last_session_at: Optional[str],
-    topic_id: str,
-    title: str,
-    state_file_rel: str,
-    state: Dict[str, Any],
-    preserve_schedule: bool = False,
-) -> Dict[str, Any]:
-    """Apply a stage/schedule update to one chunk-entry point; returns a field diff.
-
-    Business priority is decoupled from L levels: an explicit `--priority` wins;
-    otherwise an existing `priorityScore` / `manualPriority` is preserved
-    untouched, and only points without any priority are initialised from the
-    derived business priority (skipped when `preserve_schedule=True`).
-    """
-    new_title = f"{title_prefix} {topic_id} {title}"
-    old_title = str((point.get("userData") or {}).get("title") or "")
-
-    schedule = point.setdefault("schedule", {})
-    old_schedule = json.loads(json.dumps(schedule))
-    if not preserve_schedule:
-        if priority_explicit is not None:
-            schedule["priorityScore"] = priority_explicit
-            schedule["manualPriority"] = priority_explicit
-        elif schedule.get("priorityScore") is None and schedule.get("manualPriority") is None:
-            schedule["priorityScore"] = priority_derived
-            schedule["manualPriority"] = priority_derived
-        schedule["nextReviewAt"] = next_review_at
-        schedule["intervalDays"] = interval_days
-        schedule["status"] = status
-        if last_session_at is not None:
-            schedule["lastReviewedAt"] = last_session_at
-        schedule.setdefault("snoozeUntil", None)
-        schedule.setdefault("doneReason", None)
-
-    timestamps = point.setdefault("timestamps", {})
-    timestamps["updatedAt"] = now
-    timestamps["lastInteractionAt"] = now
-
-    user_data = point.setdefault("userData", {})
-    user_data["title"] = new_title
-
-    meta = point.setdefault("metadata", {})
-    had_pending_admission = "pendingFolderAdmission" in meta
-    if had_pending_admission:
-        meta.pop("pendingFolderAdmission", None)
-    old_notes = meta.get("notes")
-    meta["notes"] = build_notes_summary(state, state_file_rel)
-    meta["pointTitle"] = new_title
-
-    changes = []
-    for key, old_val in old_schedule.items():
-        if schedule.get(key) != old_val:
-            changes.append({"field": f"schedule.{key}", "before": old_val, "after": schedule.get(key)})
-    if old_title != new_title:
-        changes.append({"field": "userData.title", "before": old_title, "after": new_title})
-    if old_notes != meta["notes"]:
-        changes.append({"field": "metadata.notes", "before": old_notes, "after": meta["notes"]})
-    if had_pending_admission:
-        changes.append({"field": "metadata.pendingFolderAdmission", "before": True, "after": None})
-    return {
-        "pointId": point.get("id"),
-        "titleBefore": old_title,
-        "titleAfter": new_title,
-        "priorityScore": schedule.get("priorityScore") or schedule.get("manualPriority"),
-        "changes": changes,
-    }
-
-
-def commit_changes(
-    vault: Path,
+def commit_state_and_queue(
+    state_dir: Path,
     *,
     dry_run: bool,
-    force_offline: bool,
-    no_reload: bool,
-    label: str,
-    state_path: Optional[Path] = None,
-    state_data: Optional[Dict[str, Any]] = None,
+    ops: List[Dict[str, Any]],
     state_writes: Optional[Dict[Path, Dict[str, Any]]] = None,
-    modified_decks: Optional[Dict[Path, Dict[str, Any]]] = None,
-    extra_backup_files: Optional[List[Path]] = None,
 ) -> Dict[str, Any]:
-    decks = modified_decks or {}
-    writes: Dict[Path, Dict[str, Any]] = dict(state_writes or {})
-    if state_path is not None and state_data is not None:
-        writes[state_path] = state_data
+    """Commit `orca-ir-queue` ops FIRST (atomic), then atomically write `socratic-state` files."""
+    writes = dict(state_writes or {})
     if dry_run:
+        if ops:
+            run_orca_sync_batch(ops, state_dir=state_dir, dry_run=True)
         return {
             "dryRun": True,
             "wouldWriteState": bool(writes),
             "wouldWriteStateCount": len(writes),
-            "wouldWriteDecks": [p.name for p in decks.keys()],
-            "reloaded": False,
+            "wouldRunOpsCount": len(ops),
+            "changed": bool(ops or writes),
         }
 
-    ok, should_reload, safety_msg = check_write_safety(vault, force_offline=force_offline)
-    if not ok:
-        raise RuntimeError(safety_msg)
-
-    files_to_backup: List[Path] = list(extra_backup_files or [])
-    files_to_backup.extend(writes.keys())
-    files_to_backup.extend(decks.keys())
-    if decks:
-        files_to_backup.append(vault / INDEX_JSON_REL)
-    backup_dir = backup_files(vault, files_to_backup, label)
+    if ops:
+        run_orca_sync_batch(ops, state_dir=state_dir, dry_run=False)
 
     for path, data in writes.items():
         atomic_write_json(path, data)
 
-    for deck_path, deck_data in decks.items():
-        deck_data["updatedAt"] = utc_now_iso()
-        atomic_write_json(deck_path, deck_data)
-
-    if decks:
-        idx_data = rebuild_point_files_index(vault, override_decks=decks)
-        atomic_write_json(vault / INDEX_JSON_REL, idx_data)
-
-    reloaded = False
-    reload_msg = "skipped (--no-reload)" if no_reload else "skipped (Obsidian not running)"
-    if should_reload and not no_reload:
-        reloaded, reload_msg = reload_weave_ir_plugin(vault.name)
-        if not reloaded:
-            raise RuntimeError(f"Files written (backup: {backup_dir}), but plugin reload failed: {reload_msg}")
-
     return {
         "dryRun": False,
-        "backupDir": str(backup_dir) if backup_dir else None,
         "wroteState": bool(writes),
         "wroteStateCount": len(writes),
-        "wroteDecks": [p.name for p in decks.keys()],
-        "reloaded": reloaded,
-        "reloadMessage": reload_msg,
-        "safetyMessage": safety_msg,
+        "ranOpsCount": len(ops),
+        "changed": bool(ops or writes),
     }
 
 
@@ -1453,31 +1325,26 @@ def commit_changes(
 # ---------------------------------------------------------------------------
 
 
-def cmd_due(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
-    deck_path, deck = load_deck(vault)
+def cmd_due(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
+    items_raw = list_queue_items(state_dir, source_kind="study", status="all")
     as_of = parse_date_key(args.as_of or today_date_key())
 
     path_groups: Dict[str, List[Dict[str, Any]]] = {}
-    for pt in deck.get("points") or []:
-        if (pt.get("pointType") or "chunk-entry") != "chunk-entry":
-            continue
-        src = point_source_path(pt)
+    for it in items_raw:
+        src = item_source_path(it)
         if src:
-            path_groups.setdefault(src, []).append(pt)
+            path_groups.setdefault(src, []).append(it)
 
     items: List[Dict[str, Any]] = []
-    for pt in deck.get("points") or []:
-        if (pt.get("pointType") or "chunk-entry") != "chunk-entry":
-            continue
-        src = point_source_path(pt)
+    for it in items_raw:
+        src = item_source_path(it)
         if not src.startswith(f"{STUDY_REL}/"):
             continue
-        schedule = pt.get("schedule") or {}
-        status = str(schedule.get("status") or "")
-        next_review = schedule.get("nextReviewAt")
+        status = str(it.get("status") or "")
+        next_review = it.get("nextReviewAt")
         dormant = iso_year(next_review) >= DORMANT_YEAR
         suspended = status == "suspended"
-        terminal = status in TERMINAL_WEAVE_STATUSES
+        terminal = status in TERMINAL_QUEUE_STATUSES
         if (dormant or terminal or suspended) and not args.include_dormant:
             continue
         is_due = (
@@ -1496,59 +1363,58 @@ def cmd_due(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             frontmatter_status = parse_frontmatter(text).get("状态")
             h1 = parse_h1_title(text)
 
-        # `雏形` stub cards never belong to the due queue, in either mode.
         if frontmatter_status == "雏形":
             continue
 
-        state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-        if state_path.is_file():
-            try:
-                state = ensure_state_v3_fields(load_json(state_path))
-                socratic = {
-                    "initialized": True,
-                    "file": normalize_rel_path(str(state_path), vault),
-                    "overallLevel": state.get("overallLevel"),
-                    "overallPercent": state.get("overallPercent"),
-                    "stage": state.get("stage"),
-                    "subStage": state.get("subStage"),
-                    "triaged": bool(state.get("triaged")),
-                    "graduated": bool(state.get("graduated")),
-                }
-            except (json.JSONDecodeError, OSError):
-                socratic = {"initialized": False, "overallLevel": None}
+        state = load_socratic_state(state_dir, topic_id)
+        if state is not None:
+            socratic = {
+                "initialized": True,
+                "file": normalize_rel_path(str(socratic_state_path(state_dir, topic_id)), state_dir),
+                "overallLevel": state.get("overallLevel"),
+                "overallPercent": state.get("overallPercent"),
+                "stage": state.get("stage"),
+                "subStage": state.get("subStage"),
+                "triaged": bool(state.get("triaged")),
+                "graduated": bool(state.get("graduated")),
+            }
         else:
             socratic = {"initialized": False, "overallLevel": None}
 
         items.append(
             {
-                "id": pt.get("id"),
+                "id": it.get("id"),
                 "topicId": topic_id,
                 "path": src,
                 "status": status,
                 "dormant": dormant,
-                "priorityScore": schedule.get("priorityScore"),
+                "priorityScore": it.get("priority"),
                 "nextReviewAt": next_review,
+                "deferCount": int(it.get("deferCount") or 0),
+                "graduated": bool(it.get("graduated")),
+                "doneReason": it.get("doneReason"),
                 "isDue": is_due,
                 "duplicate": len(path_groups.get(src, [])) > 1,
-                "title": (pt.get("userData") or {}).get("title") or (pt.get("metadata") or {}).get("pointTitle"),
+                "title": it.get("title"),
                 "frontmatterStatus": frontmatter_status,
                 "h1": h1,
                 "socraticState": socratic,
             }
         )
 
-    items.sort(key=lambda it: (not it["isDue"], -(it["priorityScore"] or 0), str(it["nextReviewAt"] or "")))
+    items.sort(key=lambda it: (not it["isDue"], -(float(numeric_priority(it["priorityScore"], 0))), str(it["nextReviewAt"] or "")))
     if args.limit is not None:
         items = items[: args.limit]
 
     duplicates = [
-        {"path": src, "count": len(pts), "ids": [str(p.get("id")) for p in pts]}
-        for src, pts in sorted(path_groups.items())
-        if len(pts) > 1
+        {"path": src, "count": len(grp), "ids": [str(x.get("id")) for x in grp]}
+        for src, grp in sorted(path_groups.items())
+        if len(grp) > 1
     ]
     return {
         "vault": str(vault),
-        "deckFile": deck_path.name,
+        "stateDir": str(state_dir),
+        "sourceDeck": SOURCE_DECK_LABEL,
         "asOf": as_of,
         "count": len(items),
         "duplicates": duplicates,
@@ -1556,7 +1422,7 @@ def cmd_due(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
-def cmd_status(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_status(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     topic_id, rel_path, abs_path = resolve_topic_selector(args.topic, vault)
     text = abs_path.read_text(encoding="utf-8")
     fm = parse_frontmatter(text)
@@ -1565,27 +1431,37 @@ def cmd_status(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     h2_sections = parse_h2_sections_with_notes(text)
     section_by_h2 = {s["h2"]: s for s in h2_sections}
 
-    deck_path, deck = load_deck(vault)
-    matches = find_points_by_path(deck, rel_path)
-    weave: Dict[str, Any] = {"deck": deck_path.name, "present": len(matches) > 0, "matchCount": len(matches)}
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
+    matches = find_study_items_by_path(study_items, rel_path)
+    queue_info: Dict[str, Any] = {
+        "sourceDeck": SOURCE_DECK_LABEL,
+        "present": len(matches) > 0,
+        "matchCount": len(matches),
+    }
     if matches:
-        _, point = matches[0]
-        weave.update(
+        _, it = matches[0]
+        queue_info.update(
             {
-                "pointId": point.get("id"),
-                "title": (point.get("userData") or {}).get("title"),
-                "schedule": point.get("schedule"),
-                "timestamps": point.get("timestamps"),
+                "itemId": it.get("id"),
+                "title": it.get("title"),
+                "status": it.get("status"),
+                "priority": it.get("priority"),
+                "intervalDays": it.get("intervalDays"),
+                "nextReviewAt": it.get("nextReviewAt"),
+                "lastReviewedAt": it.get("lastReviewedAt"),
+                "deferCount": int(it.get("deferCount") or 0),
+                "graduated": bool(it.get("graduated")),
+                "doneReason": it.get("doneReason"),
+                "tags": it.get("tags") or [],
             }
         )
 
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-    state_info: Dict[str, Any]
-    if state_path.is_file():
-        state_info = {
+    sp = socratic_state_path(state_dir, topic_id)
+    if sp.is_file():
+        state_info: Dict[str, Any] = {
             "initialized": True,
-            "file": normalize_rel_path(str(state_path), vault),
-            "data": ensure_state_v3_fields(load_json(state_path)),
+            "file": str(sp),
+            "data": ensure_state_v3_fields(load_json(sp)),
         }
     else:
         preview = bootstrap_state(topic_id, rel_path, h1, h2_claims)
@@ -1594,6 +1470,7 @@ def cmd_status(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
 
     return {
         "vault": str(vault),
+        "stateDir": str(state_dir),
         "topicId": topic_id,
         "relPath": rel_path,
         "absolutePath": str(abs_path),
@@ -1607,45 +1484,28 @@ def cmd_status(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             {"id": f"SS{i}", "h2": h2, "noteIds": section_by_h2.get(h2, {}).get("noteIds", [])}
             for i, h2 in enumerate(h2_claims, start=1)
         ],
-        "weave": weave,
+        "queue": queue_info,
         "state": state_info,
     }
 
 
-def extract_fm_list(fm: Dict[str, Any], key: str) -> List[str]:
-    raw = fm.get(key) or []
-    if isinstance(raw, str):
-        raw = [raw]
-    out: List[str] = []
-    for item in raw:
-        val = str(item).strip()
-        if val and val not in out:
-            out.append(val)
-    return out
-
-
-def extract_fm_tags(fm: Dict[str, Any]) -> List[str]:
-    return extract_fm_list(fm, "tags")
-
-
 def collect_project_alias_map(vault: Path) -> Dict[str, str]:
-    """Map project IDs and `Project/*` aliases (lowercased) to canonical project stems.
-
-    Used purely for dendrite-slot overlap detection across `05_Study/` (which
-    uses `Project/<name>` tags) and reading guides (which use `projects: [P99_Demo]`).
-    """
     alias_map: Dict[str, str] = {}
-    project_dir = vault / PROJECT_REL
+    try:
+        project_dir = safe_resolve_under(vault, PROJECT_REL)
+    except ValueError:
+        return alias_map
     if not project_dir.is_dir():
         return alias_map
     for proj_file in sorted(project_dir.glob("*.md")):
         stem = proj_file.stem
         canon = stem.lower()
-        alias_map[canon] = canon
         try:
-            fm = parse_frontmatter(proj_file.read_text(encoding="utf-8", errors="ignore"))
-        except OSError:
+            safe_proj = safe_resolve_under(vault, (Path(PROJECT_REL) / proj_file.name).as_posix())
+            fm = parse_frontmatter(safe_proj.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, ValueError):
             continue
+        alias_map[canon] = canon
         for tag in extract_fm_tags(fm):
             if tag.startswith("Project/"):
                 alias_map[tag.lower()] = canon
@@ -1675,31 +1535,6 @@ def canonical_project_keys(tags: List[str], alias_map: Dict[str, str]) -> set:
     return keys
 
 
-def extract_point_block_id(point: Dict[str, Any]) -> Optional[str]:
-    meta = point.get("metadata") or {}
-    obs_id = meta.get("obsidianBlockId")
-    if isinstance(obs_id, str) and obs_id.strip():
-        return obs_id.strip().lstrip("^")
-    for field in ("resumeLink", "notes"):
-        val = meta.get(field)
-        if isinstance(val, str):
-            m = re.search(r"#\^([A-Za-z0-9_-]+)", val)
-            if m:
-                return m.group(1)
-    return None
-
-
-def infer_guide_point_kind(point: Dict[str, Any]) -> str:
-    meta = point.get("metadata") or {}
-    explicit = str(meta.get("guidePointKind") or "").strip().lower()
-    if explicit in ("base", "snag"):
-        return explicit
-    title = str((point.get("userData") or {}).get("title") or meta.get("pointTitle") or "")
-    if "[卡点]" in title or "卡点" in title:
-        return "snag"
-    return "base"
-
-
 def extract_block_excerpt(
     vault: Path,
     rel_path: str,
@@ -1708,7 +1543,6 @@ def extract_block_excerpt(
     max_lines: int = 6,
     max_chars: int = 500,
 ) -> str:
-    """Extract the block line matching `^<block_id>` and its indented child lines."""
     if not rel_path or not block_id:
         return ""
     fp = safe_resolve_under(vault, rel_path)
@@ -1742,29 +1576,24 @@ def extract_block_excerpt(
 
 
 def collect_due_study_items(
-    vault: Path, today: str
+    vault: Path, state_dir: Path, today: str
 ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Scan `默认专题.irdeck` and return `(deck_name, s2_candidates, due_s3)`."""
-    deck_path, deck = load_deck(vault)
+    """Read `study` items from `orca-ir-queue` and return `(source_label, s2_candidates, due_s3)`."""
+    items_raw = list_queue_items(state_dir, source_kind="study", status="active")
     path_groups: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
-    for i, pt in enumerate(deck.get("points") or []):
-        if (pt.get("pointType") or "chunk-entry") != "chunk-entry":
-            continue
-        src = point_source_path(pt)
+    for i, it in enumerate(items_raw):
+        src = item_source_path(it)
         if src.startswith(f"{STUDY_REL}/"):
-            path_groups.setdefault(src, []).append((i, pt))
+            path_groups.setdefault(src, []).append((i, it))
 
     s2_candidates: List[Dict[str, Any]] = []
     due_s3: List[Dict[str, Any]] = []
 
     for rel_path, entries in sorted(path_groups.items()):
-        pt = canonical_point_in_group(entries)
-        schedule = pt.get("schedule") or {}
-        status = str(schedule.get("status") or "")
-        next_review = schedule.get("nextReviewAt")
-        dormant = iso_year(next_review) >= DORMANT_YEAR
-        terminal = status in TERMINAL_WEAVE_STATUSES
-        if dormant or terminal or status == "suspended":
+        it = canonical_item_in_group(entries)
+        status = str(it.get("status") or "")
+        next_review = it.get("nextReviewAt")
+        if status != "active" or iso_year(next_review) >= DORMANT_YEAR:
             continue
         if not is_review_due_on_date(next_review, today):
             continue
@@ -1783,7 +1612,7 @@ def collect_due_study_items(
         if fm.get("状态") == "雏形":
             continue
 
-        loaded_state = load_socratic_state(vault, topic_id)
+        loaded_state = load_socratic_state(state_dir, topic_id)
         if loaded_state is not None:
             state = ensure_state_v3_fields(loaded_state)
             initialized = True
@@ -1794,12 +1623,7 @@ def collect_due_study_items(
         if bool(state.get("graduated")) and state.get("subStage") == "S4":
             continue
 
-        business_priority = schedule.get("priorityScore")
-        if business_priority is None:
-            business_priority = schedule.get("manualPriority")
-        if business_priority is None:
-            business_priority = derive_business_priority(vault, fm)
-        business_priority = int(business_priority)
+        business_priority = clamp_business_priority(it.get("priority"), derive_business_priority(vault, fm))
 
         tags = extract_fm_tags(fm)
         project_tags = sorted(t for t in tags if t.startswith("Project/"))
@@ -1816,9 +1640,9 @@ def collect_due_study_items(
         item_base = {
             "topicId": topic_id,
             "path": rel_path,
-            "pointId": pt.get("id"),
+            "pointId": it.get("id"),
             "title": h1,
-            "weaveTitle": (pt.get("userData") or {}).get("title"),
+            "queueTitle": it.get("title"),
             "businessPriority": business_priority,
             "nextReviewAt": next_review,
             "stage": state.get("stage"),
@@ -1843,28 +1667,24 @@ def collect_due_study_items(
     sort_key = lambda it: (-it["businessPriority"], str(it["nextReviewAt"] or ""), it["topicId"])
     due_s3.sort(key=sort_key)
     s2_candidates.sort(key=sort_key)
-    return deck_path.name, s2_candidates, due_s3
+    return SOURCE_DECK_LABEL, s2_candidates, due_s3
 
 
-def collect_due_guide_items(vault: Path, today: str) -> List[Dict[str, Any]]:
-    """Scan `阅读指引精读.irdeck` (if present) for active due block-level reading points."""
-    deck_path = vault / POINTS_DIR_REL / GUIDE_DECK_FILENAME
-    if not deck_path.is_file():
-        return []
-    deck = load_json(deck_path)
+def collect_due_guide_items(vault: Path, state_dir: Path, today: str) -> List[Dict[str, Any]]:
+    """Read active due `guide` items from `orca-ir-queue`."""
+    raw_items = list_queue_items(state_dir, source_kind="guide", status="active")
     items: List[Dict[str, Any]] = []
-    for pt in deck.get("points") or []:
-        schedule = pt.get("schedule") or {}
-        status = str(schedule.get("status") or "").strip().lower()
-        if status in TERMINAL_WEAVE_STATUSES or status == "suspended":
+    for it in raw_items:
+        status = str(it.get("status") or "").strip().lower()
+        if status != "active":
             continue
-        next_review = schedule.get("nextReviewAt")
+        next_review = it.get("nextReviewAt")
         if iso_year(next_review) >= DORMANT_YEAR:
             continue
         if not is_review_due_on_date(next_review, today):
             continue
 
-        rel_path = point_source_path(pt)
+        rel_path = item_source_path(it)
         fm: Dict[str, Any] = {}
         if rel_path:
             fp = safe_resolve_under(vault, rel_path)
@@ -1877,17 +1697,15 @@ def collect_due_guide_items(vault: Path, today: str) -> List[Dict[str, Any]]:
         if guide_status in ("dormant", "archived"):
             continue
 
-        point_id = str(pt.get("id") or "")
-        block_id = extract_point_block_id(pt)
-        guide_point_kind = infer_guide_point_kind(pt)
-
-        raw_prio = schedule.get("priorityScore")
-        if raw_prio is None:
-            raw_prio = schedule.get("manualPriority")
-        if raw_prio is None:
-            business_priority = 7 if guide_point_kind == "snag" else 5
-        else:
-            business_priority = int(raw_prio)
+        point_id = str(it.get("id") or "")
+        raw_bid = it.get("blockId")
+        block_id = str(raw_bid).strip().lstrip("^") if isinstance(raw_bid, str) and raw_bid.strip() else None
+        raw_kind = str(it.get("guidePointKind") or "").strip().lower()
+        guide_point_kind = raw_kind if raw_kind in ("base", "snag") else (
+            "snag" if "卡点" in str(it.get("title") or "") else "base"
+        )
+        default_prio = 7 if guide_point_kind == "snag" else 5
+        business_priority = clamp_business_priority(it.get("priority"), default_prio)
 
         tags = extract_fm_tags(fm)
         project_tags = sorted(
@@ -1896,21 +1714,14 @@ def collect_due_guide_items(vault: Path, today: str) -> List[Dict[str, Any]]:
         area_tags = sorted(
             set(extract_fm_list(fm, "areas") + [t for t in tags if t.startswith("Area/")])
         )
-
-        meta = pt.get("metadata") or {}
-        title = (
-            (pt.get("userData") or {}).get("title")
-            or meta.get("pointTitle")
-            or block_id
-            or point_id
-        )
+        title = str(it.get("title") or block_id or point_id)
         excerpt = extract_block_excerpt(vault, rel_path, block_id)
         item_id = block_id or point_id
 
         items.append(
             {
                 "kind": "reading_guide",
-                "deck": GUIDE_DECK_FILENAME,
+                "deck": SOURCE_DECK_LABEL,
                 "itemId": item_id,
                 "pointId": point_id,
                 "blockId": block_id,
@@ -1938,7 +1749,6 @@ def interleave_rolling_queue(
     id_field: str = "itemId",
     limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """Order `candidates` into a rolling queue inserting a dendrite slot at indices 2, 5, 8..."""
     pool = sorted(
         candidates,
         key=lambda it: (-it["businessPriority"], str(it["nextReviewAt"] or ""), str(it.get(id_field) or "")),
@@ -1983,10 +1793,7 @@ def interleave_rolling_queue(
     return ordered
 
 
-def recommend_pick_action(
-    state: Dict[str, Any], today_date: str
-) -> Dict[str, Any]:
-    """Deterministically choose mode & focus H2 for one picked S2 topic."""
+def recommend_pick_action(state: Dict[str, Any], today_date: str) -> Dict[str, Any]:
     subskills = state.get("subskills") or []
     triaged = bool(state.get("triaged"))
 
@@ -2006,13 +1813,10 @@ def recommend_pick_action(
             "allSubskills": [brief(s) for s in subskills],
         }
 
-    # Priority 2: non-deferred, 1 <= level <= 3, not yet checked today.
     probe_candidates: List[Tuple[Tuple[int, str, int], Dict[str, Any]]] = []
     for idx, sub in enumerate(subskills):
         level = int(sub.get("level") or 0)
-        if bool(sub.get("deferred")):
-            continue
-        if not (1 <= level <= 3):
+        if bool(sub.get("deferred")) or not (1 <= level <= 3):
             continue
         lcd = sub.get("lastCheckedDate")
         if lcd is not None and str(lcd) >= today_date:
@@ -2026,45 +1830,27 @@ def recommend_pick_action(
             "allSubskills": None,
         }
 
-    # Priority 3: first non-deferred L0.
     for sub in subskills:
         if not bool(sub.get("deferred")) and int(sub.get("level") or 0) == 0:
-            return {
-                "mode": "open_book_read",
-                "focusSubskill": brief(sub),
-                "allSubskills": None,
-            }
+            return {"mode": "open_book_read", "focusSubskill": brief(sub), "allSubskills": None}
 
-    # Priority 4: first deferred H2 with level < 4 (full-pass auto-undefer hint).
     for sub in subskills:
         if bool(sub.get("deferred")) and int(sub.get("level") or 0) < 4:
-            return {
-                "mode": "undefer_read",
-                "focusSubskill": brief(sub),
-                "allSubskills": None,
-            }
+            return {"mode": "undefer_read", "focusSubskill": brief(sub), "allSubskills": None}
 
-    # Priority 5: all unpassed H2s were already checked today.
-    return {
-        "mode": "cooldown",
-        "focusSubskill": None,
-        "allSubskills": None,
-    }
+    return {"mode": "cooldown", "focusSubskill": None, "allSubskills": None}
 
 
-def cmd_pick(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
-    """Read-only micro-batch picker: main S2 slots + dendrite slot + separate dueS3."""
+def cmd_pick(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     pick_all = bool(getattr(args, "all", False))
     if not pick_all and args.count < 1:
         raise ValueError("--count must be >= 1")
     today = parse_date_key(args.today or today_date_key())
-    deck_name, s2_candidates, due_s3 = collect_due_study_items(vault, today)
+    deck_name, s2_candidates, due_s3 = collect_due_study_items(vault, state_dir, today)
 
     if pick_all:
         alias_map = collect_project_alias_map(vault)
-        picked = interleave_rolling_queue(
-            s2_candidates, alias_map=alias_map, id_field="topicId", limit=None
-        )
+        picked = interleave_rolling_queue(s2_candidates, alias_map=alias_map, id_field="topicId", limit=None)
         effective_count = len(picked)
     else:
         count = args.count
@@ -2097,6 +1883,7 @@ def cmd_pick(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
 
     return {
         "vault": str(vault),
+        "stateDir": str(state_dir),
         "sourceDeck": deck_name,
         "today": today,
         "count": effective_count,
@@ -2112,8 +1899,7 @@ def _normalize_exclude_token(token: Any) -> str:
     return str(token or "").strip().lstrip("^").lower()
 
 
-def cmd_queue(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
-    """Read-only unified rolling queue across 默认专题.irdeck and 阅读指引精读.irdeck."""
+def cmd_queue(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     today = parse_date_key(args.today or today_date_key())
     deck_filter = str(args.deck or "all").strip().lower()
     if deck_filter not in ("all", "study", "guide"):
@@ -2131,20 +1917,15 @@ def cmd_queue(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     study_items: List[Dict[str, Any]] = []
     due_s3: List[Dict[str, Any]] = []
     if deck_filter in ("all", "study"):
-        study_deck_name, raw_s2, due_s3 = collect_due_study_items(vault, today)
+        study_deck_name, raw_s2, due_s3 = collect_due_study_items(vault, state_dir, today)
         for it in raw_s2:
             study_items.append(
-                {
-                    **it,
-                    "kind": "study_s2",
-                    "deck": study_deck_name,
-                    "itemId": it["topicId"],
-                }
+                {**it, "kind": "study_s2", "deck": study_deck_name, "itemId": it["topicId"]}
             )
 
     guide_items: List[Dict[str, Any]] = []
     if deck_filter in ("all", "guide"):
-        guide_items = collect_due_guide_items(vault, today)
+        guide_items = collect_due_guide_items(vault, state_dir, today)
 
     raw_pool = study_items + guide_items
     excluded_count = 0
@@ -2167,6 +1948,7 @@ def cmd_queue(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
 
     return {
         "vault": str(vault),
+        "stateDir": str(state_dir),
         "today": today,
         "deckFilter": deck_filter,
         "totalDueCount": len(raw_pool),
@@ -2179,110 +1961,131 @@ def cmd_queue(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
-def cmd_init(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_init(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     topic_id, rel_path, abs_path = resolve_topic_selector(args.topic, vault)
     text = abs_path.read_text(encoding="utf-8")
     fm = parse_frontmatter(text)
     h1 = parse_h1_title(text) or topic_id
     h2_claims = parse_h2_claims(text)
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-    existed = state_path.is_file()
+    sp = socratic_state_path(state_dir, topic_id)
+    existed = sp.is_file()
     if existed and not args.force:
-        raise ValueError(
-            f"State already initialized at `{state_path}`; pass --force to overwrite."
-        )
+        raise ValueError(f"State already initialized at `{sp}`; pass --force to overwrite.")
 
     triaged = bool(getattr(args, "triaged", False))
     state = bootstrap_state(topic_id, rel_path, h1, h2_claims, triaged=triaged)
-    state_file_rel = normalize_rel_path(str(state_path), vault)
-    plan = compute_session_plan(
-        state.get("subskills", []), graduated_flag=False, triaged=triaged
-    )
+    plan = compute_session_plan(state.get("subskills", []), graduated_flag=False, triaged=triaged)
 
-    modified_decks: Dict[Path, Dict[str, Any]] = {}
-    point_update = None
+    ops: List[Dict[str, Any]] = []
+    point_update: Optional[Dict[str, Any]] = None
     created_point = False
     if args.sync_weave:
-        deck_path, deck = load_deck(vault)
-        matches = find_points_by_path(deck, rel_path)
+        study_items = list_queue_items(state_dir, source_kind="study", status="all")
+        matches = find_study_items_by_path(study_items, rel_path)
         if len(matches) > 1:
             raise ValueError(
-                f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}`: run `socratic_ir.py dedupe` first."
+                f"Duplicate items in orca-ir-queue for `{rel_path}`: run `socratic_ir.py dedupe` first."
             )
-        if matches:
-            _, point = matches[0]
-        else:
-            point = make_chunk_entry_point(deck, topic_id, rel_path, state["updatedAt"])
-            deck.setdefault("points", []).append(point)
-            created_point = True
+        new_title = f"{plan['titlePrefix']} {topic_id} {state['title']}"
         next_review_at = date_key_to_iso(date_key_add_days(today_date_key(), plan["intervalDays"]))
-        target_status = decide_schedule_status((point.get("schedule") or {}).get("status"), plan["titleLevel"])
-        if target_status == "suspended":
-            target_status = "new" if plan["titleLevel"] == 0 else "learning"
-        point_update = apply_point_update(
-            point,
-            title_prefix=plan["titlePrefix"],
-            level=plan["titleLevel"],
-            interval_days=plan["intervalDays"],
-            priority_explicit=None,
-            priority_derived=derive_business_priority(vault, fm),
-            next_review_at=next_review_at,
-            status=target_status,
-            now=state["updatedAt"],
-            last_session_at=None,
-            topic_id=topic_id,
-            title=state["title"],
-            state_file_rel=state_file_rel,
-            state=state,
-        )
-        modified_decks[deck_path] = deck
+        derived_prio = derive_business_priority(vault, fm)
+        tags = queue_item_tags(fm)
+        if matches:
+            _, item = matches[0]
+            eff_prio = numeric_priority(item.get("priority"), derived_prio)
+            if str(item.get("status") or "") in ("suspended", "done"):
+                ops.append({
+                    "op": "resume",
+                    "id": item["id"],
+                    "due": date_key_add_days(today_date_key(), plan["intervalDays"]),
+                })
+            patch: Dict[str, Any] = {
+                "title": new_title,
+                "topicId": topic_id,
+                "tags": tags,
+                "nextReviewAt": next_review_at,
+                "intervalDays": plan["intervalDays"],
+                "graduated": False,
+            }
+            if item.get("priority") is None:
+                patch["priority"] = derived_prio
+            ops.append({"op": "update", "id": item["id"], "patch": patch})
+            point_update = {
+                "pointId": item.get("id"),
+                "titleBefore": item.get("title"),
+                "titleAfter": new_title,
+                "priorityScore": eff_prio,
+                "changes": [{"field": "title", "before": item.get("title"), "after": new_title}],
+            }
+        else:
+            created_point = True
+            ops.append({
+                "op": "upsert",
+                "input": {
+                    "kind": "input",
+                    "sourceKind": "study",
+                    "sourceRoot": "vault",
+                    "sourcePath": rel_path,
+                    "topicId": topic_id,
+                    "title": new_title,
+                    "status": "active",
+                    "priority": derived_prio,
+                    "nextReviewAt": next_review_at,
+                    "intervalDays": plan["intervalDays"],
+                    "graduated": False,
+                    "tags": tags,
+                },
+            })
+            point_update = {
+                "pointId": None,
+                "titleBefore": "",
+                "titleAfter": new_title,
+                "priorityScore": derived_prio,
+                "changes": [{"field": "created", "before": None, "after": new_title}],
+            }
 
-    commit = commit_changes(
-        vault,
+    commit = commit_state_and_queue(
+        state_dir,
         dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="init",
-        state_path=state_path,
-        state_data=state,
-        modified_decks=modified_decks or None,
+        ops=ops,
+        state_writes={sp: state},
     )
     return {
         "topicId": topic_id,
         "relPath": rel_path,
         "action": "overwritten" if existed else "created",
-        "stateFile": state_file_rel,
+        "stateFile": str(sp),
         "subskillCount": len(state["subskills"]),
         "triaged": bool(state["triaged"]),
         "subStage": state["subStage"],
-        "syncWeave": bool(modified_decks),
+        "syncWeave": bool(ops),
         "createdPoint": created_point,
         "pointUpdate": point_update,
         "commit": commit,
     }
 
 
-def cmd_triage(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_triage(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     topic_id, rel_path, abs_path = resolve_topic_selector(args.topic, vault)
     text = abs_path.read_text(encoding="utf-8")
     fm = parse_frontmatter(text)
     h1 = parse_h1_title(text) or topic_id
     h2_claims = parse_h2_claims(text)
 
-    deck_path, deck = load_deck(vault)
-    matches = find_points_by_path(deck, rel_path)
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
+    matches = find_study_items_by_path(study_items, rel_path)
     if not matches:
-        raise ValueError(f"No chunk-entry point found in `{DECK_FILENAME}` for `{rel_path}`.")
+        raise ValueError(f"No queue item found in orca-ir-queue for `{rel_path}`.")
     if len(matches) > 1:
         raise ValueError(
-            f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}`: run `socratic_ir.py dedupe` first."
+            f"Duplicate items in orca-ir-queue for `{rel_path}`: run `socratic_ir.py dedupe` first."
         )
-    _, point = matches[0]
+    _, item = matches[0]
 
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
+    sp = socratic_state_path(state_dir, topic_id)
     bootstrapped = False
-    if state_path.is_file():
-        state = ensure_state_v3_fields(load_json(state_path))
+    if sp.is_file():
+        state = ensure_state_v3_fields(load_json(sp))
     else:
         state = bootstrap_state(topic_id, rel_path, h1, h2_claims, triaged=True)
         bootstrapped = True
@@ -2304,59 +2107,41 @@ def cmd_triage(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     state["overallPercent"] = overall_percent
     state["stage"] = stage
     state["subStage"] = compute_sub_stage(
-        state["subskills"],
-        triaged=True,
-        graduated=bool(state.get("graduated")),
+        state["subskills"], triaged=True, graduated=bool(state.get("graduated"))
     )
     state["updatedAt"] = now
 
-    graduated_flag = bool(state.get("graduated"))
     plan = compute_session_plan(
-        state["subskills"], graduated_flag=graduated_flag, triaged=True
+        state["subskills"], graduated_flag=bool(state.get("graduated")), triaged=True
     )
-    state_file_rel = normalize_rel_path(str(state_path), vault)
-    existing_sch = point.get("schedule") or {}
-    existing_status = str(existing_sch.get("status") or "new")
-    existing_next = str(existing_sch.get("nextReviewAt") or "")
+    new_title = f"{plan['titlePrefix']} {topic_id} {state['title']}"
+    tags = queue_item_tags(fm)
+    existing_status = str(item.get("status") or "active")
+    existing_next = str(item.get("nextReviewAt") or "")
     activating_stockpile = (
         not bool(state.get("graduated"))
-        and (existing_status == "suspended" or iso_year(existing_next) >= DORMANT_YEAR)
-    )
-    if activating_stockpile:
-        triage_interval = plan["intervalDays"]
-        triage_next = date_key_to_iso(date_key_add_days(today_date_key(), triage_interval))
-        triage_status = "new" if plan["titleLevel"] == 0 else "learning"
-    else:
-        triage_interval = int(existing_sch.get("intervalDays") or 1)
-        triage_next = existing_next
-        triage_status = existing_status
-    point_update = apply_point_update(
-        point,
-        title_prefix=plan["titlePrefix"],
-        level=plan["titleLevel"],
-        interval_days=triage_interval,
-        priority_explicit=None,
-        priority_derived=derive_business_priority(vault, fm),
-        next_review_at=triage_next,
-        status=triage_status,
-        now=now,
-        last_session_at=None,
-        topic_id=topic_id,
-        title=state["title"],
-        state_file_rel=state_file_rel,
-        state=state,
-        preserve_schedule=not activating_stockpile,
+        and (existing_status in ("suspended", "done") or iso_year(existing_next) >= DORMANT_YEAR)
     )
 
-    commit = commit_changes(
-        vault,
+    ops: List[Dict[str, Any]] = []
+    patch: Dict[str, Any] = {"title": new_title, "topicId": topic_id, "tags": tags}
+    if activating_stockpile:
+        triage_interval = plan["intervalDays"]
+        triage_due = date_key_add_days(today_date_key(), triage_interval)
+        triage_next = date_key_to_iso(triage_due)
+        ops.append({"op": "resume", "id": item["id"], "due": triage_due})
+        patch["nextReviewAt"] = triage_next
+        patch["intervalDays"] = triage_interval
+    if item.get("priority") is None:
+        patch["priority"] = derive_business_priority(vault, fm)
+    # Triage uses `update` (NEVER `reschedule`) -> deferCount untouched.
+    ops.append({"op": "update", "id": item["id"], "patch": patch})
+
+    commit = commit_state_and_queue(
+        state_dir,
         dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="triage",
-        state_path=state_path,
-        state_data=state,
-        modified_decks={deck_path: deck},
+        ops=ops,
+        state_writes={sp: state},
     )
     return {
         "topicId": topic_id,
@@ -2370,15 +2155,21 @@ def cmd_triage(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
         "readCount": plan["readCount"],
         "passedCount": plan["passedCount"],
         "totalH2s": plan["totalH2s"],
-        "stateFile": state_file_rel,
-        "pointUpdate": point_update,
+        "stateFile": str(sp),
+        "pointUpdate": {
+            "pointId": item.get("id"),
+            "titleBefore": item.get("title"),
+            "titleAfter": new_title,
+            "priorityScore": numeric_priority(item.get("priority"), derive_business_priority(vault, fm)),
+        },
         "commit": commit,
     }
 
 
 def prepare_record_mutation(
     vault: Path,
-    deck: Dict[str, Any],
+    state_dir: Path,
+    study_items: List[Dict[str, Any]],
     topic_selector: str,
     entry: Dict[str, Any],
     *,
@@ -2386,8 +2177,9 @@ def prepare_record_mutation(
     force_same_day: bool,
     now: str,
     state_cache: Optional[Dict[Path, Dict[str, Any]]] = None,
-) -> Tuple[Path, Dict[str, Any], Dict[str, Any]]:
-    """Validate and apply one record entry in memory; return (state_path, state, report)."""
+    item_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[Path, Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
+    """Validate and prepare one record entry in memory; return (state_path, state, ops, report)."""
     topic_id, rel_path, abs_path = resolve_topic_selector(topic_selector, vault)
     text = abs_path.read_text(encoding="utf-8")
     fm = parse_frontmatter(text)
@@ -2395,21 +2187,23 @@ def prepare_record_mutation(
     h2_claims = parse_h2_claims(text)
 
     pick_first = bool(entry.get("pickFirst"))
-    matches = find_points_by_path(deck, rel_path)
+    matches = find_study_items_by_path(study_items, rel_path)
     if not matches:
-        raise ValueError(f"No chunk-entry point found in `{DECK_FILENAME}` for `{rel_path}`.")
+        raise ValueError(f"No queue item found in orca-ir-queue for `{rel_path}`.")
     if len(matches) > 1 and not pick_first:
         raise ValueError(
-            f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}` "
+            f"Duplicate items in orca-ir-queue for `{rel_path}` "
             f"({len(matches)} matches). Run `socratic_ir.py dedupe` first, or pass --pick-first."
         )
-    _, point = matches[0]
+    _, raw_item = matches[0]
+    item_id = str(raw_item["id"])
+    item = item_cache[item_id] if (item_cache is not None and item_id in item_cache) else copy.deepcopy(raw_item)
 
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-    if state_cache is not None and state_path in state_cache:
-        base_state = ensure_state_v3_fields(json.loads(json.dumps(state_cache[state_path])))
-    elif state_path.is_file():
-        base_state = ensure_state_v3_fields(load_json(state_path))
+    sp = socratic_state_path(state_dir, topic_id)
+    if state_cache is not None and sp in state_cache:
+        base_state = ensure_state_v3_fields(json.loads(json.dumps(state_cache[sp])))
+    elif sp.is_file():
+        base_state = ensure_state_v3_fields(load_json(sp))
     else:
         base_state = bootstrap_state(topic_id, rel_path, h1, h2_claims)
 
@@ -2434,21 +2228,15 @@ def prepare_record_mutation(
         str(s.get("id")) for s in base_state.get("subskills", []) if s.get("deferred")
     }
     state, state_diff = merge_incoming_state(
-        base_state,
-        incoming,
-        now,
-        today_date=today_date,
-        force_same_day=force_same_day,
+        base_state, incoming, now, today_date=today_date, force_same_day=force_same_day
     )
 
-    defer_diff = apply_defer_changes(
-        state.setdefault("subskills", []), defer_tokens, undefer_tokens
-    )
-    # Spec: any subskill upgraded in this session auto-clears `deferred` (upgrade wins).
-    upgraded_ids: List[str] = []
-    for sid, change in (state_diff.get("subskillLevels") or {}).items():
-        if isinstance(change, list) and len(change) == 2 and int(change[1]) > int(change[0]):
-            upgraded_ids.append(str(sid))
+    defer_diff = apply_defer_changes(state.setdefault("subskills", []), defer_tokens, undefer_tokens)
+    upgraded_ids = [
+        str(sid)
+        for sid, change in (state_diff.get("subskillLevels") or {}).items()
+        if isinstance(change, list) and len(change) == 2 and int(change[1]) > int(change[0])
+    ]
     upgraded_id_set = set(upgraded_ids)
     if upgraded_id_set:
         for sub in state["subskills"]:
@@ -2461,9 +2249,7 @@ def prepare_record_mutation(
                         defer_diff["undeferred"].append(sid)
                 elif sid not in defer_diff["undeferred"]:
                     defer_diff["undeferred"].append(sid)
-        defer_diff["deferred"] = [
-            sid for sid in defer_diff["deferred"] if sid not in upgraded_id_set
-        ]
+        defer_diff["deferred"] = [sid for sid in defer_diff["deferred"] if sid not in upgraded_id_set]
     if defer_diff["deferred"] or defer_diff["undeferred"]:
         state_diff["deferChanges"] = defer_diff
 
@@ -2496,55 +2282,119 @@ def prepare_record_mutation(
         if not 1 <= explicit_priority <= 10:
             raise ValueError("--priority must be between 1 and 10")
 
+    derived_prio = derive_business_priority(vault, fm)
+    old_title = str(item.get("title") or "")
+    new_title = f"{plan['titlePrefix']} {topic_id} {state['title']}"
+    tags = queue_item_tags(fm)
+    ops: List[Dict[str, Any]] = []
+    changes: List[Dict[str, Any]] = []
+    if old_title != new_title:
+        changes.append({"field": "title", "before": old_title, "after": new_title})
+
     if plan["dormant"]:
         interval_days = 0
-        next_review_at = DORMANT_ISO
-        schedule_date = "2099-01-01"
-        status = "suspended"
+        schedule_date = today_date
+        next_review_at = str(item.get("nextReviewAt") or now)
+        state["stage"] = "S4"
+        state["subStage"] = "S4"
+        if not state.get("graduated"):
+            state["graduated"] = True
+            state["graduatedAt"] = now
+        patch: Dict[str, Any] = {
+            "title": new_title,
+            "intervalDays": 0,
+            "graduated": True,
+            "topicId": topic_id,
+            "tags": tags,
+        }
+        if explicit_priority is not None:
+            patch["priority"] = explicit_priority
+            item["priority"] = explicit_priority
+        elif item.get("priority") is None:
+            patch["priority"] = derived_prio
+            item["priority"] = derived_prio
+        ops.append({"op": "update", "id": item_id, "patch": patch})
+        ops.append({"op": "done", "id": item_id, "reason": "graduated"})
+        item["status"] = "done"
+        item["doneReason"] = "graduated"
+        item["graduated"] = True
+        item["intervalDays"] = 0
+        changes.append({"field": "status", "before": raw_item.get("status"), "after": "done"})
+        changes.append({"field": "doneReason", "before": raw_item.get("doneReason"), "after": "graduated"})
+    elif skipped:
+        interval_override = entry.get("intervalDays")
+        interval_days = interval_override if interval_override is not None else plan["intervalDays"]
+        if not isinstance(interval_days, int) or isinstance(interval_days, bool) or interval_days < 1:
+            raise ValueError("--interval-days must be >= 1")
+        schedule_date = parse_date_key(str(entry["scheduleDate"])) if entry.get("scheduleDate") else date_key_add_days(today_date, interval_days)
+        next_review_at = schedule_date
+        if str(item.get("status") or "") in ("suspended", "done"):
+            ops.append({"op": "resume", "id": item_id, "due": schedule_date})
+            item["status"] = "active"
+            item["doneReason"] = None
+        # Strict semantic separation: explicit skip calls `reschedule` -> increments deferCount, preserves priority & status.
+        ops.append({
+            "op": "reschedule",
+            "id": item_id,
+            "date": schedule_date,
+            "reason": str(entry.get("summary") or "skipped"),
+        })
+        item["nextReviewAt"] = schedule_date
+        item["intervalDays"] = interval_days
+        item["deferCount"] = int(item.get("deferCount") or 0) + 1
+        patch = {"title": new_title, "topicId": topic_id, "tags": tags}
+        if explicit_priority is not None:
+            patch["priority"] = explicit_priority
+            item["priority"] = explicit_priority
+        elif item.get("priority") is None:
+            patch["priority"] = derived_prio
+            item["priority"] = derived_prio
+        ops.append({"op": "update", "id": item_id, "patch": patch})
+        changes.append({"field": "nextReviewAt", "before": raw_item.get("nextReviewAt"), "after": schedule_date})
+        changes.append({"field": "deferCount", "before": raw_item.get("deferCount", 0), "after": item["deferCount"]})
     else:
         interval_override = entry.get("intervalDays")
         interval_days = interval_override if interval_override is not None else plan["intervalDays"]
         if not isinstance(interval_days, int) or isinstance(interval_days, bool) or interval_days < 1:
             raise ValueError("--interval-days must be >= 1")
-        if entry.get("scheduleDate"):
-            schedule_date = parse_date_key(str(entry["scheduleDate"]))
-        else:
-            schedule_date = date_key_add_days(today_date, interval_days)
+        schedule_date = parse_date_key(str(entry["scheduleDate"])) if entry.get("scheduleDate") else date_key_add_days(today_date, interval_days)
         next_review_at = date_key_to_iso(schedule_date)
-        status = decide_schedule_status((point.get("schedule") or {}).get("status"), plan["titleLevel"])
-        # A re-activated stage (e.g. --require-s3 after graduation) must not
-        # stay suspended while scheduled for review again.
-        if status == "suspended":
-            status = "learning"
+        if str(item.get("status") or "") in ("suspended", "done"):
+            ops.append({"op": "resume", "id": item_id, "due": schedule_date})
+            item["status"] = "active"
+            item["doneReason"] = None
+        # Normal learning progression calls `update` ONLY -> NEVER increments deferCount.
+        patch = {
+            "title": new_title,
+            "nextReviewAt": next_review_at,
+            "intervalDays": interval_days,
+            "lastReviewedAt": now,
+            "topicId": topic_id,
+            "tags": tags,
+        }
+        if explicit_priority is not None:
+            patch["priority"] = explicit_priority
+            item["priority"] = explicit_priority
+        elif item.get("priority") is None:
+            patch["priority"] = derived_prio
+            item["priority"] = derived_prio
+        ops.append({"op": "update", "id": item_id, "patch": patch})
+        item["nextReviewAt"] = next_review_at
+        item["intervalDays"] = interval_days
+        changes.append({"field": "nextReviewAt", "before": raw_item.get("nextReviewAt"), "after": next_review_at})
+        changes.append({"field": "intervalDays", "before": raw_item.get("intervalDays"), "after": interval_days})
 
+    item["title"] = new_title
     state["stage"] = plan["stage"]
     state["subStage"] = plan["subStage"]
-    if plan["dormant"] and not state.get("graduated"):
-        state["graduated"] = True
-        state["graduatedAt"] = now
     state["updatedAt"] = now
 
-    state_file_rel = normalize_rel_path(str(state_path), vault)
-    point_update = apply_point_update(
-        point,
-        title_prefix=plan["titlePrefix"],
-        level=plan["titleLevel"],
-        interval_days=interval_days,
-        priority_explicit=explicit_priority,
-        priority_derived=derive_business_priority(vault, fm),
-        next_review_at=next_review_at,
-        status=status,
-        now=now,
-        last_session_at=now,
-        topic_id=topic_id,
-        title=state["title"],
-        state_file_rel=state_file_rel,
-        state=state,
-    )
-
     if state_cache is not None:
-        state_cache[state_path] = state
+        state_cache[sp] = state
+    if item_cache is not None:
+        item_cache[item_id] = item
 
+    eff_prio = numeric_priority(item.get("priority"), derived_prio)
     report = {
         "topicId": topic_id,
         "relPath": rel_path,
@@ -2562,17 +2412,23 @@ def prepare_record_mutation(
         "totalH2s": plan["totalH2s"],
         "dormant": plan["dormant"],
         "intervalDays": interval_days,
-        "priorityScore": point_update["priorityScore"],
+        "priorityScore": eff_prio,
         "scheduleDate": schedule_date,
         "nextReviewAt": next_review_at,
-        "stateFile": state_file_rel,
+        "stateFile": str(sp),
         "stateDiff": state_diff,
-        "pointUpdate": point_update,
+        "pointUpdate": {
+            "pointId": item_id,
+            "titleBefore": old_title,
+            "titleAfter": new_title,
+            "priorityScore": eff_prio,
+            "changes": changes,
+        },
     }
-    return state_path, state, report
+    return sp, state, ops, report
 
 
-def cmd_record(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_record(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     has_state_file = bool(args.state_file)
     has_cli_action = bool(args.skipped or args.triaged or args.defer or args.undefer)
     if not has_state_file and not has_cli_action:
@@ -2592,11 +2448,9 @@ def cmd_record(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     if args.triaged:
         entry["triaged"] = True
     if args.defer:
-        merged_defer = parse_token_list(entry.get("defer")) + parse_token_list(args.defer)
-        entry["defer"] = parse_token_list(merged_defer)
+        entry["defer"] = parse_token_list(parse_token_list(entry.get("defer")) + parse_token_list(args.defer))
     if args.undefer:
-        merged_undefer = parse_token_list(entry.get("undefer")) + parse_token_list(args.undefer)
-        entry["undefer"] = parse_token_list(merged_undefer)
+        entry["undefer"] = parse_token_list(parse_token_list(entry.get("undefer")) + parse_token_list(args.undefer))
     if args.focus is not None:
         entry["focus"] = args.focus
     if args.priority is not None:
@@ -2610,34 +2464,25 @@ def cmd_record(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     if args.pick_first:
         entry["pickFirst"] = True
 
-    deck_path, deck = load_deck(vault)
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
     today = parse_date_key(args.today or today_date_key())
     now = utc_now_iso()
-    state_path, state, report = prepare_record_mutation(
+    sp, state, ops, report = prepare_record_mutation(
         vault,
-        deck,
+        state_dir,
+        study_items,
         args.topic,
         entry,
         today_date=today,
         force_same_day=bool(args.force_same_day),
         now=now,
     )
-
-    commit = commit_changes(
-        vault,
-        dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="record",
-        state_path=state_path,
-        state_data=state,
-        modified_decks={deck_path: deck},
-    )
+    commit = commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops, state_writes={sp: state})
     report["commit"] = commit
     return report
 
 
-def cmd_record_batch(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_record_batch(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     payload = load_json(Path(args.input).expanduser())
     if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
         raise ValueError("--input must be a JSON object with an `entries` array")
@@ -2645,12 +2490,13 @@ def cmd_record_batch(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     if not entries:
         raise ValueError("`entries` must be non-empty")
 
-    deck_path, deck = load_deck(vault)
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
     today = parse_date_key(args.today or today_date_key())
     now = utc_now_iso()
 
-    # Phase 1: preflight & mutate everything in memory; zero writes if any entry fails.
     state_cache: Dict[Path, Dict[str, Any]] = {}
+    item_cache: Dict[str, Dict[str, Any]] = {}
+    all_ops: List[Dict[str, Any]] = []
     results: List[Dict[str, Any]] = []
     for idx, entry in enumerate(entries):
         if not isinstance(entry, dict):
@@ -2671,29 +2517,25 @@ def cmd_record_batch(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
                     "Empty action entry: provide at least one of `subskills`, "
                     "`skipped`, `triaged`, `defer`, or `undefer`."
                 )
-            _, _, rep = prepare_record_mutation(
+            _, _, ops, rep = prepare_record_mutation(
                 vault,
-                deck,
+                state_dir,
+                study_items,
                 topic_selector,
                 entry,
                 today_date=today,
                 force_same_day=bool(args.force_same_day),
                 now=now,
                 state_cache=state_cache,
+                item_cache=item_cache,
             )
+            all_ops.extend(ops)
         except Exception as exc:
             raise ValueError(f"Batch preflight failed at entries[{idx}] (`{topic_selector}`): {exc}") from exc
         results.append(rep)
 
-    # Phase 2: single backup + atomic write of all states, deck, index + single plugin reload.
-    commit = commit_changes(
-        vault,
-        dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="record-batch",
-        state_writes=state_cache,
-        modified_decks={deck_path: deck},
+    commit = commit_state_and_queue(
+        state_dir, dry_run=args.dry_run, ops=all_ops, state_writes=state_cache
     )
     return {
         "today": today,
@@ -2705,7 +2547,6 @@ def cmd_record_batch(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def resolve_split_topic_selector(selector: str, vault: Path) -> Tuple[str, str, Path]:
-    """Resolve exact path/stem OR unique prefix (e.g. `S26Q4_055` -> `S26Q4_055 某标题.md`)."""
     try:
         return resolve_topic_selector(selector, vault)
     except FileNotFoundError:
@@ -2715,23 +2556,25 @@ def resolve_split_topic_selector(selector: str, vault: Path) -> Tuple[str, str, 
         raw = raw[len(STUDY_REL) + 1 :]
     if raw.endswith(".md"):
         raw = raw[:-3]
-    study_dir = vault / STUDY_REL
+    study_dir = safe_resolve_under(vault, STUDY_REL)
     if not study_dir.is_dir():
         raise FileNotFoundError(f"Study directory not found: `{study_dir}`")
     candidates = sorted(
-        p for p in study_dir.glob("*.md")
-        if p.stem == raw or p.stem.startswith(f"{raw} ")
+        p for p in study_dir.glob("*.md") if p.stem == raw or p.stem.startswith(f"{raw} ")
     )
     if len(candidates) == 1:
         p = candidates[0]
-        rel = normalize_rel_path(str(p), vault)
-        return p.stem, rel, p
+        safe_p = safe_resolve_under(vault, (Path(STUDY_REL) / p.name).as_posix())
+        rel = safe_p.relative_to(vault.resolve()).as_posix()
+        if not rel.startswith(f"{STUDY_REL}/"):
+            raise ValueError(f"Topic must live under `{STUDY_REL}/`; got `{rel}`")
+        if not safe_p.is_file():
+            raise FileNotFoundError(f"Target file not found for `{selector}` at `{safe_p}`")
+        return safe_p.stem, rel, safe_p
     if len(candidates) > 1:
         names = ", ".join(p.stem for p in candidates)
         raise ValueError(f"Ambiguous topic prefix `{selector}`; matches: {names}")
-    raise FileNotFoundError(
-        f"Target file not found for `{selector}` under `{study_dir}`"
-    )
+    raise FileNotFoundError(f"Target file not found for `{selector}` under `{study_dir}`")
 
 
 def validate_split_manifest(manifest: Any) -> Dict[str, Any]:
@@ -2739,9 +2582,7 @@ def validate_split_manifest(manifest: Any) -> Dict[str, Any]:
         raise ValueError("Split manifest must be a JSON object")
     schema_version = manifest.get("schemaVersion")
     if isinstance(schema_version, bool) or schema_version != 1:
-        raise ValueError(
-            f"Unsupported split manifest schemaVersion `{schema_version!r}`; expected 1"
-        )
+        raise ValueError(f"Unsupported split manifest schemaVersion `{schema_version!r}`; expected 1")
     source_topic = str(manifest.get("sourceTopic") or "").strip()
     if not source_topic:
         raise ValueError("Split manifest missing non-empty `sourceTopic`")
@@ -2773,18 +2614,14 @@ def validate_split_manifest(manifest: Any) -> Dict[str, Any]:
             )
         rewritten_raw = m.get("rewritten", False)
         if not isinstance(rewritten_raw, bool):
-            raise ValueError(
-                f"Split manifest h2Moves[{idx}].rewritten must be a boolean, got `{rewritten_raw!r}`"
-            )
-        h2_moves.append(
-            {
-                "fromTopic": from_topic,
-                "oldH2": old_h2,
-                "toTopic": to_topic,
-                "newH2": new_h2,
-                "rewritten": rewritten_raw,
-            }
-        )
+            raise ValueError(f"Split manifest h2Moves[{idx}].rewritten must be a boolean, got `{rewritten_raw!r}`")
+        h2_moves.append({
+            "fromTopic": from_topic,
+            "oldH2": old_h2,
+            "toTopic": to_topic,
+            "newH2": new_h2,
+            "rewritten": rewritten_raw,
+        })
 
     owner_approval_ref = manifest.get("ownerApprovalRef")
     if owner_approval_ref is not None and not isinstance(owner_approval_ref, str):
@@ -2800,69 +2637,8 @@ def validate_split_manifest(manifest: Any) -> Dict[str, Any]:
     }
 
 
-def make_chunk_entry_point(
-    deck: Dict[str, Any],
-    topic_id: str,
-    rel_path: str,
-    now: str,
-) -> Dict[str, Any]:
-    """Create a fresh Weave `chunk-entry` point matching existing `.irdeck` schema."""
-    deck_topic_id = str(deck.get("topicId") or "默认专题")
-    point_id = f"chunk-{uuid.uuid4().hex[:12]}"
-    return {
-        "id": point_id,
-        "pointType": "chunk-entry",
-        "materialId": f"mat-{topic_id}",
-        "source": {
-            "id": f"mat-{topic_id}",
-            "type": "markdown",
-            "path": rel_path,
-            "title": topic_id,
-        },
-        "timestamps": {
-            "createdAt": now,
-            "updatedAt": now,
-            "lastInteractionAt": now,
-        },
-        "schedule": {
-            "status": "new",
-            "nextReviewAt": now,
-            "lastReviewedAt": None,
-            "intervalDays": 1,
-            "snoozeUntil": None,
-            "doneReason": None,
-        },
-        "relations": {
-            "topicIds": [deck_topic_id],
-            "parentPointId": None,
-            "linkedCardIds": [],
-            "linkedNotePaths": [],
-        },
-        "userData": {"title": topic_id, "tags": [], "isStarred": False},
-        "stats": {
-            "impressionCount": 0,
-            "reviewCount": 0,
-            "extractCount": 0,
-            "cardCreatedCount": 0,
-            "noteCreatedCount": 0,
-            "totalReadingTimeMs": 0,
-        },
-        "metadata": {
-            "sourceTitle": topic_id,
-            "chunkFilePath": rel_path,
-            "sourcePath": rel_path,
-            "rawFilePath": rel_path,
-            "externalDocument": True,
-            "tagGroupId": "default",
-            "provenanceRole": "root",
-            "pointTitle": topic_id,
-        },
-    }
-
-
-def _find_existing_state_path(vault: Path, topic_id: str, raw_selector: Optional[str] = None) -> Optional[Path]:
-    state_root = vault / STATE_DIR_REL
-    cand = safe_resolve_under(state_root, f"{topic_id}.json")
+def _find_existing_state_path(state_dir: Path, topic_id: str, raw_selector: Optional[str] = None) -> Optional[Path]:
+    cand = socratic_state_path(state_dir, topic_id)
     if cand.is_file():
         return cand
     if raw_selector:
@@ -2872,13 +2648,13 @@ def _find_existing_state_path(vault: Path, topic_id: str, raw_selector: Optional
         if raw_stem.endswith(".md"):
             raw_stem = raw_stem[:-3]
         if raw_stem and raw_stem != topic_id:
-            alt = safe_resolve_under(state_root, f"{raw_stem}.json")
+            alt = socratic_state_path(state_dir, raw_stem)
             if alt.is_file():
                 return alt
     return None
 
 
-def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_migrate_split(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     manifest_path = Path(args.manifest).expanduser()
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Split manifest not found: `{manifest_path}`")
@@ -2886,13 +2662,12 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
 
     today = parse_date_key(args.today or today_date_key())
     now = utc_now_iso()
-    deck_path, deck = load_deck(vault)
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
     warnings: List[str] = []
 
     raw_source = manifest["sourceTopic"]
     raw_targets = manifest["targetTopics"]
 
-    # Resolve target topics (must all exist on disk in 05_Study/).
     alias_to_id: Dict[str, str] = {}
     target_ids: List[str] = []
     target_info: Dict[str, Dict[str, Any]] = {}
@@ -2912,13 +2687,11 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             }
             target_ids.append(tid)
 
-    # Resolve source topic (may be omitted from targetTopics if fully split out).
-    source_info: Optional[Dict[str, Any]] = None
     source_state_path: Optional[Path] = None
     if raw_source in alias_to_id:
         source_id = alias_to_id[raw_source]
         source_info = target_info[source_id]
-        source_state_path = _find_existing_state_path(vault, source_id, raw_source)
+        source_state_path = _find_existing_state_path(state_dir, source_id, raw_source)
     else:
         try:
             source_id, s_rel, s_abs = resolve_split_topic_selector(raw_source, vault)
@@ -2931,9 +2704,9 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
                 "h1": parse_h1_title(md_text) or source_id,
                 "h2s": parse_h2_claims(md_text),
             }
-            source_state_path = _find_existing_state_path(vault, source_id, raw_source)
+            source_state_path = _find_existing_state_path(state_dir, source_id, raw_source)
         except FileNotFoundError:
-            source_state_path = _find_existing_state_path(vault, raw_source, raw_source)
+            source_state_path = _find_existing_state_path(state_dir, raw_source, raw_source)
             if source_state_path is None:
                 raise
             loaded_src = load_json(source_state_path)
@@ -2949,7 +2722,6 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     alias_to_id[raw_source] = source_id
     alias_to_id[source_id] = source_id
 
-    # Map every topic selector in h2Moves cleanly.
     def resolve_move_topic(selector: str, field_name: str, allowed_set: set) -> str:
         if selector in alias_to_id:
             resolved = alias_to_id[selector]
@@ -2968,49 +2740,34 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     target_id_set = set(target_ids)
     normalized_moves: List[Dict[str, Any]] = []
     for m in manifest["h2Moves"]:
-        from_id = resolve_move_topic(m["fromTopic"], "fromTopic", known_from_ids)
-        to_id = resolve_move_topic(m["toTopic"], "toTopic", target_id_set)
-        normalized_moves.append(
-            {
-                "fromTopic": from_id,
-                "oldH2": m["oldH2"],
-                "toTopic": to_id,
-                "newH2": m["newH2"],
-                "rewritten": m["rewritten"],
-            }
-        )
+        normalized_moves.append({
+            "fromTopic": resolve_move_topic(m["fromTopic"], "fromTopic", known_from_ids),
+            "oldH2": m["oldH2"],
+            "toTopic": resolve_move_topic(m["toTopic"], "toTopic", target_id_set),
+            "newH2": m["newH2"],
+            "rewritten": m["rewritten"],
+        })
 
-    # Load existing socratic states for source and any target that already has one.
     existing_states: Dict[str, Dict[str, Any]] = {}
-    existing_state_paths: Dict[str, Path] = {}
     if source_state_path is not None and source_state_path.is_file():
         existing_states[source_id] = ensure_state_v3_fields(load_json(source_state_path))
-        existing_state_paths[source_id] = source_state_path
     for tid in target_ids:
         if tid in existing_states:
             continue
-        sp = _find_existing_state_path(vault, tid)
+        sp = _find_existing_state_path(state_dir, tid)
         if sp is not None and sp.is_file():
             existing_states[tid] = ensure_state_v3_fields(load_json(sp))
-            existing_state_paths[tid] = sp
 
     source_had_state = source_id in existing_states
-
-    # Determine sourceTopic businessPriority for inheritance.
-    source_matches = find_points_by_path(deck, source_info["relPath"])
+    source_matches = find_study_items_by_path(study_items, source_info["relPath"])
     source_priority: Optional[int] = None
     if source_matches:
-        _, src_pt = source_matches[0]
-        src_sch = src_pt.get("schedule") or {}
-        raw_sp = src_sch.get("priorityScore")
-        if raw_sp is None:
-            raw_sp = src_sch.get("manualPriority")
-        if raw_sp is not None:
-            source_priority = int(raw_sp)
+        _, src_it = source_matches[0]
+        if src_it.get("priority") is not None:
+            source_priority = clamp_business_priority(src_it["priority"], derive_business_priority(vault, source_info.get("fm") or {}))
     if source_priority is None:
         source_priority = derive_business_priority(vault, source_info.get("fm") or {})
 
-    # Pre-index existing subskills by (topic_id, exact h2).
     existing_sub_by_h2: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for tid, st in existing_states.items():
         existing_sub_by_h2[tid] = {
@@ -3019,31 +2776,23 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             if isinstance(s, dict)
         }
 
-    # Index moves.
     moved_out_by_topic: Dict[str, set] = {}
     preserved_move_by_target: Dict[str, Dict[str, Tuple[str, str, Dict[str, Any]]]] = {}
     rewritten_target_h2s: Dict[str, set] = {}
     if source_had_state:
         for m in normalized_moves:
-            from_id = m["fromTopic"]
-            old_h2 = m["oldH2"]
-            to_id = m["toTopic"]
-            new_h2 = m["newH2"]
+            from_id, old_h2, to_id, new_h2 = m["fromTopic"], m["oldH2"], m["toTopic"], m["newH2"]
             moved_out_by_topic.setdefault(from_id, set()).add(old_h2)
             if m["rewritten"]:
                 rewritten_target_h2s.setdefault(to_id, set()).add(new_h2)
                 continue
             src_sub = existing_sub_by_h2.get(from_id, {}).get(old_h2)
             if src_sub is not None:
-                preserved_move_by_target.setdefault(to_id, {})[new_h2] = (
-                    from_id,
-                    old_h2,
-                    src_sub,
-                )
+                preserved_move_by_target.setdefault(to_id, {})[new_h2] = (from_id, old_h2, src_sub)
             else:
                 warnings.append(
                     f"h2Move from `{from_id}` `{old_h2}` -> `{to_id}` `{new_h2}` "
-                    f"not found in existing state; target H2 will initialize at L0."
+                    "not found in existing state; target H2 will initialize at L0."
                 )
             if new_h2 not in target_info[to_id]["h2s"]:
                 warnings.append(
@@ -3051,6 +2800,7 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
                 )
 
     state_writes: Dict[Path, Dict[str, Any]] = {}
+    ops: List[Dict[str, Any]] = []
     migrated_topics: List[Dict[str, Any]] = []
     total_preserved = 0
     total_rewritten_reset = 0
@@ -3058,15 +2808,10 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
 
     for tid in target_ids:
         info = target_info[tid]
-        rel_path = info["relPath"]
-        fm = info["fm"]
-        h1 = info["h1"]
-        disk_h2s = info["h2s"]
-
+        rel_path, fm, h1, disk_h2s = info["relPath"], info["fm"], info["h1"], info["h2s"]
         had_own_state = tid in existing_states
         prev_state = existing_states.get(tid)
-        target_state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{tid}.json")
-        state_file_rel = normalize_rel_path(str(target_state_path), vault)
+        target_state_path = socratic_state_path(state_dir, tid)
 
         new_subskills: List[Dict[str, Any]] = []
         old_id_to_new_id: Dict[str, str] = {}
@@ -3124,17 +2869,13 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
                 if mapped and mapped in valid_ids and mapped not in remapped_focus:
                     remapped_focus.append(mapped)
             new_state["nextFocus"] = remapped_focus
-            # Keep triaged if already triaged or if any H2 has progress.
             new_state["triaged"] = bool(
-                new_state.get("triaged")
-                or any(int(s.get("level") or 0) > 0 for s in new_subskills)
+                new_state.get("triaged") or any(int(s.get("level") or 0) > 0 for s in new_subskills)
             )
             action = "updated"
         else:
             has_progress = any(int(s.get("level") or 0) > 0 for s in new_subskills)
-            new_state = bootstrap_state(
-                tid, rel_path, h1, [], triaged=has_progress
-            )
+            new_state = bootstrap_state(tid, rel_path, h1, [], triaged=has_progress)
             new_state["subskills"] = new_subskills
             action = "created"
 
@@ -3151,160 +2892,161 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             hist_entry["ownerApprovalRef"] = manifest["ownerApprovalRef"]
         new_state.setdefault("history", []).append(hist_entry)
 
-        # Compute overall / stage / subStage.
         graduated_flag = bool(new_state.get("graduated")) if had_own_state else False
-        overall_level, overall_percent, stage = compute_overall(
-            new_subskills, graduated=graduated_flag
-        )
+        overall_level, overall_percent, stage = compute_overall(new_subskills, graduated=graduated_flag)
         new_state["overallLevel"] = overall_level
         new_state["overallPercent"] = overall_percent
         new_state["stage"] = stage
         new_state["subStage"] = compute_sub_stage(
-            new_subskills,
-            triaged=bool(new_state.get("triaged")),
-            graduated=graduated_flag,
+            new_subskills, triaged=bool(new_state.get("triaged")), graduated=graduated_flag
         )
         new_state["updatedAt"] = now
         state_writes[target_state_path] = new_state
 
-        # Sync / create Weave chunk-entry point in 默认专题.irdeck.
-        matches = find_points_by_path(deck, rel_path)
+        matches = find_study_items_by_path(study_items, rel_path)
         if len(matches) > 1:
             raise ValueError(
-                f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}`: run `socratic_ir.py dedupe` first."
+                f"Duplicate items in orca-ir-queue for `{rel_path}`: run `socratic_ir.py dedupe` first."
             )
-        created_point = False
-        if matches:
-            _, point = matches[0]
-        else:
-            point = make_chunk_entry_point(deck, tid, rel_path, now)
-            deck.setdefault("points", []).append(point)
-            created_point = True
-
-        existing_sch = point.get("schedule") or {}
-        existing_prio = existing_sch.get("priorityScore")
-        if existing_prio is None:
-            existing_prio = existing_sch.get("manualPriority")
+        existing_item = matches[0][1] if matches else None
+        created_point = existing_item is None
+        existing_prio = existing_item.get("priority") if existing_item else None
         derived_prio = derive_business_priority(vault, fm)
 
         if had_own_state and existing_prio is not None:
-            # Preserve existing explicit businessPriority for topics that already had state.
-            target_prio_explicit: Optional[int] = None
-            eff_prio_derived = int(existing_prio)
+            target_prio_set: Optional[int] = None
+            eff_prio = clamp_business_priority(existing_prio, derived_prio)
         elif source_had_state:
-            # Newly created target (or target without prior state): inherit source priority,
-            # floored at its own tag-derived priority.
-            target_prio_explicit = max(source_priority, derived_prio)
-            eff_prio_derived = target_prio_explicit
+            target_prio_set = max(source_priority, derived_prio)
+            eff_prio = target_prio_set
         else:
-            # Graceful degradation: no source state -> use target's own derived priority.
-            target_prio_explicit = None if existing_prio is not None else derived_prio
-            eff_prio_derived = derived_prio
+            target_prio_set = None if existing_prio is not None else derived_prio
+            eff_prio = clamp_business_priority(existing_prio, derived_prio) if existing_prio is not None else derived_prio
 
         plan = compute_session_plan(
-            new_subskills,
-            graduated_flag=graduated_flag,
-            triaged=bool(new_state.get("triaged")),
+            new_subskills, graduated_flag=graduated_flag, triaged=bool(new_state.get("triaged"))
         )
+        new_title = f"{plan['titlePrefix']} {tid} {h1}"
+        tags = queue_item_tags(fm)
 
-        existing_next = existing_sch.get("nextReviewAt")
-        existing_status = str(existing_sch.get("status") or "new")
-        existing_interval = existing_sch.get("intervalDays")
+        existing_next = existing_item.get("nextReviewAt") if existing_item else None
+        existing_status = str(existing_item.get("status") or "active") if existing_item else "active"
+        existing_interval = existing_item.get("intervalDays") if existing_item else None
         existing_is_dormant = (
-            existing_status == "suspended" or iso_year(existing_next) >= DORMANT_YEAR
+            existing_status in ("suspended", "done") or iso_year(existing_next) >= DORMANT_YEAR
         )
 
         if plan["dormant"]:
             interval_days = 0
-            next_review_at = DORMANT_ISO
-            status = "suspended"
-        elif plan["stage"] == "S3":
-            if (
-                not created_point
-                and prev_state is not None
-                and prev_state.get("stage") == "S3"
-                and not existing_is_dormant
-                and existing_next
-            ):
-                interval_days = int(existing_interval or S3_INTERVAL_DAYS)
-                next_review_at = str(existing_next)
+            next_review_at = str(existing_next or now)
+            if created_point:
+                ops.append({
+                    "op": "upsert",
+                    "input": {
+                        "kind": "input",
+                        "sourceKind": "study",
+                        "sourceRoot": "vault",
+                        "sourcePath": rel_path,
+                        "topicId": tid,
+                        "title": new_title,
+                        "status": "done",
+                        "doneReason": "graduated",
+                        "graduated": True,
+                        "priority": eff_prio,
+                        "nextReviewAt": next_review_at,
+                        "intervalDays": 0,
+                        "tags": tags,
+                    },
+                })
             else:
-                interval_days = S3_INTERVAL_DAYS
-                next_review_at = date_key_to_iso(date_key_add_days(today, interval_days))
-            status = decide_schedule_status(existing_status, plan["titleLevel"])
-            if status == "suspended":
-                status = "learning"
+                patch = {"title": new_title, "intervalDays": 0, "graduated": True, "topicId": tid, "tags": tags}
+                if target_prio_set is not None:
+                    patch["priority"] = target_prio_set
+                ops.append({"op": "update", "id": existing_item["id"], "patch": patch})
+                ops.append({"op": "done", "id": existing_item["id"], "reason": "graduated"})
         else:
-            if not created_point and not existing_is_dormant and existing_next:
-                interval_days = int(existing_interval or plan["intervalDays"])
-                next_review_at = str(existing_next)
-                status = decide_schedule_status(existing_status, plan["titleLevel"])
+            if plan["stage"] == "S3":
+                if (
+                    not created_point
+                    and prev_state is not None
+                    and prev_state.get("stage") == "S3"
+                    and not existing_is_dormant
+                    and existing_next
+                ):
+                    interval_days = int(existing_interval or S3_INTERVAL_DAYS)
+                    next_review_at = str(existing_next)
+                    due_date = iso_to_local_date_key(next_review_at) or today
+                else:
+                    interval_days = S3_INTERVAL_DAYS
+                    due_date = date_key_add_days(today, interval_days)
+                    next_review_at = date_key_to_iso(due_date)
             else:
-                interval_days = plan["intervalDays"]
-                next_review_at = date_key_to_iso(date_key_add_days(today, interval_days))
-                status = decide_schedule_status(existing_status, plan["titleLevel"])
-                if status == "suspended":
-                    status = "learning"
+                if not created_point and not existing_is_dormant and existing_next:
+                    interval_days = int(existing_interval or plan["intervalDays"])
+                    next_review_at = str(existing_next)
+                    due_date = iso_to_local_date_key(next_review_at) or today
+                else:
+                    interval_days = plan["intervalDays"]
+                    due_date = date_key_add_days(today, interval_days)
+                    next_review_at = date_key_to_iso(due_date)
 
-        point_update = apply_point_update(
-            point,
-            title_prefix=plan["titlePrefix"],
-            level=plan["titleLevel"],
-            interval_days=interval_days,
-            priority_explicit=target_prio_explicit,
-            priority_derived=eff_prio_derived,
-            next_review_at=next_review_at,
-            status=status,
-            now=now,
-            last_session_at=None,
-            topic_id=tid,
-            title=h1,
-            state_file_rel=state_file_rel,
-            state=new_state,
-        )
+            if created_point:
+                ops.append({
+                    "op": "upsert",
+                    "input": {
+                        "kind": "input",
+                        "sourceKind": "study",
+                        "sourceRoot": "vault",
+                        "sourcePath": rel_path,
+                        "topicId": tid,
+                        "title": new_title,
+                        "status": "active",
+                        "priority": eff_prio,
+                        "nextReviewAt": next_review_at,
+                        "intervalDays": interval_days,
+                        "graduated": False,
+                        "tags": tags,
+                    },
+                })
+            else:
+                if existing_is_dormant:
+                    ops.append({"op": "resume", "id": existing_item["id"], "due": due_date})
+                patch = {
+                    "title": new_title,
+                    "nextReviewAt": next_review_at,
+                    "intervalDays": interval_days,
+                    "topicId": tid,
+                    "tags": tags,
+                }
+                if target_prio_set is not None:
+                    patch["priority"] = target_prio_set
+                ops.append({"op": "update", "id": existing_item["id"], "patch": patch})
 
         total_preserved += preserved_count
         total_rewritten_reset += rewritten_reset_count
         total_initialized_l0 += initialized_l0_count
+        migrated_topics.append({
+            "topicId": tid,
+            "relPath": rel_path,
+            "stateFile": str(target_state_path),
+            "action": action,
+            "pointId": existing_item["id"] if existing_item else None,
+            "createdPoint": created_point,
+            "stage": new_state["stage"],
+            "subStage": new_state["subStage"],
+            "overallLevel": new_state["overallLevel"],
+            "overallPercent": new_state["overallPercent"],
+            "businessPriority": eff_prio,
+            "intervalDays": interval_days,
+            "nextReviewAt": next_review_at,
+            "subskillCount": len(new_subskills),
+            "preservedCount": preserved_count,
+            "rewrittenResetCount": rewritten_reset_count,
+            "initializedL0Count": initialized_l0_count,
+            "totalResetToL0Count": rewritten_reset_count + initialized_l0_count,
+        })
 
-        migrated_topics.append(
-            {
-                "topicId": tid,
-                "relPath": rel_path,
-                "stateFile": state_file_rel,
-                "action": action,
-                "pointId": point_update["pointId"],
-                "createdPoint": created_point,
-                "stage": new_state["stage"],
-                "subStage": new_state["subStage"],
-                "overallLevel": new_state["overallLevel"],
-                "overallPercent": new_state["overallPercent"],
-                "businessPriority": point_update["priorityScore"],
-                "intervalDays": interval_days,
-                "nextReviewAt": next_review_at,
-                "subskillCount": len(new_subskills),
-                "preservedCount": preserved_count,
-                "rewrittenResetCount": rewritten_reset_count,
-                "initializedL0Count": initialized_l0_count,
-                "totalResetToL0Count": rewritten_reset_count + initialized_l0_count,
-            }
-        )
-
-    extra_backups: List[Path] = []
-    if source_state_path is not None and source_state_path.exists():
-        extra_backups.append(source_state_path)
-
-    commit = commit_changes(
-        vault,
-        dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="migrate-split",
-        state_writes=state_writes,
-        modified_decks={deck_path: deck},
-        extra_backup_files=extra_backups,
-    )
-
+    commit = commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops, state_writes=state_writes)
     return {
         "schemaVersion": 1,
         "sourceTopic": raw_source,
@@ -3322,23 +3064,20 @@ def cmd_migrate_split(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             "resetToL0H2Count": total_rewritten_reset + total_initialized_l0,
         },
         "warnings": warnings,
-        "backupDir": commit.get("backupDir"),
-        "reloaded": commit.get("reloaded", False),
         "commit": commit,
     }
 
 
-def cmd_graduate(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_graduate(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     topic_id, rel_path, abs_path = resolve_topic_selector(args.topic, vault)
-    text = abs_path.read_text(encoding="utf-8")
-    fm = parse_frontmatter(text)
+    fm = parse_frontmatter(abs_path.read_text(encoding="utf-8"))
 
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-    if not state_path.is_file():
+    sp = socratic_state_path(state_dir, topic_id)
+    if not sp.is_file():
         raise ValueError(
-            f"Socratic state not initialized at `{state_path}`; run `socratic_ir.py init --topic {topic_id}` first."
+            f"Socratic state not initialized at `{sp}`; run `socratic_ir.py init --topic {topic_id}` first."
         )
-    state = ensure_state_v3_fields(load_json(state_path))
+    state = ensure_state_v3_fields(load_json(sp))
     subskills = state.get("subskills") or []
     if not subskills:
         raise ValueError(f"Topic `{topic_id}` has no subskills; cannot graduate.")
@@ -3349,15 +3088,15 @@ def cmd_graduate(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
                 f"Cannot graduate: `{sub.get('id')}` (`{sub.get('h2')}`) is at L{level} < 4."
             )
 
-    deck_path, deck = load_deck(vault)
-    matches = find_points_by_path(deck, rel_path)
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
+    matches = find_study_items_by_path(study_items, rel_path)
     if not matches:
-        raise ValueError(f"No chunk-entry point found in `{DECK_FILENAME}` for `{rel_path}`.")
+        raise ValueError(f"No queue item found in orca-ir-queue for `{rel_path}`.")
     if len(matches) > 1:
         raise ValueError(
-            f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}`: run `socratic_ir.py dedupe` first."
+            f"Duplicate items in orca-ir-queue for `{rel_path}`: run `socratic_ir.py dedupe` first."
         )
-    _, point = matches[0]
+    _, item = matches[0]
 
     now = utc_now_iso()
     state["stage"] = "S4"
@@ -3370,34 +3109,24 @@ def cmd_graduate(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     state["overallLevel"] = overall_level
     state["overallPercent"] = overall_percent
 
-    state_file_rel = normalize_rel_path(str(state_path), vault)
-    point_update = apply_point_update(
-        point,
-        title_prefix=GRADUATED_TITLE_PREFIX,
-        level=5,
-        interval_days=0,
-        priority_explicit=None,
-        priority_derived=derive_business_priority(vault, fm),
-        next_review_at=DORMANT_ISO,
-        status="suspended",
-        now=now,
-        last_session_at=None,
-        topic_id=topic_id,
-        title=state.get("title") or topic_id,
-        state_file_rel=state_file_rel,
-        state=state,
-    )
+    new_title = f"{GRADUATED_TITLE_PREFIX} {topic_id} {state.get('title') or topic_id}"
+    derived_prio = derive_business_priority(vault, fm)
+    patch: Dict[str, Any] = {
+        "title": new_title,
+        "intervalDays": 0,
+        "graduated": True,
+        "topicId": topic_id,
+        "tags": queue_item_tags(fm),
+    }
+    if item.get("priority") is None:
+        patch["priority"] = derived_prio
+    # Native graduation: update title & graduated, then done --reason graduated (NO 2099 placeholder).
+    ops = [
+        {"op": "update", "id": item["id"], "patch": patch},
+        {"op": "done", "id": item["id"], "reason": "graduated"},
+    ]
 
-    commit = commit_changes(
-        vault,
-        dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="graduate",
-        state_path=state_path,
-        state_data=state,
-        modified_decks={deck_path: deck},
-    )
+    commit = commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops, state_writes={sp: state})
     return {
         "topicId": topic_id,
         "relPath": rel_path,
@@ -3406,8 +3135,13 @@ def cmd_graduate(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
         "graduatedAt": state["graduatedAt"],
         "overallLevel": state["overallLevel"],
         "overallPercent": state["overallPercent"],
-        "stateFile": state_file_rel,
-        "pointUpdate": point_update,
+        "stateFile": str(sp),
+        "pointUpdate": {
+            "pointId": item.get("id"),
+            "titleBefore": item.get("title"),
+            "titleAfter": new_title,
+            "priorityScore": numeric_priority(item.get("priority"), derived_prio),
+        },
         "commit": commit,
     }
 
@@ -3421,17 +3155,17 @@ def next_subskill_ids(existing: List[Dict[str, Any]], count: int) -> List[str]:
     return [f"SS{max_n + i + 1}" for i in range(count)]
 
 
-def cmd_sync_h2(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_sync_h2(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     topic_id, rel_path, abs_path = resolve_topic_selector(args.topic, vault)
     text = abs_path.read_text(encoding="utf-8")
     fm = parse_frontmatter(text)
 
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-    if not state_path.is_file():
+    sp = socratic_state_path(state_dir, topic_id)
+    if not sp.is_file():
         raise ValueError(
-            f"Socratic state not initialized at `{state_path}`; run `socratic_ir.py init --topic {topic_id}` first."
+            f"Socratic state not initialized at `{sp}`; run `socratic_ir.py init --topic {topic_id}` first."
         )
-    state = ensure_state_v3_fields(load_json(state_path))
+    state = ensure_state_v3_fields(load_json(sp))
     subskills = state.get("subskills") or []
     existing_h2s = {s.get("h2") for s in subskills}
     sections = parse_h2_sections_with_notes(text)
@@ -3445,7 +3179,7 @@ def cmd_sync_h2(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
             "addedCount": 0,
             "subskillCount": len(subskills),
             "pointUpdate": None,
-            "commit": {"dryRun": False, "changed": False, "reloaded": False},
+            "commit": {"dryRun": False, "changed": False},
         }
 
     now = utc_now_iso()
@@ -3459,61 +3193,57 @@ def cmd_sync_h2(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
     state["overallPercent"] = overall_percent
     state["stage"] = stage
     state["subStage"] = compute_sub_stage(
-        subskills,
-        triaged=bool(state.get("triaged")),
-        graduated=bool(state.get("graduated")),
+        subskills, triaged=bool(state.get("triaged")), graduated=bool(state.get("graduated"))
     )
     state["updatedAt"] = now
 
-    modified_decks: Dict[Path, Dict[str, Any]] = {}
-    point_update = None
+    ops: List[Dict[str, Any]] = []
+    point_update: Optional[Dict[str, Any]] = None
     graduated_flag = bool(state.get("graduated")) or fm.get("状态") == "常青"
     if graduated_flag:
-        deck_path, deck = load_deck(vault)
-        matches = find_points_by_path(deck, rel_path)
+        study_items = list_queue_items(state_dir, source_kind="study", status="all")
+        matches = find_study_items_by_path(study_items, rel_path)
         if not matches:
             raise ValueError(
-                f"No chunk-entry point found in `{DECK_FILENAME}` for `{rel_path}`; "
-                f"cannot re-activate the graduated topic for the make-up exam."
+                f"No queue item found in orca-ir-queue for `{rel_path}`; "
+                "cannot re-activate the graduated topic for the make-up exam."
             )
         if len(matches) > 1:
             raise ValueError(
-                f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}`: run `socratic_ir.py dedupe` first."
+                f"Duplicate items in orca-ir-queue for `{rel_path}`: run `socratic_ir.py dedupe` first."
             )
-        _, point = matches[0]
+        _, item = matches[0]
         plan = compute_session_plan(
             subskills, graduated_flag=False, triaged=bool(state.get("triaged"))
         )
+        new_title = f"{plan['titlePrefix']} {topic_id} {state.get('title') or topic_id}"
         next_review_at = date_key_to_iso(date_key_add_days(today_date_key(), 1))
-        state_file_rel = normalize_rel_path(str(state_path), vault)
-        point_update = apply_point_update(
-            point,
-            title_prefix=plan["titlePrefix"],
-            level=plan["titleLevel"],
-            interval_days=1,
-            priority_explicit=None,
-            priority_derived=derive_business_priority(vault, fm),
-            next_review_at=next_review_at,
-            status="learning",
-            now=now,
-            last_session_at=None,
-            topic_id=topic_id,
-            title=state.get("title") or topic_id,
-            state_file_rel=state_file_rel,
-            state=state,
-        )
-        modified_decks[deck_path] = deck
+        derived_prio = derive_business_priority(vault, fm)
+        upsert_input: Dict[str, Any] = {
+            "kind": "input",
+            "sourceKind": "study",
+            "sourceRoot": "vault",
+            "sourcePath": rel_path,
+            "topicId": topic_id,
+            "title": new_title,
+            "status": "active",
+            "doneReason": None,
+            "nextReviewAt": next_review_at,
+            "intervalDays": 1,
+            "tags": queue_item_tags(fm),
+        }
+        if item.get("priority") is None:
+            upsert_input["priority"] = derived_prio
+        # Reactivate via native `upsert` preserving existing priority and `graduated` flag.
+        ops.append({"op": "upsert", "input": upsert_input})
+        point_update = {
+            "pointId": item.get("id"),
+            "titleBefore": item.get("title"),
+            "titleAfter": new_title,
+            "priorityScore": numeric_priority(item.get("priority"), derived_prio),
+        }
 
-    commit = commit_changes(
-        vault,
-        dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="sync-h2",
-        state_path=state_path,
-        state_data=state,
-        modified_decks=modified_decks or None,
-    )
+    commit = commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops, state_writes={sp: state})
     return {
         "topicId": topic_id,
         "relPath": rel_path,
@@ -3523,202 +3253,116 @@ def cmd_sync_h2(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
         "subskillCount": len(subskills),
         "stage": state["stage"],
         "graduated": bool(state.get("graduated")),
-        "reactivatedWeave": bool(modified_decks),
+        "reactivatedWeave": bool(ops),
         "pointUpdate": point_update,
         "commit": commit,
     }
 
 
-def cmd_prune_stubs(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
-    deck_path, deck = load_deck(vault)
+def cmd_prune_stubs(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
     removed: List[Dict[str, Any]] = []
-    kept: List[Dict[str, Any]] = []
-    for pt in deck.get("points") or []:
-        is_chunk = (pt.get("pointType") or "chunk-entry") == "chunk-entry"
-        src = point_source_path(pt)
-        is_stub = False
-        if is_chunk and src:
-            md_path = safe_resolve_under(vault, src)
-            if md_path.is_file():
-                try:
-                    fm = parse_frontmatter(md_path.read_text(encoding="utf-8"))
-                except OSError:
-                    fm = {}
-                if fm.get("状态") == "雏形":
-                    is_stub = True
-        if is_stub:
-            removed.append({"pointId": str(pt.get("id")), "path": src})
-        else:
-            kept.append(pt)
-    deck["points"] = kept
-    if args.dry_run or removed:
-        commit = commit_changes(
-            vault,
-            dry_run=args.dry_run,
-            force_offline=args.force_offline,
-            no_reload=args.no_reload,
-            label="prune-stubs",
-            state_path=None,
-            state_data=None,
-            modified_decks={deck_path: deck},
-        )
-    else:
-        commit = {"dryRun": False, "changed": False, "reloaded": False}
+    ops: List[Dict[str, Any]] = []
+    for it in study_items:
+        src = item_source_path(it)
+        if not src:
+            continue
+        md_path = safe_resolve_under(vault, src)
+        if not md_path.is_file():
+            continue
+        try:
+            fm = parse_frontmatter(md_path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if fm.get("状态") == "雏形":
+            removed.append({"pointId": str(it.get("id")), "path": src})
+            ops.append({"op": "remove", "id": it["id"]})
+
+    commit = (
+        commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops)
+        if (args.dry_run or ops)
+        else {"dryRun": False, "changed": False}
+    )
     return {
-        "deck": deck_path.name,
+        "deck": SOURCE_DECK_LABEL,
         "removedCount": len(removed),
         "removed": removed,
-        "remainingCount": len(kept),
+        "remainingCount": len(study_items) - len(removed),
         "commit": commit,
     }
 
 
-def cmd_set_priority(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
+def cmd_set_priority(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
     topic_id, rel_path, abs_path = resolve_topic_selector(args.topic, vault)
     fm = parse_frontmatter(abs_path.read_text(encoding="utf-8"))
 
-    deck_path, deck = load_deck(vault)
-    matches = find_points_by_path(deck, rel_path)
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
+    matches = find_study_items_by_path(study_items, rel_path)
     if not matches:
-        raise ValueError(f"No chunk-entry point found in `{DECK_FILENAME}` for `{rel_path}`.")
+        raise ValueError(f"No queue item found in orca-ir-queue for `{rel_path}`.")
     if len(matches) > 1:
         raise ValueError(
-            f"Duplicate points in `{DECK_FILENAME}` for `{rel_path}`: run `socratic_ir.py dedupe` first."
+            f"Duplicate items in orca-ir-queue for `{rel_path}`: run `socratic_ir.py dedupe` first."
         )
-    _, point = matches[0]
+    _, item = matches[0]
 
-    if args.auto:
-        new_priority = derive_business_priority(vault, fm)
-    else:
-        new_priority = args.priority
+    new_priority = derive_business_priority(vault, fm) if args.auto else args.priority
     if not 1 <= new_priority <= 10:
         raise ValueError("--priority must be between 1 and 10")
 
-    schedule = point.setdefault("schedule", {})
-    old_priority = schedule.get("priorityScore")
-    old_manual = schedule.get("manualPriority")
-    schedule["priorityScore"] = new_priority
-    schedule["manualPriority"] = new_priority
-    point.setdefault("metadata", {}).pop("pendingFolderAdmission", None)
-    timestamps = point.setdefault("timestamps", {})
-    now = utc_now_iso()
-    timestamps["updatedAt"] = now
-    timestamps["lastInteractionAt"] = now
-
-    commit = commit_changes(
-        vault,
-        dry_run=args.dry_run,
-        force_offline=args.force_offline,
-        no_reload=args.no_reload,
-        label="set-priority",
-        state_path=None,
-        state_data=None,
-        modified_decks={deck_path: deck},
-    )
+    old_priority = item.get("priority")
+    ops = [{"op": "update", "id": item["id"], "patch": {"priority": new_priority}}]
+    commit = commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops)
     return {
         "topicId": topic_id,
         "relPath": rel_path,
         "auto": bool(args.auto),
         "priorityBefore": old_priority,
-        "manualPriorityBefore": old_manual,
         "priorityAfter": new_priority,
-        "pointId": point.get("id"),
+        "pointId": item.get("id"),
         "commit": commit,
     }
 
 
-def point_is_better(
-    cand: Dict[str, Any], cand_idx: int, best: Dict[str, Any], best_idx: int
-) -> bool:
-    """Keeper preference: reviewCount > manualPriority > earliest createdAt > first index."""
-
-    def reviews(p: Dict[str, Any]) -> int:
-        return int((p.get("stats") or {}).get("reviewCount") or 0)
-
-    def priority(p: Dict[str, Any]) -> int:
-        return int((p.get("schedule") or {}).get("manualPriority") or 0)
-
-    def created(p: Dict[str, Any]) -> str:
-        return str((p.get("timestamps") or {}).get("createdAt") or "")
-
-    rc, rb = reviews(cand), reviews(best)
-    if rc != rb:
-        return rc > rb
-    pc, pb = priority(cand), priority(best)
-    if pc != pb:
-        return pc > pb
-    cc, cb = created(cand), created(best)
-    if cc != cb:
-        return cc < cb
-    return cand_idx < best_idx
-
-
-def cmd_dedupe(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
-    deck_path, deck = load_deck(vault)
+def cmd_dedupe(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
     groups: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
-    for i, pt in enumerate(deck.get("points") or []):
-        if (pt.get("pointType") or "chunk-entry") != "chunk-entry":
-            continue
-        src = point_source_path(pt)
+    for i, it in enumerate(study_items):
+        src = item_source_path(it)
         if src:
-            groups.setdefault(src, []).append((i, pt))
+            groups.setdefault(src, []).append((i, it))
 
     report: List[Dict[str, Any]] = []
-    remove_indices: set = set()
+    ops: List[Dict[str, Any]] = []
     for src, entries in sorted(groups.items()):
         if len(entries) < 2:
             continue
         keeper_idx, keeper = entries[0]
         for cand_idx, cand in entries[1:]:
-            if point_is_better(cand, cand_idx, keeper, keeper_idx):
+            if item_is_better(cand, cand_idx, keeper, keeper_idx):
                 keeper, keeper_idx = cand, cand_idx
-        removed_ids = [str(pt.get("id")) for idx, pt in entries if idx != keeper_idx]
-        remove_indices.update(idx for idx, _ in entries if idx != keeper_idx)
-        report.append(
-            {
-                "path": src,
-                "count": len(entries),
-                "keeperId": keeper.get("id"),
-                "keeperIndex": keeper_idx,
-                "removedIds": removed_ids,
-            }
-        )
+        removed_ids = [str(it.get("id")) for idx, it in entries if idx != keeper_idx]
+        for rid in removed_ids:
+            ops.append({"op": "remove", "id": rid})
+        report.append({
+            "path": src,
+            "count": len(entries),
+            "keeperId": keeper.get("id"),
+            "keeperIndex": keeper_idx,
+            "removedIds": removed_ids,
+        })
 
-    kept = [pt for i, pt in enumerate(deck.get("points") or []) if i not in remove_indices]
-    deck["points"] = kept
-    if args.dry_run or remove_indices:
-        commit = commit_changes(
-            vault,
-            dry_run=args.dry_run,
-            force_offline=args.force_offline,
-            no_reload=args.no_reload,
-            label="dedupe",
-            state_path=None,
-            state_data=None,
-            modified_decks={deck_path: deck},
-        )
-    else:
-        commit = {"dryRun": False, "changed": False, "reloaded": False}
-    return {"deck": deck_path.name, "groups": report, "removedCount": len(remove_indices), "commit": commit}
-
-
-def canonical_point_in_group(entries: List[Tuple[int, Dict[str, Any]]]) -> Dict[str, Any]:
-    """Same deterministic keeper rule as `dedupe`."""
-    keeper_idx, keeper = entries[0]
-    for cand_idx, cand in entries[1:]:
-        if point_is_better(cand, cand_idx, keeper, keeper_idx):
-            keeper, keeper_idx = cand, cand_idx
-    return keeper
-
-
-def load_socratic_state(vault: Path, topic_id: str) -> Optional[Dict[str, Any]]:
-    state_path = safe_resolve_under(vault, f"{STATE_DIR_REL}/{topic_id}.json")
-    if not state_path.is_file():
-        return None
-    try:
-        return ensure_state_v3_fields(load_json(state_path))
-    except (json.JSONDecodeError, OSError):
-        return None
+    commit = (
+        commit_state_and_queue(state_dir, dry_run=args.dry_run, ops=ops)
+        if (args.dry_run or ops)
+        else {"dryRun": False, "changed": False}
+    )
+    return {
+        "deck": SOURCE_DECK_LABEL,
+        "groups": report,
+        "removedCount": len(ops),
+        "commit": commit,
+    }
 
 
 def _desc_str_key(value: str) -> Tuple[int, ...]:
@@ -3736,30 +3380,27 @@ def export_sort_key(topic: Dict[str, Any]) -> Tuple[Any, ...]:
     )
 
 
-def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, Any]:
-    """Read-only v2 export of 05_Study topic priorities for the MN/Anki side."""
-    deck_path, deck = load_deck(vault)
+def cmd_export_priorities(vault: Path, state_dir: Path, args: argparse.Namespace) -> Dict[str, Any]:
+    """Read-only v2 export of 05_Study topic priorities for MN/Anki consumers."""
+    study_items = list_queue_items(state_dir, source_kind="study", status="all")
     path_groups: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
-    for i, pt in enumerate(deck.get("points") or []):
-        if (pt.get("pointType") or "chunk-entry") != "chunk-entry":
-            continue
-        src = point_source_path(pt)
+    for i, it in enumerate(study_items):
+        src = item_source_path(it)
         if src.startswith(f"{STUDY_REL}/"):
-            path_groups.setdefault(src, []).append((i, pt))
+            path_groups.setdefault(src, []).append((i, it))
 
     topics: Dict[str, Dict[str, Any]] = {}
     for rel_path, entries in path_groups.items():
         topic_id = Path(rel_path).stem
-        topics[topic_id] = {"point": canonical_point_in_group(entries), "relPath": rel_path}
+        topics[topic_id] = {"item": canonical_item_in_group(entries), "relPath": rel_path}
 
-    # Graduated topics stay exportable even though their Weave points are
-    # parked at 2099: their L4+ H2 new cards must keep front-row Anki rights.
-    state_dir = vault / STATE_DIR_REL
-    if state_dir.is_dir():
-        for state_file in sorted(state_dir.glob("*.json")):
+    socratic_dir = resolve_socratic_state_dir(state_dir)
+    if socratic_dir.is_dir():
+        for state_file in sorted(socratic_dir.glob("*.json")):
             try:
-                state = ensure_state_v3_fields(load_json(state_file))
-            except (json.JSONDecodeError, OSError):
+                safe_state_file = safe_resolve_under(socratic_dir, state_file.name)
+                state = ensure_state_v3_fields(load_json(safe_state_file))
+            except (json.JSONDecodeError, OSError, ValueError):
                 continue
             if not state.get("graduated"):
                 continue
@@ -3767,7 +3408,7 @@ def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, An
             if topic_id in topics:
                 continue
             topics[topic_id] = {
-                "point": None,
+                "item": None,
                 "state": state,
                 "relPath": state.get("relPath") or f"{STUDY_REL}/{topic_id}.md",
             }
@@ -3776,9 +3417,9 @@ def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, An
     dormant_ids: List[str] = []
     for topic_id in sorted(topics):
         entry = topics[topic_id]
-        point = entry.get("point")
-        rel_path = entry.get("relPath") or (point_source_path(point) if point else f"{STUDY_REL}/{topic_id}.md")
-        state = entry.get("state") or load_socratic_state(vault, topic_id)
+        item = entry.get("item")
+        rel_path = entry.get("relPath") or (item_source_path(item) if item else f"{STUDY_REL}/{topic_id}.md")
+        state = entry.get("state") or load_socratic_state(state_dir, topic_id)
 
         fm: Dict[str, Any] = {}
         md_text: Optional[str] = None
@@ -3789,36 +3430,31 @@ def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, An
             md_text = note_path.read_text(encoding="utf-8")
             fm = parse_frontmatter(md_text)
             h1 = parse_h1_title(md_text) or topic_id
-            raw_roots = fm.get("mn_roots") or []
-            if isinstance(raw_roots, str):
-                raw_roots = [raw_roots]
-            for root in raw_roots:
-                value = str(root).strip().upper()
-                if value and value not in mn_roots:
-                    mn_roots.append(value)
+            for root in extract_fm_list(fm, "mn_roots"):
+                val = root.upper()
+                if val and val not in mn_roots:
+                    mn_roots.append(val)
         else:
             h1 = (state or {}).get("title") or topic_id
 
-        # `雏形` stub cards never enter the export (neither active nor dormant).
         if fm.get("状态") == "雏形":
             continue
 
-        schedule = (point or {}).get("schedule") or {}
-        status = str(schedule.get("status") or "")
-        next_review = schedule.get("nextReviewAt")
+        status = str((item or {}).get("status") or "")
+        next_review = (item or {}).get("nextReviewAt")
         dormant = iso_year(next_review) >= DORMANT_YEAR
         suspended = status == "suspended"
-        terminal = status in TERMINAL_WEAVE_STATUSES
-        graduated = bool((state or {}).get("graduated"))
+        terminal = status in TERMINAL_QUEUE_STATUSES
+        graduated = is_item_graduated(item, state)
         if (dormant or terminal or suspended) and not graduated:
             dormant_ids.append(topic_id)
             continue
 
-        business_priority = schedule.get("priorityScore")
-        if business_priority is None:
-            business_priority = schedule.get("manualPriority")
-        if business_priority is None:
-            business_priority = derive_business_priority(vault, fm)
+        derived_prio = derive_business_priority(vault, fm)
+        raw_prio = (item or {}).get("priority")
+        business_priority = clamp_business_priority(raw_prio, derived_prio)
+        # Cross-bot contract: priorityScore MUST be non-null finite numeric.
+        priority_score = numeric_priority(raw_prio, business_priority)
 
         sections = parse_h2_sections_with_notes(md_text) if md_text else []
         section_by_id = {s["id"]: s for s in sections}
@@ -3878,47 +3514,41 @@ def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, An
                     unreleased_h2s.append(record)
             for sec in sections:
                 if sec["h2"] not in seen_h2s and sec["id"] not in seen_ids:
-                    unreleased_h2s.append(
-                        {
-                            "id": sec["id"],
-                            "h2": sec["h2"],
-                            "level": 0,
-                            "noteIds": list(sec.get("noteIds", [])),
-                        }
-                    )
-        else:
-            for sec in sections:
-                unreleased_h2s.append(
-                    {
+                    unreleased_h2s.append({
                         "id": sec["id"],
                         "h2": sec["h2"],
                         "level": 0,
                         "noteIds": list(sec.get("noteIds", [])),
-                    }
-                )
+                    })
+        else:
+            for sec in sections:
+                unreleased_h2s.append({
+                    "id": sec["id"],
+                    "h2": sec["h2"],
+                    "level": 0,
+                    "noteIds": list(sec.get("noteIds", [])),
+                })
 
-        active_topics.append(
-            {
-                "topicId": topic_id,
-                "relPath": rel_path,
-                "title": h1,
-                "status": fm.get("状态"),
-                "priorityScore": schedule.get("priorityScore"),
-                "businessPriority": business_priority,
-                "nextReviewAt": next_review,
-                "intervalDays": schedule.get("intervalDays"),
-                "overallLevel": overall_level,
-                "stage": stage,
-                "graduated": graduated,
-                "latestReleasedAt": latest_released_at,
-                "latestPassedAt": latest_passed_at,
-                "releasedNoteIds": released_note_ids,
-                "releasedH2s": released_h2s,
-                "unreleasedH2s": unreleased_h2s,
-                "mnRoots": mn_roots,
-                "footnoteNoteIds": footnote_note_ids,
-            }
-        )
+        active_topics.append({
+            "topicId": topic_id,
+            "relPath": rel_path,
+            "title": h1,
+            "status": fm.get("状态"),
+            "priorityScore": priority_score,
+            "businessPriority": business_priority,
+            "nextReviewAt": next_review,
+            "intervalDays": (item or {}).get("intervalDays"),
+            "overallLevel": overall_level,
+            "stage": stage,
+            "graduated": graduated,
+            "latestReleasedAt": latest_released_at,
+            "latestPassedAt": latest_passed_at,
+            "releasedNoteIds": released_note_ids,
+            "releasedH2s": released_h2s,
+            "unreleasedH2s": unreleased_h2s,
+            "mnRoots": mn_roots,
+            "footnoteNoteIds": footnote_note_ids,
+        })
 
     active_topics.sort(key=export_sort_key)
     dormant_ids = sorted(set(dormant_ids))
@@ -3926,7 +3556,7 @@ def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, An
         "schemaVersion": 2,
         "releaseMinLevel": ANKI_RELEASE_MIN_LEVEL,
         "generatedAt": utc_now_iso(),
-        "sourceDeck": deck_path.name,
+        "sourceDeck": SOURCE_DECK_LABEL,
         "activeTopics": active_topics,
         "dormantTopicIds": dormant_ids,
     }
@@ -3940,20 +3570,24 @@ def cmd_export_priorities(vault: Path, args: argparse.Namespace) -> Dict[str, An
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", default=str(DEFAULT_VAULT), help="Obsidian vault root path.")
+    common.add_argument("--state-dir", default=None, help="Override ORCA_IR_QUEUE_STATE_DIR.")
     common.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
+
     write_common = argparse.ArgumentParser(add_help=False)
     write_common.add_argument("--vault", default=str(DEFAULT_VAULT), help="Obsidian vault root path.")
-    write_common.add_argument("--json", action="store_true", help="Print machine-readable JSON (always on for this command).")
+    write_common.add_argument("--state-dir", default=None, help="Override ORCA_IR_QUEUE_STATE_DIR.")
+    write_common.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     write_common.add_argument("--dry-run", action="store_true")
-    write_common.add_argument("--no-reload", action="store_true")
-    write_common.add_argument("--force-offline", action="store_true")
+    # Deprecated no-op flags retained for smooth backward compatibility with external callers.
+    write_common.add_argument("--no-reload", action="store_true", help=argparse.SUPPRESS)
+    write_common.add_argument("--force-offline", action="store_true", help=argparse.SUPPRESS)
 
     p = argparse.ArgumentParser(
-        description="Socratic tutoring state + Weave scheduling manager for 05_Study topics (v3)."
+        description="Socratic tutoring state + orca-ir-queue scheduling manager for 05_Study topics."
     )
     sub = p.add_subparsers(dest="command", required=True)
 
-    p_due = sub.add_parser("due", parents=[common], help="List due 05_Study points.")
+    p_due = sub.add_parser("due", parents=[common], help="List due 05_Study items.")
     p_due.add_argument("--include-dormant", action="store_true")
     p_due.add_argument("--as-of", help="Local date key YYYY-MM-DD (default: today).")
     p_due.add_argument("--limit", type=int, help="Cap the number of results.")
@@ -3961,10 +3595,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_queue = sub.add_parser(
         "queue",
         parents=[common],
-        help="Read-only unified rolling queue (默认专题.irdeck + 阅读指引精读.irdeck, dendrite every 3rd).",
+        help="Read-only unified rolling queue (study + guide, dendrite every 3rd).",
     )
     p_queue.add_argument("--today", help="Local date key YYYY-MM-DD (default: today).")
-    p_queue.add_argument("--deck", choices=("all", "study", "guide"), default="all", help="Filter source deck (default: all).")
+    p_queue.add_argument("--deck", choices=("all", "study", "guide"), default="all", help="Filter source kind (default: all).")
     p_queue.add_argument("--exclude", action="append", help="Comma-separated IDs (itemId/topicId/blockId/pointId) to exclude.")
     p_queue.add_argument("--limit", type=int, help="Optional cap (default: return all due items).")
 
@@ -3980,74 +3614,55 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--topic", required=True)
     p_init.add_argument("--force", action="store_true")
     p_init.add_argument("--triaged", action="store_true", help="Initialize with triaged=true (S2b).")
-    p_init.add_argument("--sync-weave", action="store_true", help="Also apply the initial schedule to the Weave point.")
+    p_init.add_argument("--sync-weave", action="store_true", help="Also upsert/update the initial schedule in orca-ir-queue.")
 
-    p_triage = sub.add_parser("triage", parents=[write_common], help="Mark topic triaged, defer/undefer H2s, sync Weave title.")
+    p_triage = sub.add_parser("triage", parents=[write_common], help="Mark topic triaged, defer/undefer H2s, sync queue title.")
     p_triage.add_argument("--topic", required=True)
     p_triage.add_argument("--defer", action="append", help="Comma-separated subskill IDs or exact H2 headings to defer.")
     p_triage.add_argument("--undefer", action="append", help="Comma-separated subskill IDs or exact H2 headings to undefer.")
 
-    p_record = sub.add_parser("record", parents=[write_common], help="Record a session and reschedule the Weave point.")
+    p_record = sub.add_parser("record", parents=[write_common], help="Record a session and update/reschedule in orca-ir-queue.")
     p_record.add_argument("--topic", required=True)
-    p_record.add_argument("--state-file", "--input", dest="state_file",
-                          help="Full state JSON or partial session update JSON.")
-    p_record.add_argument("--skipped", action="store_true",
-                          help="Skip this session without changing H2 levels (+2d).")
+    p_record.add_argument("--state-file", "--input", dest="state_file", help="Full state JSON or partial session update JSON.")
+    p_record.add_argument("--skipped", action="store_true", help="Skip this session via reschedule (+2d, increments deferCount).")
     p_record.add_argument("--triaged", action="store_true", help="Mark topic triaged=true.")
     p_record.add_argument("--defer", action="append", help="Comma-separated subskill IDs or exact H2 headings to defer.")
     p_record.add_argument("--undefer", action="append", help="Comma-separated subskill IDs or exact H2 headings to undefer.")
     p_record.add_argument("--focus", help="Focus subskill ID or exact H2 heading for S2 interval ladder.")
     p_record.add_argument("--today", help="Local date key YYYY-MM-DD (default: today).")
-    p_record.add_argument("--force-same-day", action="store_true",
-                          help="Bypass L0->L1 first-read cap and cross-day L4 guard.")
+    p_record.add_argument("--force-same-day", action="store_true", help="Bypass L0->L1 first-read cap and cross-day L4 guard.")
     p_record.add_argument("--schedule-date", help="Override next review date (YYYY-MM-DD).")
     p_record.add_argument("--interval-days", type=int)
     p_record.add_argument("--priority", type=int, help="Explicit business priority 1..10 (otherwise preserved/derived).")
-    p_record.add_argument("--require-s3", action="store_true",
-                          help="Keep the one-shot S3 stress stage even for a graduated topic.")
-    p_record.add_argument("--pick-first", action="store_true", help="Use the first point when duplicates exist.")
+    p_record.add_argument("--require-s3", action="store_true", help="Keep the one-shot S3 stress stage even for a graduated topic.")
+    p_record.add_argument("--pick-first", action="store_true", help="Use the first item when duplicates exist.")
 
-    p_batch = sub.add_parser("record-batch", parents=[write_common],
-                             help="Batch-record multiple topics (all-or-nothing preflight + single backup & reload).")
+    p_batch = sub.add_parser("record-batch", parents=[write_common], help="Batch-record multiple topics (atomic sync-batch).")
     p_batch.add_argument("--input", required=True, help="JSON file containing {\"entries\": [...]}.")
     p_batch.add_argument("--today", help="Local date key YYYY-MM-DD (default: today).")
-    p_batch.add_argument("--force-same-day", action="store_true",
-                         help="Bypass L0->L1 first-read cap and cross-day L4 guard.")
+    p_batch.add_argument("--force-same-day", action="store_true", help="Bypass L0->L1 first-read cap and cross-day L4 guard.")
 
-    p_graduate = sub.add_parser("graduate", parents=[write_common],
-                                help="Park a topic at 2099 graduation (stage S4, 常青已毕业).")
+    p_graduate = sub.add_parser("graduate", parents=[write_common], help="Graduate a topic (done --reason graduated).")
     p_graduate.add_argument("--topic", required=True)
 
-    p_sync = sub.add_parser("sync-h2", parents=[write_common],
-                            help="Append newly added Markdown H2s as L0 make-up subskills.")
+    p_sync = sub.add_parser("sync-h2", parents=[write_common], help="Append newly added Markdown H2s as L0 make-up subskills.")
     p_sync.add_argument("--topic", required=True)
 
-    p_prune = sub.add_parser("prune-stubs", parents=[write_common],
-                             help="Remove 状态: 雏形 chunk-entry points and rebuild the index.")
+    sub.add_parser("prune-stubs", parents=[write_common], help="Remove 状态: 雏形 study items from orca-ir-queue.")
 
-    p_setp = sub.add_parser("set-priority", parents=[write_common],
-                            help="Repair the business priority of one topic.")
+    p_setp = sub.add_parser("set-priority", parents=[write_common], help="Update the business priority of one topic.")
     p_setp.add_argument("--topic", required=True)
     prio_group = p_setp.add_mutually_exclusive_group(required=True)
     prio_group.add_argument("--priority", type=int, help="Explicit business priority 1..10.")
-    prio_group.add_argument("--auto", action="store_true",
-                            help="Reset to derive_business_priority().")
+    prio_group.add_argument("--auto", action="store_true", help="Reset to derive_business_priority().")
 
-    p_ded = sub.add_parser("dedupe", parents=[write_common], help="Remove duplicate chunk-entry points.")
+    sub.add_parser("dedupe", parents=[write_common], help="Remove duplicate study items sharing the same sourcePath.")
 
-    p_split = sub.add_parser(
-        "migrate-split",
-        parents=[write_common],
-        help="Migrate Socratic state and Weave points according to a split manifest.",
-    )
+    p_split = sub.add_parser("migrate-split", parents=[write_common], help="Migrate Socratic state and queue items per split manifest.")
     p_split.add_argument("--manifest", required=True, help="Path to split-manifest.json.")
     p_split.add_argument("--today", help="Local date key YYYY-MM-DD (default: today).")
 
-    p_exp = sub.add_parser(
-        "export-priorities",
-        parents=[common],
-        help="Read-only v2 export of 05_Study topic priorities for MN/Anki consumers.",
-    )
+    p_exp = sub.add_parser("export-priorities", parents=[common], help="Read-only v2 export of 05_Study topic priorities.")
     p_exp.add_argument("--output", help="Optional caller-specified JSON output path.")
     return p
 
@@ -4055,23 +3670,20 @@ def build_parser() -> argparse.ArgumentParser:
 def format_due_markdown(rep: Dict[str, Any]) -> str:
     lines = [
         f"# Socratic IR due list (as of {rep['asOf']})",
-        f"- 默认专题.irdeck active 05_Study points: `{rep['count']}`",
+        f"- `{rep['sourceDeck']}` active 05_Study items: `{rep['count']}`",
     ]
     for it in rep["items"]:
         mark = "DUE" if it["isDue"] else "queued"
         prio = it["priorityScore"] if it["priorityScore"] is not None else "-"
         soc = it["socraticState"]
-        if soc.get("initialized"):
-            soc_txt = f"L{soc.get('overallLevel')}/{soc.get('stage')}"
-        else:
-            soc_txt = "uninitialized"
+        soc_txt = f"L{soc.get('overallLevel')}/{soc.get('stage')}" if soc.get("initialized") else "uninitialized"
         dup = " [DUP]" if it["duplicate"] else ""
         lines.append(
             f"- [{mark}][P{prio}] `{it['topicId']}` {it['title'] or ''} — {it['path']}"
             f" (next={it['nextReviewAt']}, 状态={it['frontmatterStatus']}, Socratic={soc_txt}){dup}"
         )
     if rep["duplicates"]:
-        lines.append("- **Duplicate source.path groups (fix with `socratic_ir.py dedupe`)**:")
+        lines.append("- **Duplicate sourcePath groups (fix with `socratic_ir.py dedupe`)**:")
         for d in rep["duplicates"]:
             lines.append(f"  - `{d['path']}`: {', '.join(d['ids'])}")
     return "\n".join(lines)
@@ -4090,9 +3702,7 @@ def format_queue_markdown(rep: Dict[str, Any]) -> str:
         lines.append("- （当前无待推进到期项）")
     else:
         for it in rep["items"]:
-            slot_lbl = "[主线]" if it["slot"] == "main" else (
-                "[树突·顺延]" if it.get("dendriteFallback") else "[树突]"
-            )
+            slot_lbl = "[主线]" if it["slot"] == "main" else ("[树突·顺延]" if it.get("dendriteFallback") else "[树突]")
             prio = f"P{it['businessPriority']}"
             order = it.get("order")
             if it["kind"] == "study_s2":
@@ -4190,16 +3800,15 @@ def format_status_markdown(rep: Dict[str, Any]) -> str:
     ]
     for c in rep["h2Claims"]:
         lines.append(f"  - {c['id']}: {c['h2']}")
-    wv = rep["weave"]
-    if wv.get("present"):
-        sch = wv.get("schedule") or {}
+    q = rep["queue"]
+    if q.get("present"):
         lines.append(
-            f"- Weave 点: `{wv.get('pointId')}` (matches={wv.get('matchCount')}) "
-            f"status={sch.get('status')} P{sch.get('priorityScore')} "
-            f"interval={sch.get('intervalDays')}d next={sch.get('nextReviewAt')}"
+            f"- 队列项: `{q.get('itemId')}` (matches={q.get('matchCount')}) "
+            f"status={q.get('status')} P{q.get('priority')} "
+            f"interval={q.get('intervalDays')}d defer={q.get('deferCount')} next={q.get('nextReviewAt')}"
         )
     else:
-        lines.append("- Weave 点: 未在 `默认专题.irdeck` 中发现")
+        lines.append("- 队列项: 未在 `orca-ir-queue` 中发现")
     st = rep["state"]
     if st.get("initialized"):
         d = st["data"]
@@ -4240,65 +3849,66 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     vault = Path(args.vault).expanduser().resolve()
+    state_dir = resolve_state_dir(getattr(args, "state_dir", None))
     try:
         if args.command == "due":
-            rep = cmd_due(vault, args)
+            rep = cmd_due(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else format_due_markdown(rep))
             return 0
         if args.command == "queue":
-            rep = cmd_queue(vault, args)
+            rep = cmd_queue(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else format_queue_markdown(rep))
             return 0
         if args.command == "pick":
-            rep = cmd_pick(vault, args)
+            rep = cmd_pick(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else format_pick_markdown(rep))
             return 0
         if args.command == "status":
-            rep = cmd_status(vault, args)
+            rep = cmd_status(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else format_status_markdown(rep))
             return 0
         if args.command == "init":
-            rep = cmd_init(vault, args)
+            rep = cmd_init(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "triage":
-            rep = cmd_triage(vault, args)
+            rep = cmd_triage(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "record":
-            rep = cmd_record(vault, args)
+            rep = cmd_record(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "record-batch":
-            rep = cmd_record_batch(vault, args)
+            rep = cmd_record_batch(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "graduate":
-            rep = cmd_graduate(vault, args)
+            rep = cmd_graduate(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "sync-h2":
-            rep = cmd_sync_h2(vault, args)
+            rep = cmd_sync_h2(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "prune-stubs":
-            rep = cmd_prune_stubs(vault, args)
+            rep = cmd_prune_stubs(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "set-priority":
-            rep = cmd_set_priority(vault, args)
+            rep = cmd_set_priority(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "dedupe":
-            rep = cmd_dedupe(vault, args)
+            rep = cmd_dedupe(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "migrate-split":
-            rep = cmd_migrate_split(vault, args)
+            rep = cmd_migrate_split(vault, state_dir, args)
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return 0
         if args.command == "export-priorities":
-            rep = cmd_export_priorities(vault, args)
+            rep = cmd_export_priorities(vault, state_dir, args)
             if getattr(args, "output", None):
                 atomic_write_json(Path(args.output).expanduser(), rep)
             if args.json:

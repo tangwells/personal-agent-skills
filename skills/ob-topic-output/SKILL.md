@@ -19,7 +19,7 @@ argument-hint: "要输出、建雏形或增量更新的课题、项目或领域�
 1. **命名与 Frontmatter**：
    - 文件名固定采用 `S{YY}Q{n}_{xxx}.md`（按创建日期季度取 `05_Study/` 同前缀最大序号 `+1`），不因标题打磨改文件名。
    - Frontmatter 包含：`tags`（沿用现有 `Area/*`、`Project/*` 词表；**`tags` 是常青笔记归属领域与项目的唯一方式**；仅本周主动推进、配合活跃项目或准备进入 `ob-theme-review` 晋级的课题保留 `doing`，总量建议 ≤5–7 篇，`雏形` 默认不挂 `doing`）、`aliases`、`mn_roots`（可选 YAML 列表，存放绑定的 MarginNote 顶层根或子分支节点 UUID，供增量巡检脚本做一级硬绑定，不在正文显式暴露；机制/概念型课题建议绑定 1–3 个核心根，超过 5 个时提议拆分为框架总览 + 独立机制课题）、`mn_ignored`（可选 UUID 列表，记录经确认有意不入稿的 MN 卡片，避免永久报新卡）、`mn_cited_digest`（可选 12 位指纹，由增量巡检脚本生成并写回，用于捕捉已引卡原地修订与已引卡间新增关系，不存任何 MN 正文）、`mn_ack_edges`（可选，显式确认已处理的已引卡间冲突边 ID）、`split_waiver`（可选，高内聚闭环框架经主人豁免后免打扰，兼容单行 `"原因 (h2=5, chars=6483, 2026-12-27)"` 或 YAML 映射 `{reason, h2, chars, date}`；仅在 `h2_core < base_h2 + 2` 且 `body_chars < int(base_chars * 1.3)` 期间豁免，任一越界即自动重新唤醒）、`状态`（`雏形` | `生长中` | `常青`）、`创建`、`更新`（每次实质写入刷新为当日 `YYYY-MM-DD`；不使用 `结束时间`）。
-   - `publish` 与 Weave 分级门槛：严格保留已有笔记中的 `publish` 字段不动；新建 `05_Study/` 常青课题（含 `生长中` 与 `雏形`）**默认设为公开（`publish: true`）**，仅当涉及内部项目敏感细节或用户明确要求私有草稿时设为不公开（方案确认时顺带说明）；`雏形` 占位卡仍默认不主动加入 Weave 渐进阅读。
+   - `publish` 与队列分级门槛：严格保留已有笔记中的 `publish` 字段不动；新建 `05_Study/` 常青课题（含 `生长中` 与 `雏形`）**默认设为公开（`publish: true`）**，仅当涉及内部项目敏感细节或用户明确要求私有草稿时设为不公开（方案确认时顺带说明）；`雏形` 占位卡仍默认不主动加入 `orca-ir-queue` 渐进调度队列。
 2. **双层 API 标题**：
    - **H1 与 `aliases`**：核心术语型课题用简洁概念名（如 `# 过拟合`），论断/问题型课题用完整主张句或精准问题句；`aliases` 覆盖概念名、中英文常用名与核心句柄，供全库补全与同步脚本匹配。
    - **H2 主张句 API**：正文小节不加「一、二、三」编号，每个 H2 写成可独立成立的**完整陈述句/主张句**（证据未决时用精准问题句；**每条严格控制在 ≤28 字**，限定细节与参数下沉到正文首句），使其他笔记能直接通过 `[[S编号#主张句]]` 做节级引用且降低后续改名断链摩擦。**严禁为凑字数生造双字缩略词（如“时本”“选套”“双变量”）或晦涩新闻体**；若一条 H2 装不下两个限定并列，应拆分为两个 H2 或把限定细节下沉首句。写完后做「3 秒可引用自检」：在项目方案或日志中是否愿意直接用 `[[S编号#H2]]` 引用该句撑腰或提醒？
@@ -137,13 +137,13 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_topic_apply.py \
   - 调用 `~/.config/knowledge-qa/qa_verify.py` 校验 `qa-verdict.json` 的 Ed25519 签名、`stage == "topic_output"`、staged 原始字节 `artifactSha256` 精确匹配及公开稿 `publicRedactionChecked == true`；
   - 有效 `publish: true` 时强制校验 `~/.config/knowledge-qa/public-redact-terms.json` 零命中（词表缺失/损坏 fail-closed）；
   - 拦截无授权直接写 `状态: 常青`（需 `allow_evergreen` 回执）、大面积删段/删脚注（需 `allow_major_refactor` 回执）、新建疑似重复课题（需 `allow_duplicate_topic` 回执）、未在正文 `![[...]]` 实际引用的 `--image-approve` 图片（`UNREFERENCED_APPROVED_IMAGE`）以及无授权 `--no-digest` / `mn_cited_digest` 断线（需 `no_digest` / `allow_offline` 回执）；
-- **写前自动备份与落盘**：覆写已有 `05_Study/*.md` 前自动备份至 `<vault>/.obsidian/backups/ob-topic-output/<stem>-<timestamp>.md`（或 `--backup-dir`），记录 `backupPath`；随后提交获批图片至 `01_附件/image/`（`mn_<8位>_<contentId>.<ext>`，已有同名自动复用），写入暂存稿并继承已有笔记的 `weave-reading-id` 与未显式改动的 `publish` 字段；
+- **写前自动备份与落盘**：覆写已有 `05_Study/*.md` 前自动备份至 `<vault>/.obsidian/backups/ob-topic-output/<stem>-<timestamp>.md`（或 `--backup-dir`），记录 `backupPath`；随后提交获批图片至 `01_附件/image/`（`mn_<8位>_<contentId>.<ext>`，已有同名自动复用），写入暂存稿并继承已有笔记未显式改动的 `publish` 字段；
 - **写后回读与 Lint 硬阻断**：单次连 `mn-bridge` 计算并自动回写每篇最新 `mn_cited_digest`（失败无逃生回执直接 `exit 2`）；从磁盘回读核验 SHA-256 一致、严格 `状态 ∈ {雏形, 生长中, 常青}`、`H2 ≤28 字`、`生长中`/`常青` 必含有效 `marginnote4app://` 溯源与 `## 开放问题`、`07_Resource/术语/**/GLOSSARY.md` 中 `_Avoid_` 禁用词零命中、正文嵌套列表 4 空格/1 Tab 合规、纯 `05_Study/` 双链边界、脚注配对、图片附件存在、无顶部 `MarginNote 入口` 块、无正文行内 `marginnote4app://` 链接及 MN 失效引用；
 - **写后审计落账**：验收 `PASS` 后自动调用 `qa_verify.record_write_event(stage="topic_output", ...)` 追加写入统一台账 `write-events.jsonl`。
 
 若报告含阻塞项（退出码非 0），立即定点修复并重跑（含重新申请签章，若产物字节变化）直至 `PASS`。
 
-落盘回读 `PASS` 后，若本次增量新增或实质改写已有课题（尤其已毕业 `常青` 课题）的 H2 主张，立即提示/执行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py sync-h2 --topic <S编号>`，仅激活新增/改动 H2 补考（绝不重置已达标 H2 的 `level`/`passedAt`）；已毕业课题的 Weave 点会被重新激活至次日（`today+1d`）进入增量补考队列。
+落盘回读 `PASS` 后，若本次增量新增或实质改写已有课题（尤其已毕业 `常青` 课题）的 H2 主张，立即提示/执行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py sync-h2 --topic <S编号>`，仅激活新增/改动 H2 补考（绝不重置已达标 H2 的 `level`/`passedAt`）；已毕业课题在 `orca-ir-queue` 中的条目会被重新激活至次日（`today+1d`）进入增量补考队列。
 
 ### 写后自动发布（Digital Garden）
 
@@ -173,7 +173,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/publish_garden.py \
      python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_mn_sync_check.py --study-set 知识树 --compact --only-new-cards [--roots <UUID...>] [--tag doing]
      ```
    - 锁定目标课题后，用 `python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --delta-for <S编号> --compact --stage-images-dir <临时评审目录>` 一步拉取**仅未入稿新卡正文、新增/冲突关系及新卡候选图**（自动跳过已引旧卡与 `mn_ignored`，默认不重复打扰旧图；仅用户明确要求「全量补图」时才改用 `--root` 全量扫图）。
-2. **保护既有资产**：保留用户手写段落与已有脚注编号；若旧文件尚用 `开始时间`/`结束时间`，向用户提议一并迁移为 `状态`/`创建`/`更新`；每次实质更新刷新 `更新:` 日期，`ob_topic_apply.py` 会自动回写最新 `mn_cited_digest` 并保留 `weave-reading-id`/`publish`；经用户确认有意不入稿的新卡 UUID 可写入 `mn_ignored` 静默。
+2. **保护既有资产**：保留用户手写段落与已有脚注编号；若旧文件尚用 `开始时间`/`结束时间`，向用户提议一并迁移为 `状态`/`创建`/`更新`；每次实质更新刷新 `更新:` 日期，`ob_topic_apply.py` 会自动回写最新 `mn_cited_digest` 并保留 `publish`；经用户确认有意不入稿的新卡 UUID 可写入 `mn_ignored` 静默。
 3. **六类增量与重构处置**（`pro` 子代理输入包附 `现有课题全文 + diff.json + 库内关联索引`）：
    - **强化现结论**：将新证据融入对应 H2 散文并递增脚注；
    - **新增维度**：增补新的主张句 H2；

@@ -77,7 +77,7 @@ publish: true
         (self.vault / "01_附件" / "image" / "mn_bbbbbbbb_orphan.png").write_bytes(b"png")
         (self.vault / "01_附件" / "image" / "manual_diagram.png").write_bytes(b"png")
 
-        # Note 1: stub published & in weave, missing Area/*, stale doing, shared ROOT_1, broken links, footnote issues
+        # Note 1: stub published, missing Area/*, stale doing, shared ROOT_1, broken links, footnote issues
         (self.vault / "05_Study" / "S26Q4_001.md").write_text(
             f"""---
 tags:
@@ -90,7 +90,6 @@ mn_roots:
 创建: 2026-11-01
 更新: 2026-11-10
 publish: true
-weave-reading-id: tk-ir-1
 ---
 # 联合作业分析
 
@@ -144,7 +143,8 @@ mn_roots: [{ROOT_1}, {ROOT_2}, {ROOT_3}, {ROOT_4}, {ROOT_5}, {ROOT_6}]
         self.assertTrue(rep["summary"]["doing_overloaded"])
         self.assertEqual([x["stem"] for x in iss["missing_area_tag"]], ["S26Q4_001"])
         self.assertNotIn("stub_published", iss)
-        self.assertEqual([x["stem"] for x in iss["stub_in_weave"]], ["S26Q4_001"])
+        self.assertNotIn("stub_in_weave", iss)
+        self.assertNotIn("weave_count", rep["summary"])
         self.assertEqual([x["stem"] for x in iss["overwide_mn_roots"]], ["S26Q4_002"])
         self.assertEqual(len(iss["shared_mn_roots"]), 1)
         self.assertEqual(iss["shared_mn_roots"][0]["studies"], ["S26Q4_001", "S26Q4_002"])

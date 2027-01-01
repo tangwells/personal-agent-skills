@@ -1029,7 +1029,7 @@ def upsert_scalar_fm_field(
 
 
 def preserve_existing_fields(staged_text: str, existing_text: str) -> Tuple[str, List[str]]:
-    """Preserve weave-reading-id and publish from existing note if omitted in staged draft."""
+    """Preserve publish from existing note if omitted in staged draft."""
     preserved: List[str] = []
     ex_fm, _, _ = split_frontmatter_lines(existing_text)
     st_fm, _, _ = split_frontmatter_lines(staged_text)
@@ -1039,7 +1039,6 @@ def preserve_existing_fields(staged_text: str, existing_text: str) -> Tuple[str,
     out = staged_text
     for field, anchors in (
         ("publish", ("更新", "创建", "状态")),
-        ("weave-reading-id", ("publish", "更新", "创建")),
     ):
         ex_val = extract_scalar_fm_field(ex_fm, field)
         st_val = extract_scalar_fm_field(st_fm, field)

@@ -33,7 +33,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
     ├── 衔接式阅读指引（问题↔知识，07_Resource/Personal）：ob-reading-guide（`guide_format: bridge`；无书单/未命中时三源盘点 + deep-research 补缺）
     ├── 常青课题综合（05_Study）：ob-topic-output（雏形 → 生长中 → 常青；含膨胀诊断 ob_study_lint.py --only bloat 与受控拆分 split-sop.md）
     ├── 闭卷掌握度训练（外部）：socratic-tutor（仅限 05_Study/ 课题；每日与阅读指引精读共入「今日增量学习」全排期滚动交替队列：S2a 分拣初读 / S2b 读问交替，跨天 L4，全量通关；含无感神经复习与毕业退场）
-    ├── 主题思辨与涌现（开卷压力测试/Weave/晋级常青）：ob-theme-review
+    ├── 主题思辨与涌现（开卷压力测试/orca-ir-queue/晋级常青）：ob-theme-review
     ├── 假设验证（08_假设）：ob-hypothesis（结案沉淀 MN 并回流课题）
     ├── Area 活基线巡检与签核（03_Area）：ob-area-audit（周/月/季只读巡检、回写拦截与熔断）
     ├── 新问题 / 项目闪念（06_日志）：ob-capture-spark（对齐两级术语库）
@@ -59,8 +59,8 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 | MarginNote 连接、授权或底层能力读取失败 | `mn-bridge` | 在连接层完成诊断，不绕过运行时规程 |
 | 刚完成 MN 生长查影响面，或要把已连接知识写成/增量重构 `05_Study/` 课题 | `ob-topic-output`（写文/重构**新开会话**；纯同步检查可 `Continue`） | 跑完 `ob_mn_sync_check.py` 或交付合规课题（首次合入转 `生长中`） |
 | `05_Study/` 课题膨胀（核心 H2≥5 或正文≥7000 字）或需受控拆分迁链 | `ob-topic-output`（按 `ob-topic-output/references/split-sop.md`；**新开会话**） | `ob_study_lint.py`（`--only bloat`） + 蓝图拍板 → 质检盲审签章 → `ob_topic_apply.py`（`--split-manifest`） + `socratic_ir.py`（`migrate-split`） |
-| 课题 `生长中` 但待首次分拣初读，或闭卷讲不清/不会推演（S2a/S2b） | `socratic-tutor`（**每天新开「今日增量学习」会话**；`socratic_ir.py`（`queue`）合并扫描 `默认专题.irdeck` 与 `阅读指引精读.irdeck` 全量到期项滚动交替推进，取消 3 篇硬上限；静默加载 OB 双链 + MN 1 跳节点） | 滚动交替（每 2 条高优主线插 1 条树突保鲜槽；点评完无缝直出下一棒，课题单棒按掌握信号自然收口并允许开卷多轮聊透，需 `@MN与Anki负责人` 裁原文时异步派出不阻塞）；**显式说「结束 / 收工 / 写入」才批量落盘**（`record-batch` + 必要时 `ir_points.py`（`sync-batch --no-reload`））；单 H2 达 `L1`（且非 `deferred`）即并行解锁对应 Anki 新卡前排资格，跨天无提示达 `L4`，全量通关（含 `deferred`）转 S3，晋级 `常青` 后 `graduate` 退场 |
-| Weave 推回旧课题跨课题/项目碰撞、扫描休眠资产，或压测 ≥L4 课题晋级 `常青` | `ob-theme-review`（**新开会话**） | 完成开卷思辨与增量分流；经 ≥2 轮独立对抗追问可拍板晋级 `常青` |
+| 课题 `生长中` 但待首次分拣初读，或闭卷讲不清/不会推演（S2a/S2b） | `socratic-tutor`（**每天新开「今日增量学习」会话**；`socratic_ir.py`（`queue`）经 `orca-ir-queue` CLI 合并扫描 `study` 与 `guide` 全量到期项滚动交替推进，取消 3 篇硬上限；静默加载 OB 双链 + MN 1 跳节点） | 滚动交替（每 2 条高优主线插 1 条树突保鲜槽；点评完无缝直出下一棒，课题单棒按掌握信号自然收口并允许开卷多轮聊透，需 `@MN与Anki负责人` 裁原文时异步派出不阻塞）；**显式说「结束 / 收工 / 写入」才批量落盘**（`record-batch` + 必要时 `ir_points.py`（`sync-batch`））；单 H2 达 `L1`（且非 `deferred`）即并行解锁对应 Anki 新卡前排资格，跨天无提示达 `L4`，全量通关（含 `deferred`）转 S3，晋级 `常青` 后 `graduate`（`done --reason graduated`）退场 |
+| `orca-ir-queue` 推回旧课题跨课题/项目碰撞、扫描休眠资产，或压测 ≥L4 课题晋级 `常青` | `ob-theme-review`（**新开会话**） | 完成开卷思辨与增量分流；经 ≥2 轮独立对抗追问可拍板晋级 `常青` |
 | 有待证伪判断需立假设卡、挑战判定标准、补证据或结案回流 | `ob-hypothesis` | 完成晋升/挑战/证据或结案沉淀（MN + 关联课题） |
 | 例行周/月/季 Area 活基线巡检、排查回写拦截/依赖断链，或对 Area 签核/熔断 | `ob-area-audit` | 输出绿灯静音简报，获批签核/豁免/归档均经预览确认与回读 |
 | 出现值得保留的新问题、项目判断或待研究方向 | `ob-capture-spark` | 闪念写入当日日志（领域/项目闪念对齐两级术语库）并明确下一站 |
@@ -81,8 +81,8 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 
 给出一站后即停止，不自动串跑整条链路；所有写入遵循目标 skill 的确认边界。
 
-- **口语“下一个待处理阅读点”默认口径**：当用户询问“下一个待处理的阅读点是啥”或类似口语化问题时，默认扫描双 `.irdeck`（`默认专题.irdeck` + `阅读指引精读.irdeck`），按本地时间（UTC+8）筛选截至今日及之前到期的活跃项（排除 `done` 与 `2099` 休眠项），按 `(优先级降序, 到期时间升序)` 直接返回榜首那一条（若跨日临近有更高优先级项即将到期，附一句提示）。
-- **拆书早触发并行反哺**：`mn-dissect` 经 `知识质检官` 签章落库后，不等下游 `mn-distill` 完成，即刻并行回传深链触发 `ob-reading-guide` 反哺、`.irdeck` 归档与精简候选 `05_Study/` 课题清单。
+- **口语“下一个待处理阅读点”默认口径**：当用户询问“下一个待处理的阅读点是啥”或类似口语化问题时，默认经 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py`（`queue`，底层调用 `orca-ir-queue` CLI）合并扫描 `study` 与 `guide` 条目，按本地时间（UTC+8）筛选截至今日及之前到期的活跃项（排除 `done`/`suspended` 与远期休眠项），按 `(优先级降序, 到期时间升序)` 直接返回榜首那一条（若跨日临近有更高优先级项即将到期，附一句提示）。
+- **拆书早触发并行反哺**：`mn-dissect` 经 `知识质检官` 签章落库后，不等下游 `mn-distill` 完成，即刻并行回传深链触发 `ob-reading-guide` 反哺、`orca-ir-queue` 归档与精简候选 `05_Study/` 课题清单。
 
 ## 模型推荐与治理分层
 
@@ -134,7 +134,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 ```text
 5 分钟初读门禁确认（收集 1–3 句直觉与跳过边界）
     └── Stage 1: mn-dissect（长章节硬切 12–15 页/子单，共享 outline-plan.json + createdSkeleton，串行 = 1）
-            ├── 并行分支 A（全切片完工即刻触发）──▶ ob-reading-guide（全自动增量反哺深链 + Weave 归档/顺延底座）
+            ├── 并行分支 A（全切片完工即刻触发）──▶ ob-reading-guide（全自动增量反哺深链 + orca-ir-queue 归档/顺延底座）
             └── 主线接力 B（按 Topic 切 3–8 张 L3/批）──▶ Stage 2: mn-distill（并发 ≤ 2）
                                                                 └── Stage 3: mn-zettelkasten（锁定 15–20 张/单书 batch-manifest.json
                                                                     + 学科标签分区 moc-roots-scoped.md + batchManifestSha256 入签章）
