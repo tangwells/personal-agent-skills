@@ -127,7 +127,7 @@
 - **事后免疫（日检 + 周抽 + 财务联动）**：
   - 每日 09:00 联动运行 `qa_reconcile.py`（0-Token 交叉核验 MN 变更与镜像 Git diff 对账 `qa-ledger.jsonl` / `write-events.jsonl`），检出裸写或逃生阀立即告警；
   - 每周一 09:00 由 `知识质检官`（Neon High）随机盲抽上周 **10%** 全自动直写产物输出良率周报，呈报主人并同步抄送 **`财务主管`**。
-- **模型分层口径**：L0 确定性脚本（0 Token，编写维护交 **Gemini Helium**，常规默认 **`medium`**，仅复杂排障或高难重构按需升 `high`，严禁 `xhigh`）；L1 本地免费 `glm-ocr`；L2 常规盲审 `知识质检官` 用 **Gemini Neon Medium**；L3 高危/二审/脱敏专检/周度 10% 抽检升级 **Gemini Neon High**。
+- **模型分层口径**：L0 确定性脚本保持 0 Token；L2 执行类工作（代码实现、单测、脚本编写、重构、仓库级检索排查）默认 **Codex `deepseek-flash`**（`--agent codex --model deepseek-flash --effort high`，严禁 `deepseek-v4-pro`）；同一工程切片或知识 Ticket 的 `deepseek-flash` R1 若被判黄灯，R2 修复自动回退 **`Gemini Helium (Medium)`** 一次修过；L1 本地免费 `glm-ocr`；`知识质检官`/`工程质检官`、L1 高阶架构决策、L4 视觉设计与知识强协议终审均保留 **Gemini Neon**（常规盲审 Medium，高危/二审/脱敏专检/周度 10% 抽检及既有升档触发器用 High），严禁 `xhigh`。
 - **子代理 ≤30 步硬切片红线**：任何自执行或派发给 Antigravity Worker / 子代理的批处理任务，**单个 subagent 严禁超过 30 步**；大批量课题拆分、增量阅读批处理或批量整理任务必须按章节或每 **10–15 条** 拆分为独立短批次，并只传入最小化精简上下文。
 - **技能脚本受控落盘（`engineering-qa` 强门禁）**：`ask-knowledge/scripts`、`ob-glossary/scripts` 等被 `~/.config/engineering-qa/skill-baseline.json` 纳管的技能脚本归口 `engineering-qa` 管辖；每次修改均须送 **`工程质检官`** 签章并通过 `eng_qa_gate.py verify-skill-apply --update-baseline` 原子落盘并刷新基线，严禁直接裸改。涉及日期/时间/跨天判定的脚本（如 `socratic_ir.py` / `test_socratic_ir.py`）在修改、TDD 或送审前须先在本地 0-Token 自检：① 固定三时区测试复验（默认时区 + `TZ=UTC` + `TZ=America/New_York`）；② 自跑 `python3 ~/.config/engineering-qa/eng_test_audit.py` 清零机械缺陷与 `SELF_REFERENTIAL_ORACLE`（严禁测试调用被测生产函数计算期望值）。
 
@@ -145,7 +145,7 @@
   ```
 - **统一标题前缀**：生产接力使用 `[<jobId>/<ticketId>] <阶段简述>`；质检送审使用 `[QA/<jobId>/<ticketId>/R<1|2>] <stage>`。
 - **质检盲审净窗输入**：只投递一手原始证据路径、待审产物路径、L0 校验报告与阶段 Rubric，严禁携带作者起草推理或上一轮审阅对话。
-- **生产方 R2 返工净窗输入**：当质检返回 `verdict: "REWORK"` 时，调用 `job_runner.py rework` 派生 `round: 2` 返工任务并以 `--chat new` 唤醒——**仅喂「一手原始证据路径 + 第 1 轮草稿路径 + 逐条 `blockingIssues[]`」**，彻底切断第 1 轮推理锚定；返工修完重跑 L0 后同样以 `--chat new` 送质检官 `round: 2`（自动升 Neon High）；若第 2 轮仍未过，由 `job_runner.py rework` 自动升级 `blocked_red`（`MAX_REWORK_ROUNDS_EXCEEDED`）。
+- **生产方 R2 返工净窗输入**：当质检返回 `verdict: "REWORK"` 时，调用 `job_runner.py rework` 派生 `round: 2` 返工任务并以 `--chat new` 唤醒——同一知识 Ticket 若 R1 由 `deepseek-flash` 执行，R2 修复自动回退 `Gemini Helium (Medium)` 一次修过；**仅喂「一手原始证据路径 + 第 1 轮草稿路径 + 逐条 `blockingIssues[]`」**，彻底切断第 1 轮推理锚定；返工修完重跑 L0 后同样以 `--chat new` 送质检官 `round: 2`（质检官保留 Gemini Neon，既有高危/黄灯复审升 High）；若第 2 轮仍未过，由 `job_runner.py rework` 自动升级 `blocked_red`（`MAX_REWORK_ROUNDS_EXCEEDED`）。
 
 ### 6.2 Job 生命周期、并发锁与自动清理
 

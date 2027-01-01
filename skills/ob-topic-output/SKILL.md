@@ -106,7 +106,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py --delta
 
 ### 算力分流
 
-新建 `雏形` 卡或轻量修订由主对话直接执行；若主对话运行在轻量/中档模型且需新写或重构综合论证，可委派高推理档只读子代理起草方案与散文（脚本与确定性校验工具的编写维护属于 L2 开发任务，统一委派 **Gemini Helium** 执行——**常规默认 `medium` 档，仅复杂排障或高难重构按需升 `high`，严禁 `xhigh`**；**单个 subagent 不得超过 30 步**，大批量课题拆分或批量整理须按章节或每 10–15 条拆分为独立短批次并精简输入上下文；详见 `~/.gemini/config/skills/ob-topic-output/references/delegation.md`）。
+新建 `雏形` 卡或轻量修订由主对话直接执行；若主对话运行在轻量/中档模型且需新写或重构综合论证，可委派高推理档只读子代理起草方案与散文（脚本与确定性校验工具的编写维护属于 L2 开发任务，默认委派 **Codex `deepseek-flash`**：`--agent codex --model deepseek-flash --effort high`，严禁 `deepseek-v4-pro` 与 `xhigh`；同一知识 Ticket 的 R1 若被判黄灯，R2 修复自动回退 **`Gemini Helium (Medium)`** 一次修过；**单个 subagent 不得超过 30 步**，大批量课题拆分或批量整理须按章节或每 10–15 条拆分为独立短批次并精简输入上下文；详见 `~/.gemini/config/skills/ob-topic-output/references/delegation.md`）。
 
 ## 4. 一步验签落盘、机械回读验收与自动发布
 

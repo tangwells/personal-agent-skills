@@ -89,36 +89,36 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 主对话模型由用户在界面选择，仅在当前模型不满足且无子代理分流时建议切换（与 `skill-graph.json` 对齐）；**四层模型与去人工评审治理标准**：
 - **L0 确定性脚本**：机械校验 / 验签 / 台账对账，纯 Python/Shell 脚本（**0 Token**）。
 - **L1 专用 OCR**：本地免费 Ollama `GLM-OCR`。
-- **L2 全部执行类工作**：脚本编写调试、`SKILL.md` 批量改造、HTML UI、本地工具链排障与脚本化执行任务统一用 **Gemini Helium**（`--agent antigravity` / Helium 子代理；**常规默认统一 `medium` 档，仅遇复杂排障或高难重构才按需升 `high`，严禁 `xhigh`**；**停用 Codex DeepSeek**）。
-- **L3 规划、综合与盲审**：路由规划、阅读指引设计、常青课题综合、苏格拉底教学与 `知识质检官` 隔离盲审统一用 **Gemini Neon**（日常 **Medium**；高危动作 / 深度思辨 / 黄灯第 2 轮复审 / 公网脱敏专检 / 周一 10% 抽检升级 **High**）。
+- **L2 全部执行类工作**：代码实现、单测、脚本编写调试、`SKILL.md` 批量改造、HTML UI、重构、仓库级检索排查与本地工具链排障默认改派 **Codex `deepseek-flash`**（**DeepSeek-V4.1-Flash**，`--agent codex --model deepseek-flash --effort high`；**严禁 `deepseek-v4-pro`**，**`xhigh` 禁用**）。同一工程切片或知识 Ticket 的 R1 若被判黄灯打回，R2 修复必须自动回退 **`Gemini Helium (Medium)`** 一次修过，不得让 `deepseek-flash` 反复拉扯。
+- **L3 规划、综合与盲审**：路由规划、阅读指引设计、常青课题综合、苏格拉底教学、L1 架构规划/单向门 ADR/编排决策、L4 前端 0→1 视觉设计、知识强协议终审与 `知识质检官` 隔离盲审保留 **Gemini Neon**（日常 **Medium**；高危动作 / 深度思辨 / 黄灯第 2 轮复审 / 公网脱敏专检 / 周一 10% 抽检升级 **High**），维持跨模型族异构盲审。
 
 | Skill | 主对话推荐 | 思考等级 | 子代理分流 |
 | --- | --- | --- | --- |
 | `ask-knowledge` | Gemini Neon | 低–中 | 无 |
-| `mn-bridge` | Gemini Helium | 低 | 无，脚本诊断执行 |
+| `mn-bridge` | Codex DeepSeek Flash | 高（High） | 无，脚本诊断执行 |
 | `mn-dissect` | Gemini Neon（`MN与Anki负责人`） | 中–高 | 下游按 Topic 派子代理跑 `mn-distill`；写前必经 `知识质检官` 签章 |
 | `mn-distill` | Gemini Neon | 中–高 | 写前必经 `知识质检官` 签章 |
-| `mn-card-diagnose` | Gemini Neon（诊断/拍板）/ Helium（脚本查询） | 中 | 主人拍板后交 `知识质检官` 轻量终审签章；删卡联动 OB 失效脚注修补 |
+| `mn-card-diagnose` | Gemini Neon（诊断/拍板）/ Codex DeepSeek Flash（脚本查询） | 中 / 高 | 主人拍板后交 `知识质检官` 轻量终审签章；删卡联动 OB 失效脚注修补 |
 | `mn-zettelkasten` | Gemini Neon | 中 | 写前必经 `知识质检官` 签章 |
-| `mn-audit` | Gemini Neon（语义改写）/ Helium（脚本扫描） | 中 | 阶段 3 按批委派 Neon |
-| `mn-review-collect` | Gemini Helium | 低–中 | 无，脚本化执行 |
-| `mn-anki-reconcile` | Gemini Helium | 低–中 | 无，脚本化对账执行 |
+| `mn-audit` | Gemini Neon（语义改写）/ Codex DeepSeek Flash（脚本扫描） | 中 / 高 | 阶段 3 按批委派 Neon |
+| `mn-review-collect` | Codex DeepSeek Flash | 高（High） | 无，脚本化执行 |
+| `mn-anki-reconcile` | Codex DeepSeek Flash | 高（High） | 无，脚本化对账执行 |
 | `ob-capture-spark` | Gemini Neon | 低–中 | 无 |
 | `ob-spark-zettelkasten` | Gemini Neon | 中 | 无，知识管理主管承接只读归树建议 |
 | `ob-hypothesis` | Gemini Neon | 中 | 无 |
-| `ob-reading-guide` | Gemini Helium（检索/校验）/ Neon（建/重构） | 低 / 中–高 | 前置选材委派 `deep-research` |
-| `ob-topic-output` | Gemini Neon | 中–高 | 写前/发布前必经 `知识质检官` 签章；脚本维护交 **Gemini Helium** |
+| `ob-reading-guide` | Codex DeepSeek Flash（检索/校验）/ Neon（建/重构） | 高 / 中–高 | 前置选材委派 `deep-research` |
+| `ob-topic-output` | Gemini Neon | 中–高 | 写前/发布前必经 `知识质检官` 签章；脚本维护交 **Codex DeepSeek Flash** |
 | `ob-theme-review` | Gemini Neon | 中–高 | 无，主对话多轮思辨（深度对撞升 High） |
 | `ob-glossary` | Gemini Neon | 中 | 无，脚本查验、主对话质询 |
-| `ob-area-audit` | Gemini Helium（脚本巡检）/ Neon（跨领域复核与签核建议） | 低–中 | 无，脚本扫描、主对话复核 |
+| `ob-area-audit` | Codex DeepSeek Flash（脚本巡检）/ Neon（跨领域复核与签核建议） | 高 / 中–高 | 无，脚本扫描、主对话复核 |
 | `in-your-own-words` | Gemini Neon | 低–中 | 无，只读线性复述与停等 |
 | `grilling` | Gemini Neon | 中–高 | 无，主对话多轮质询 |
 | `socratic-tutor` | Gemini Neon | 中–高 | 无，主对话多轮诊断与追问 |
 | `deep-research` | Gemini Neon | 中–高 | 并行 `research` / `browser` 子代理 |
 
-- **默认组合**：规划、路由、写作、苏格拉底教学与质检盲审常驻 **Gemini Neon**（日常 Medium，高危/深度思辨/二审/公网脱敏/周抽升 High）；全部执行类与脚本维护工作统一派给 **Gemini Helium**（默认 **`medium`**，仅复杂排障/高难重构按需升 `high`，严禁 `xhigh`；停用 Codex DeepSeek）。
+- **默认组合**：规划、路由、写作、苏格拉底教学与质检盲审常驻 **Gemini Neon**（日常 Medium，高危/深度思辨/二审/公网脱敏/周抽升 High）；L2 执行类与脚本维护工作默认派给 **Codex `deepseek-flash`（High）**，严禁 `deepseek-v4-pro`；同一工程切片或知识 Ticket 的 `deepseek-flash` R1 黄灯后，R2 自动回退 **`Gemini Helium (Medium)`** 一次修过，严禁 `xhigh`。
 - **子代理硬切片上限**：**单个 subagent 不得超过 30 步**；大批量课题拆分、增量阅读批处理或批量整理任务必须按章节或每 **10–15 条** 拆分为独立短批次、精简输入上下文，严禁把多批大任务塞进单个长跑子代理。
-- **档位说明**：思考等级仅对主对话生效；常规执行与确定性脚本分别固定在 Helium（默认 `medium`）/ 0-Token L0 层，避免用高推理档跑机械任务，也不再用轻量档承担跨命题综合或盲审签章。
+- **档位说明**：主对话思考等级与执行 Worker 模型分列；L2 默认 Codex `deepseek-flash`（`high`），仅 R1 黄灯熔断后的 R2 修复回退 Gemini Helium（`medium`）；确定性脚本仍由 0-Token L0 层承载，跨命题综合与盲审签章继续由 Gemini Neon 承担。
 
 ## 全链路去人工评审与防绕过治理（签章放行）
 

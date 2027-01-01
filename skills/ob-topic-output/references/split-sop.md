@@ -132,7 +132,7 @@ python3 ~/.gemini/config/skills/ob-topic-output/scripts/ob_study_lint.py \
 严格按以下顺序推进，不得跳步：
 
 1. **拍镜快照**：调用 `obsidian-mirror` 技能（`sync_mirror.sh`）拍摄单向镜像快照，留作灾备基线。
-2. **暂存拆写与清单**：将 `sourceTopic` 与全部 `targetTopics` 的完整草稿一次性写入 `<artifact dir>/scratch/staged/<S编号>.md`，同步落盘 `split-manifest.json`（确认正文 `H2 ≤ 28 字`、4 空格嵌套列表、无未授权 `常青`、图片复用 `01_附件/image/`）。若涉及大批量多篇课题拆分或批量整理且需委派子代理，严守 **单个 subagent ≤ 30 步** 硬上限——按章节/子篇或每 10–15 条拆分为独立短批次、精简输入上下文；L2 脚本/批量辅助任务调用 **Gemini Helium** 时默认 **`medium`** 档（仅复杂排障/高难重构按需升 `high`，严禁 `xhigh`）。
+2. **暂存拆写与清单**：将 `sourceTopic` 与全部 `targetTopics` 的完整草稿一次性写入 `<artifact dir>/scratch/staged/<S编号>.md`，同步落盘 `split-manifest.json`（确认正文 `H2 ≤ 28 字`、4 空格嵌套列表、无未授权 `常青`、图片复用 `01_附件/image/`）。若涉及大批量多篇课题拆分或批量整理且需委派子代理，严守 **单个 subagent ≤ 30 步** 硬上限——按章节/子篇或每 10–15 条拆分为独立短批次、精简输入上下文；L2 脚本/批量辅助任务默认调用 **Codex `deepseek-flash`**（`--agent codex --model deepseek-flash --effort high`，严禁 `deepseek-v4-pro` 与 `xhigh`）；同一知识 Ticket 的 R1 黄灯后，R2 修复自动回退 **`Gemini Helium (Medium)`** 一次修过。
 3. **交 `知识质检官` 隔离盲审与签章**：以 `--chat new` 净窗提交暂存稿（含 `staged_sha256`）、`split-manifest.json`（计算 `splitManifestSha256`）、批准蓝图与 MN 证据包（含 `publish: true` 篇自动升 **Neon High** 做公网脱敏专检）。多篇拆分必须为每个目标课题分别签发 `<stem>.qa-verdict.json` + `.sig`（目录形式传给 `--qa-verdict <dir>`），且**每份 verdict 均须绑定**：
     - `artifactSha256 == staged_sha256`
     - `packetSha256 == splitManifestSha256`（由 `ob_topic_apply.py` 通过 `expected_packet_sha256` 强制校验，防止签章后篡改 `split-manifest.json`）
