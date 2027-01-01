@@ -28,6 +28,7 @@
         { "to": "ob-theme-review", "context": "new_session" },
         { "to": "ob-glossary", "context": "continue" },
         { "to": "ob-area-audit", "context": "continue" },
+        { "to": "lean-code-audit", "context": "continue" },
         { "to": "in-your-own-words", "context": "continue" },
         { "to": "grilling", "context": "continue" },
         { "to": "socratic-tutor", "context": "new_session" },
@@ -36,6 +37,20 @@
       "model_tier": {
         "primary": "Gemini 4 Hydrogen",
         "thinking": "low",
+        "subagent": "none"
+      }
+    },
+    {
+      "id": "lean-code-audit",
+      "source": "repo",
+      "layer": "ob-governance",
+      "invocation": "user",
+      "writes": [],
+      "owns_specs": [],
+      "handoffs": [],
+      "model_tier": {
+        "primary": "Codex DeepSeek Flash (evidence scan) / Gemini Neon (risk review)",
+        "thinking": "high / medium-high",
         "subagent": "none"
       }
     },

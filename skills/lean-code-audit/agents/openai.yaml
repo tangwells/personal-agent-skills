@@ -1,0 +1,5 @@
+interface:
+  display_name: "按需瘦身审计"
+  short_description: "按需只读审计死代码、重复实现、空壳抽象与冗余依赖，输出可落地行动清单"
+policy:
+  allow_implicit_invocation: false

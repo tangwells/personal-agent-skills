@@ -37,6 +37,7 @@ run_step "check_skills.py --ci (TZ=UTC)" env TZ=UTC python3 check_skills.py --ci
 run_step "check_skills.py --ci (TZ=America/New_York)" env TZ=America/New_York python3 check_skills.py --ci
 run_step "unittest test_check_skills.py" python3 -m unittest test_check_skills.py
 run_step "unittest tests/test_team_rules_ssot.py" python3 -m unittest tests/test_team_rules_ssot.py
+run_step "unittest tests/test_lean_audit_and_review_template.py" python3 -B -m unittest tests/test_lean_audit_and_review_template.py
 
 if [[ ${#FAILED[@]} -gt 0 ]]; then
   {

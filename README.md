@@ -1,11 +1,12 @@
 # Personal Agent Skills
 
-Personal collection of Obsidian (`ob-*`), routing (`ask-knowledge`), and alignment (`in-your-own-words`) skills.
+Personal collection of Obsidian (`ob-*`), routing (`ask-knowledge`), alignment (`in-your-own-words`), and on-demand codebase slimming (`lean-code-audit`) skills.
 
 ## Included skills
 
 - `ask-knowledge`
 - `in-your-own-words`
+- `lean-code-audit`
 - `ob-area-audit`
 - `ob-capture-spark`
 - `ob-glossary`
@@ -25,6 +26,7 @@ Before creating or editing any skill in this repository, consult the authoring p
 - **[`skill-graph.json`](skill-graph.json)**: Global topology & contract registry for repo skills and embedded external nodes (`source`, `layer`, `invocation`, `writes`, `owns_specs`, `handoffs`, `model_tier`).
 - **[`governance/TEAM_RULES_SSOT.md`](governance/TEAM_RULES_SSOT.md)**: Single source of truth for shared team-wide rules (`TR-001`–`TR-005`) across all 11 Bots.
 - **[`governance/RULE_ROUTING_TABLE.json`](governance/RULE_ROUTING_TABLE.json)**: Machine- and human-readable routing table (schema v1, Python stdlib only) mapping rule anchors, 11 Bot roles, memory pointer template, and dedup keywords for weekly read-only memory audits.
+- **[`governance/REVIEW_TEMPLATE.md`](governance/REVIEW_TEMPLATE.md)**: Compact child-repository `REVIEW.md` template enforcing minimal surgical changes, stdlib/helper reuse, and safety guardrails.
 - **[`templates/skill/`](templates/skill/)**: Starter templates (`SKILL.md` and `agents/openai.yaml`) aligned with the 5-section skeleton and 3-way invocation contract.
 
 ## Local layout
