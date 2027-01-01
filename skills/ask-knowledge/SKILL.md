@@ -32,7 +32,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 复用与治理（Obsidian + 外部节点）
     ├── 衔接式阅读指引（问题↔知识，07_Resource/Personal）：ob-reading-guide（`guide_format: bridge`；无书单/未命中时三源盘点 + deep-research 补缺）
     ├── 常青课题综合（05_Study）：ob-topic-output（雏形 → 生长中 → 常青；含膨胀诊断 ob_study_lint.py --only bloat 与受控拆分 split-sop.md）
-    ├── 闭卷掌握度训练（外部）：socratic-tutor（仅限 05_Study/ 课题；每日与阅读指引精读共入「今日增量学习」全排期滚动交替队列：S2a 分拣初读 / S2b 读问交替，跨天 L4，全量通关；含无感神经复习与毕业退场）
+    ├── 闭卷掌握度训练（外部）：socratic-tutor（仅限 05_Study/ 课题；每日与阅读指引精读共入「今日增量学习」全排期滚动交替队列：S2a 免分拣以问代讲 / S2b 以问代讲与闭卷交替 + 间隔回马枪，跨天 L4，全量通关；含无感神经复习与毕业退场）
     ├── 主题思辨与涌现（开卷压力测试/orca-ir-queue/晋级常青）：ob-theme-review
     ├── 假设验证（08_假设）：ob-hypothesis（结案沉淀 MN 并回流课题）
     ├── Area 活基线巡检与签核（03_Area）：ob-area-audit（周/月/季只读巡检、回写拦截与熔断）
@@ -59,7 +59,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 | MarginNote 连接、授权或底层能力读取失败 | `mn-bridge` | 在连接层完成诊断，不绕过运行时规程 |
 | 刚完成 MN 生长查影响面，或要把已连接知识写成/增量重构 `05_Study/` 课题 | `ob-topic-output`（写文/重构**新开会话**；纯同步检查可 `Continue`） | 跑完 `ob_mn_sync_check.py` 或交付合规课题（首次合入转 `生长中`） |
 | `05_Study/` 课题膨胀（核心 H2≥5 或正文≥7000 字）或需受控拆分迁链 | `ob-topic-output`（按 `ob-topic-output/references/split-sop.md`；**新开会话**） | `ob_study_lint.py`（`--only bloat`） + 蓝图拍板 → 质检盲审签章 → `ob_topic_apply.py`（`--split-manifest`） + `socratic_ir.py`（`migrate-split`） |
-| 课题 `生长中` 但待首次分拣初读，或闭卷讲不清/不会推演（S2a/S2b） | `socratic-tutor`（**每天新开「今日增量学习」会话**；`socratic_ir.py`（`queue`）经 `orca-ir-queue` CLI 合并扫描 `study` 与 `guide` 全量到期项滚动交替推进，取消 3 篇硬上限；静默加载 OB 双链 + MN 1 跳节点） | 滚动交替（每 2 条高优主线插 1 条树突保鲜槽；点评完无缝直出下一棒，课题单棒按掌握信号自然收口并允许开卷多轮聊透，需 `@MN与Anki负责人` 裁原文时异步派出不阻塞）；**显式说「结束 / 收工 / 写入」才批量落盘**（`record-batch` + 必要时 `ir_points.py`（`sync-batch`））；单 H2 达 `L1`（且非 `deferred`）即并行解锁对应 Anki 新卡前排资格，跨天无提示达 `L4`，全量通关（含 `deferred`）转 S3，晋级 `常青` 后 `graduate`（`done --reason graduated`）退场 |
+| 课题 `生长中` 但待首次以问代讲，或闭卷讲不清/不会推演（S2a/S2b） | `socratic-tutor`（**每天新开「今日增量学习」会话**；`socratic_ir.py`（`queue`）经 `orca-ir-queue` CLI 合并扫描 `study` 与 `guide` 全量到期项滚动交替推进，取消 3 篇硬上限；静默加载 OB 双链 + MN 1 跳节点） | 滚动交替（每 2 条高优主线插 1 条树突保鲜槽；点评完无缝直出下一棒，课题单棒按掌握信号自然收口，`L0` 回归原版以问代讲（不甩大段讲义、一次 1 题、开场与等级变动亮 `█`/`░` ASCII 技能图），推进中穿插跨自然日间隔回马枪（禁对当日 `L0` 回马枪，未过降级重访），需 `@MN与Anki负责人` 裁原文时异步派出不阻塞）；**显式说「结束 / 收工 / 写入」才批量落盘**（`record-batch` + 必要时 `ir_points.py`（`sync-batch`）；回检降回 `<4` 清空 `passedAt`）；单 H2 达 `L1`（当日封顶 `L1`、非 `deferred`）即并行解锁对应 Anki 新卡前排资格，跨天无提示达 `L4`，全量通关（含 `deferred`）转 S3，晋级 `常青` 后 `graduate`（`done --reason graduated`）退场 |
 | `orca-ir-queue` 推回旧课题跨课题/项目碰撞、扫描休眠资产，或压测 ≥L4 课题晋级 `常青` | `ob-theme-review`（**新开会话**） | 完成开卷思辨与增量分流；经 ≥2 轮独立对抗追问可拍板晋级 `常青` |
 | 有待证伪判断需立假设卡、挑战判定标准、补证据或结案回流 | `ob-hypothesis` | 完成晋升/挑战/证据或结案沉淀（MN + 关联课题） |
 | 例行周/月/季 Area 活基线巡检、排查回写拦截/依赖断链，或对 Area 签核/熔断 | `ob-area-audit` | 输出绿灯静音简报，获批签核/豁免/归档均经预览确认与回读 |
