@@ -230,8 +230,27 @@ class TestTeamRulesSSOT(unittest.TestCase):
             "每周一 09:00",
             "Shift Left",
             "不重复派单",
+            "递归深度上限 = 1",
+            "仅业务/特性 Spec 触发第 1 层结案后异步定向 `/retro`",
+            "不再自动链式派发第 2+ 层独立 `/retro` 代码加固",
+            "轻量化审视",
+            "真实生产故障或安全漏洞",
+            "本规范适用于 `工程主管` 与 `工程质检官`",
         ):
             self.assertIn(snippet, section)
+
+        depth_patterns = [re.compile(p) for p in tr006.get("dedup_keywords", [])]
+        self.assertTrue(
+            any(p.search("递归深度上限 = 1") for p in depth_patterns),
+            "TR-006 dedup_keywords must match recursion depth cap = 1",
+        )
+        self.assertTrue(
+            any(
+                p.search("不再自动链式派发第 2+ 层独立 `/retro` 代码加固")
+                for p in depth_patterns
+            ),
+            "TR-006 dedup_keywords must match no chained layer 2+ /retro",
+        )
 
         bot_rules = {b["name"]: set(b.get("rules", [])) for b in data["bots"]}
         self.assertIn("TR-006", bot_rules["工程主管"])
