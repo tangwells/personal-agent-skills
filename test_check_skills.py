@@ -973,6 +973,66 @@ class TestObSparkZettelkastenContract(unittest.TestCase):
             errors, _ = check_skills.check_governance(repo_root=root, skills_root=skills_dir, ci=True)
             self.assertEqual(errors, [], msg=f"Unexpected governance errors: {errors}")
 
+    def test_gate4_allows_mn_self_card_and_blocks_unknown_mn_ref(self) -> None:
+        self.assertIn("mn-self-card", check_skills.NON_SKILL_IDENTIFIERS)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skills_dir = root / "skills"
+            router_dir = skills_dir / "ask-knowledge"
+            router_dir.mkdir(parents=True)
+            (root / "README.md").write_text(
+                "## Included skills\n- `ask-knowledge`\n",
+                encoding="utf-8",
+            )
+            (router_dir / "agents").mkdir(parents=True)
+            (router_dir / "agents" / "openai.yaml").write_text(
+                "policy:\n  allow_implicit_invocation: false\n",
+                encoding="utf-8",
+            )
+            (root / "skill-graph.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "skills": [
+                            {
+                                "id": "ask-knowledge",
+                                "source": "repo",
+                                "layer": "router",
+                                "invocation": "user",
+                                "writes": [],
+                                "owns_specs": [],
+                                "handoffs": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            skill_md = router_dir / "SKILL.md"
+            skill_md.write_text(
+                "---\nname: ask-knowledge\ndisable-model-invocation: true\n---\n\n"
+                '## 按处境选路\n- 受控子模式 `sourceSkill: "mn-self-card"`\n\n'
+                "## 模型推荐与治理分层\n| Skill | 主对话 |\n| --- | --- |\n",
+                encoding="utf-8",
+            )
+            errors, _ = check_skills.check_governance(repo_root=root, skills_root=skills_dir, ci=True)
+            self.assertEqual(errors, [], msg=f"Unexpected governance errors: {errors}")
+
+            skill_md.write_text(
+                "---\nname: ask-knowledge\ndisable-model-invocation: true\n---\n\n"
+                "## 按处境选路\n- 未登记标识 `mn-unknown-fake`\n\n"
+                "## 模型推荐与治理分层\n| Skill | 主对话 |\n| --- | --- |\n",
+                encoding="utf-8",
+            )
+            errors_bad, _ = check_skills.check_governance(repo_root=root, skills_root=skills_dir, ci=True)
+            self.assertTrue(
+                any(
+                    "[Gate 4] Unknown skill reference 'mn-unknown-fake'" in err
+                    for err in errors_bad
+                ),
+                msg=f"Expected Gate 4 error for 'mn-unknown-fake', got: {errors_bad}",
+            )
+
     def test_run_tests_includes_test_sync_to_cc_switch(self) -> None:
         self.assertTrue((self.REPO_ROOT / "test_sync_to_cc_switch.py").is_file())
         passed, failed, failures = check_skills.run_tests(

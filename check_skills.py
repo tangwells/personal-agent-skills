@@ -27,7 +27,14 @@ BAD_SCRIPT_PATH_RE = re.compile(
     r"(?:\b(?:python3|bash|sh|ruby)\s+(?:(?:\.\./[A-Za-z0-9_-]+/)?scripts/|[A-Za-z0-9_-]+\.(?:py|sh|rb)\b)"
     r"|`[A-Za-z0-9_-]+\.py\s+(?:--?[A-Za-z0-9_-]+|[a-z][a-z0-9_-]*)\b)"
 )
-NON_SKILL_IDENTIFIERS = frozenset({"mn-deck-jump", "mn-outline", "mn-todos", "mn-anki", "ob-topic-split"})
+NON_SKILL_IDENTIFIERS = frozenset({
+    "mn-deck-jump",
+    "mn-outline",
+    "mn-todos",
+    "mn-anki",
+    "ob-topic-split",
+    "mn-self-card",  # mn-distill controlled sub-mode sourceSkill identifier, not a standalone skill
+})
 FILENAME_WITH_EXT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])"
     r"[A-Za-z0-9._-]+(?:\$\([^)]+\)[A-Za-z0-9._-]*)*"

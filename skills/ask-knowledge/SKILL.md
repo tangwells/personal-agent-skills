@@ -19,7 +19,7 @@ disable-model-invocation: true
 MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目录 `~/.orca/bots/mn-anki/skills/`；连接诊断：mn-bridge）
 └── 拆书、蒸馏与整理（MarginNote + Anki）
     ├── 定向拆书与签章直写（mn-dissect：PDF / 剪藏转 PDF 上传 → 底座/卡点先回 2–3 页暖调纸本 HTML 5 分钟初读门禁（若触发）→ 知识质检官隔离盲审签章直写（--accept-default，仅按需或触发反向反馈门时渲染评审页）→ 落库后不等蒸馏即刻并行回传深链反哺 + 按 Topic 接力 mn-distill）
-    ├── 摘录 → AI 制卡（mn-distill）
+    ├── 摘录 → AI 制卡（mn-distill；含自产综合/反例/实操配方/假设结案受控子模式 `sourceSkill: "mn-self-card"`，落当年专属自产子脑图 + `#from/<topicId>` 优先级放行，默认 `skipInbox: true`，经主人逐卡确认 + 质检官轻量终审签章）
     ├── 闪卡质量诊断（mn-card-diagnose：回溯父摘录与同源兄弟卡整体分析 → 主人拍板 + 质检官轻量终审签章原地重构/删冗余卡 → 删卡/合并跨 Bot 联动核查修补 05_Study/ 失效脚注）
     ├── 连接（知识树与六类关系）：日常增量 mn-zettelkasten ｜ 周期存量体检 mn-audit
     └── 原子复习（与连接并行）：分色归集 mn-review-collect（浅绿同名卡组为主，共享「渐进学习」降级退场）｜ Anki 镜像对账 mn-anki-reconcile
@@ -50,7 +50,7 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 | 实战查读哪几页、反哺卡点，或新建/激活/瘦身重构衔接式阅读指引 | `ob-reading-guide` | 完成三段式定位、单文件反哺或 `bridge` 指引校验 |
 | 仅有问题无书单，或本地三源存量不足需外部检索权威底座与一手长文 | `deep-research`（经 `ob-reading-guide` 前置路由委派） | 交付经用户勾选的候选短名单（1–2 底座 + 3–5 按需，附真实出处） |
 | 已确定阅读指引底座/卡点材料或剪藏，不便手开 MN，需定向拆书并衔接蒸馏 | `mn-dissect`（交办 / `@MN与Anki负责人`） | 5 分钟一手原文暖调纸本初读门禁（若触发）→ 知识质检官隔离盲审签章直写（`--accept-default`，仅按需或触发反向反馈门时渲染评审页）→ 落库后不等蒸馏即刻并行回传深链反哺 + 按 Topic 接力 `mn-distill`（或反向反馈材料缺口） |
-| 已读完或摘录一段材料，准备生成原子命题卡 | `mn-distill`（交办 / `@MN与Anki负责人`） | 材料范围、制卡目的与候选批次确认入池 |
+| 已读完或摘录一段材料，或需沉淀无单一原书母卡的自产综合/反例/实操配方/假设结案卡 | `mn-distill`（交办 / `@MN与Anki负责人`；自产卡走 `sourceSkill: "mn-self-card"`） | 材料范围、制卡目的与候选批次确认入池；自产卡落当年专属自产子脑图 + `#from/<topicId>` 放行（默认 `skipInbox: true`），经主人逐卡确认 + 质检官轻量终审签章 |
 | Anki/MN 闪卡质量不佳、高频遗忘/被暂停，或需清理冗余/问题卡 | `mn-card-diagnose`（交办 / `@MN与Anki负责人`） | 回溯父摘录与同源兄弟卡整体分析 → 主人拍板 + `知识质检官` 轻量终审签章后原地重构/删冗余卡；若删卡/合并则跨 Bot 联动 `知识管理主管` 核查修补 `05_Study/` 失效脚注 |
 | 候选卡已在知识树 inbox，等待准入、聚类或挂接六类关系 | `mn-zettelkasten` | 完成只读审查，或确认后成簇落位并回读 |
 | 存量知识树结构混乱、孤立根多或需按规范周期体检重构 | `mn-audit` | 输出 HTML 报告并选批，单批校验、执行与回读完成 |
