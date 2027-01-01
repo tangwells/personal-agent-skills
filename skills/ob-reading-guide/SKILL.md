@@ -1,6 +1,6 @@
 ---
 name: ob-reading-guide
-description: 生成、激活或瘦身 Obsidian 衔接式阅读指引（07_Resource/Personal/，guide_format: bridge），在白天遇到真实项目问题时检索已有指引推荐该读哪几页、记录卡点队列并把 30 分钟拆解结论反哺回写、交棒 05_Study/ 常青课题。用于新建/瘦身问题↔知识衔接单、按现场问题查已有指引、卡点反哺与 orca-ir-queue 交棒。
+description: 生成、激活或瘦身 Obsidian 衔接式阅读指引（07_Resource/Personal/，guide_format: bridge），按项目问题查读哪页、记卡点队列、反哺拆解结论并交棒 05_Study/ 常青课题与 orca-ir-queue。
 argument-hint: "新建/瘦身衔接式阅读指引 | 实际问题查读哪页 | 卡点反哺与资产交棒"
 ---
 

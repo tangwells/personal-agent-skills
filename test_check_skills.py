@@ -405,6 +405,7 @@ class TestCheckSkillsGovernance(unittest.TestCase):
         )
 
     def test_gate4_filenames_and_non_skill_identifiers_do_not_false_positive(self) -> None:
+        _write(self.skills / "ob-topic-output" / "references" / "mn-output-contract.md", "# Contract\n")
         body = (
             "# Topic Output\n\n"
             "See [references/mn-output-contract.md](references/mn-output-contract.md) and `ob-helper.py`.\n"
@@ -616,6 +617,447 @@ class TestCheckSkillsGovernance(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, msg=f"Unexpected failures: {result.test_failures}")
         self.assertEqual(result.passed, 1)
         self.assertEqual(result.failed, 0)
+
+    # --- P2-3: description byte limit (<= 280 B) ---
+
+    def test_gate6_description_utf8_byte_limit_single_line_and_quoted(self) -> None:
+        # Exact 280 bytes (280 ASCII chars) passes.
+        exact_280 = "a" * 280
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            f"---\nname: ob-glossary\ndescription: {exact_280}\n---\n\n# Body\n",
+        )
+        ok_res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(ok_res.governance_errors, [])
+
+        # 281 bytes fails.
+        over_281 = "a" * 281
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            f"---\nname: ob-glossary\ndescription: {over_281}\n---\n\n# Body\n",
+        )
+        bad_res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(bad_res.exit_code, 1)
+        self.assertTrue(
+            any("[Gate 6]" in e and "ob-glossary" in e and "281 B" in e for e in bad_res.governance_errors),
+            msg=f"Expected 281 B Gate 6 error, got: {bad_res.governance_errors}",
+        )
+
+        # Double-quoted multi-byte Chinese string (> 280 B even though < 100 chars) fails.
+        zh_over = "术" * 94  # 94 * 3 = 282 bytes
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            f'---\nname: ob-glossary\ndescription: "{zh_over}"\n---\n\n# Body\n',
+        )
+        zh_res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(zh_res.exit_code, 1)
+        self.assertTrue(
+            any("[Gate 6]" in e and "282 B" in e for e in zh_res.governance_errors),
+            msg=f"Expected 282 B Gate 6 error, got: {zh_res.governance_errors}",
+        )
+
+    def test_gate6_description_multiline_yaml_blocks(self) -> None:
+        for style, line1, line2 in (
+            (">", "a" * 120, "b" * 120),
+            (">-", "a" * 120, "b" * 120),
+            ("|", "a" * 120, "b" * 120),
+            ("|-", "a" * 120, "b" * 120),
+        ):
+            with self.subTest(style=style, case="under_limit"):
+                _write(
+                    self.skills / "ob-glossary" / "SKILL.md",
+                    f"---\nname: ob-glossary\ndescription: {style}\n  {line1}\n  {line2}\n---\n\n# Body\n",
+                )
+                res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+                self.assertEqual(res.governance_errors, [], msg=f"Unexpected errors for {style}: {res.governance_errors}")
+
+        for style in (">", ">-", "|", "|-"):
+            with self.subTest(style=style, case="over_limit"):
+                _write(
+                    self.skills / "ob-glossary" / "SKILL.md",
+                    f"---\nname: ob-glossary\ndescription: {style}\n  {'中' * 50}\n  {'文' * 50}\n---\n\n# Body\n",
+                )
+                res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+                self.assertEqual(res.exit_code, 1)
+                self.assertTrue(
+                    any("[Gate 6]" in e and "ob-glossary" in e and "description" in e for e in res.governance_errors),
+                    msg=f"Expected multiline {style} error, got: {res.governance_errors}",
+                )
+
+    # --- P2-3: Global vs enabled plugin skill name collisions ---
+
+    def test_plugin_collision_ignores_disabled_and_catches_enabled_duplicates(self) -> None:
+        fake_gemini = self.repo / "gemini_skills"
+        fake_plugins = self.repo / "gemini_plugins"
+        fake_config = self.repo / "config.json"
+        fake_gemini.mkdir()
+        for skill_name in ("ask-knowledge", "mn-bridge", "ob-glossary", "ob-topic-output"):
+            (fake_gemini / skill_name).symlink_to(self.skills / skill_name)
+        _write(fake_gemini / "shared-skill" / "SKILL.md", "# Global\n")
+
+        # Disabled plugin sharing 'shared-skill' should NOT error.
+        _write(fake_plugins / "disabled-p" / "skills" / "shared-skill" / "SKILL.md", "# Disabled\n")
+        _write(fake_config, json.dumps({"plugins": {"disabled-p": {"enabled": False}}}))
+        ok_res = check_skills.run_checks(
+            repo_root=self.repo,
+            skills_root=self.skills,
+            ci=False,
+            skip_cc_sync=True,
+            gemini_skills_dir=fake_gemini,
+            gemini_plugins_dir=fake_plugins,
+            gemini_config_path=fake_config,
+        )
+        self.assertEqual(ok_res.governance_errors, [], msg=f"Disabled plugin falsely flagged: {ok_res.governance_errors}")
+
+        # Enabled plugin conflicting with global dir MUST error.
+        _write(fake_plugins / "enabled-a" / "skills" / "shared-skill" / "SKILL.md", "# Enabled A\n")
+        _write(
+            fake_config,
+            json.dumps(
+                {
+                    "plugins": {
+                        "disabled-p": {"enabled": False},
+                        "enabled-a": {"enabled": True},
+                    }
+                }
+            ),
+        )
+        conflict_global = check_skills.run_checks(
+            repo_root=self.repo,
+            skills_root=self.skills,
+            ci=False,
+            skip_cc_sync=True,
+            gemini_skills_dir=fake_gemini,
+            gemini_plugins_dir=fake_plugins,
+            gemini_config_path=fake_config,
+        )
+        self.assertEqual(conflict_global.exit_code, 1)
+        self.assertTrue(
+            any("shared-skill" in e and "enabled-a" in e and "global" in e for e in conflict_global.governance_errors),
+            msg=f"Expected global-plugin conflict error, got: {conflict_global.governance_errors}",
+        )
+
+        # Two enabled plugins sharing a skill name (one omitted from config => enabled by default) MUST error.
+        _write(fake_plugins / "enabled-a" / "skills" / "dup-only" / "SKILL.md", "# A\n")
+        _write(fake_plugins / "enabled-b" / "skills" / "dup-only" / "SKILL.md", "# B\n")
+        conflict_plugins = check_skills.run_checks(
+            repo_root=self.repo,
+            skills_root=self.skills,
+            ci=False,
+            skip_cc_sync=True,
+            gemini_skills_dir=fake_gemini,
+            gemini_plugins_dir=fake_plugins,
+            gemini_config_path=fake_config,
+        )
+        self.assertEqual(conflict_plugins.exit_code, 1)
+        self.assertTrue(
+            any("dup-only" in e and "enabled-a" in e and "enabled-b" in e for e in conflict_plugins.governance_errors),
+            msg=f"Expected plugin-plugin conflict error, got: {conflict_plugins.governance_errors}",
+        )
+
+        # CI mode skips plugin collision checks.
+        ci_res = check_skills.run_checks(
+            repo_root=self.repo,
+            skills_root=self.skills,
+            ci=True,
+            gemini_skills_dir=fake_gemini,
+            gemini_plugins_dir=fake_plugins,
+            gemini_config_path=fake_config,
+        )
+        self.assertEqual(ci_res.governance_errors, [])
+
+    # --- P2-3: Relative Markdown dead-link check ---
+
+    def test_gate5_relative_markdown_links_pass_and_skip_examples(self) -> None:
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            _make_skill_md(
+                "ob-glossary",
+                disable_model_invocation=None,
+                body=(
+                    "# Glossary\n\n"
+                    "Valid file: [spec](references/glossary-spec.md#top).\n"
+                    "Valid dir: [refs](references/).\n"
+                    "External: [web](https://example.com) [http](http://example.com) "
+                    "[mail](mailto:a@example.com) [anchor](#glossary).\n"
+                    "Placeholder: [tmpl](references/<name>.md) and [glob](references/*.md).\n"
+                    "Inline code example: `[fake](references/nope.md)`.\n"
+                    "```md\n"
+                    "[fenced](references/also-nope.md)\n"
+                    "```\n"
+                ),
+            ),
+        )
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.governance_errors, [], msg=f"Unexpected false positives: {res.governance_errors}")
+
+    def test_gate5_relative_markdown_dead_links_fail_in_skill_and_root_docs(self) -> None:
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            _make_skill_md(
+                "ob-glossary",
+                disable_model_invocation=None,
+                body="# Glossary\n\nSee [missing](references/does-not-exist.md).\n",
+            ),
+        )
+        readme_path = self.repo / "README.md"
+        _write(readme_path, readme_path.read_text(encoding="utf-8") + "\nSee [doc](docs/missing.md).\n")
+        _write(self.repo / "AUTHORING.md", "# Authoring\n\nSee [tpl](templates/missing.md).\n")
+
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(
+            any("ob-glossary/SKILL.md" in e and "references/does-not-exist.md" in e for e in res.governance_errors),
+            msg=f"Missing skill dead-link error: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any("README.md" in e and "docs/missing.md" in e for e in res.governance_errors),
+            msg=f"Missing README dead-link error: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any("AUTHORING.md" in e and "templates/missing.md" in e for e in res.governance_errors),
+            msg=f"Missing AUTHORING dead-link error: {res.governance_errors}",
+        )
+
+    # --- P2-3: Forbidden .venv / __pycache__ / bytecode & no self-pollution ---
+
+    def test_gate6_forbidden_venv_pycache_and_bytecode_detected(self) -> None:
+        _write(self.skills / "ob-glossary" / ".venv" / "bin" / "python", "")
+        _write(self.skills / "ob-topic-output" / ".venv-311" / "pyvenv.cfg", "")
+        _write(self.skills / "mn-bridge" / "scripts" / "__pycache__" / "mod.cpython-311.pyc", "")
+        _write(self.skills / "ask-knowledge" / "scripts" / "stray.pyo", "")
+
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(
+            any(".venv" in e and "ob-glossary" in e for e in res.governance_errors),
+            msg=f"Expected .venv error: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any(".venv-311" in e and "ob-topic-output" in e for e in res.governance_errors),
+            msg=f"Expected .venv-311 error: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any("__pycache__" in e and "mn-bridge" in e for e in res.governance_errors),
+            msg=f"Expected __pycache__ error: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any("stray.pyo" in e and "ask-knowledge" in e for e in res.governance_errors),
+            msg=f"Expected stray.pyo error: {res.governance_errors}",
+        )
+
+    def test_py_compile_and_run_tests_do_not_create_pycache(self) -> None:
+        scripts_dir = self.skills / "ob-glossary" / "scripts"
+        _write(scripts_dir / "helper_mod.py", "def add(a, b):\n    return a + b\n")
+        _write(
+            scripts_dir / "test_helper_mod.py",
+            (
+                "import unittest\n"
+                "import helper_mod\n\n"
+                "class HelperTest(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(helper_mod.add(1, 2), 3)\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            ),
+        )
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.exit_code, 0, msg=f"Unexpected errors: {res.governance_errors} / {res.test_failures}")
+        self.assertEqual(res.passed, 1)
+        self.assertFalse((scripts_dir / "__pycache__").exists())
+        self.assertEqual(list(self.skills.rglob("*.pyc")), [])
+        self.assertEqual(list(self.skills.rglob("*.pyo")), [])
+
+    # --- R2: STD-001 run_tests timeout & OSError convergence ---
+
+    def test_run_tests_timeout_is_caught_and_continues(self) -> None:
+        _write(
+            self.repo / "test_slow.py",
+            "import time\ntime.sleep(5)\n",
+        )
+        _write(
+            self.repo / "test_zzz_ok.py",
+            (
+                "import unittest\n"
+                "class OkTest(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertTrue(True)\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            ),
+        )
+        self.assertTrue(hasattr(check_skills, "TEST_TIMEOUT_SECONDS"))
+        self.assertGreater(check_skills.TEST_TIMEOUT_SECONDS, 0)
+        passed, failed, failures = check_skills.run_tests(
+            repo_root=self.repo,
+            skills_root=self.skills,
+            verbose=False,
+            timeout=1,
+        )
+        self.assertEqual(passed, 1)
+        self.assertEqual(failed, 1)
+        self.assertTrue(
+            any("test_slow.py" in msg and "timed out" in msg.lower() for msg in failures),
+            msg=f"Expected timeout failure message, got: {failures}",
+        )
+
+    # --- R2: STD-002 check_py_compile semantic errors ---
+
+    def test_check_py_compile_catches_semantic_errors_without_pyc(self) -> None:
+        scripts_dir = self.skills / "ob-glossary" / "scripts"
+        cases = {
+            "bad_return.py": "return 1\n",
+            "bad_break.py": "break\n",
+            "bad_dup_arg.py": "def f(a, a):\n    pass\n",
+        }
+        for name, source in cases.items():
+            _write(scripts_dir / name, source)
+
+        errors = check_skills.check_py_compile(repo_root=self.repo, skills_root=self.skills)
+        for name in cases:
+            self.assertTrue(
+                any(name in err for err in errors),
+                msg=f"Expected compile error for {name}, got: {errors}",
+            )
+        self.assertFalse((scripts_dir / "__pycache__").exists())
+        self.assertEqual(list(self.skills.rglob("*.pyc")), [])
+
+    # --- R2: STD-003 Gate 5C rejects absolute paths & .. traversal ---
+
+    def test_gate5_rejects_absolute_and_escaping_relative_links(self) -> None:
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            _make_skill_md(
+                "ob-glossary",
+                disable_model_invocation=None,
+                body=(
+                    "# Glossary\n\n"
+                    "Abs: [hosts](/etc/hosts).\n"
+                    "Escape: [esc](../../../../etc/hosts).\n"
+                ),
+            ),
+        )
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(
+            any("[Gate 5]" in e and "/etc/hosts" in e and "../../../../" not in e for e in res.governance_errors),
+            msg=f"Expected absolute path Gate 5 error, got: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any("[Gate 5]" in e and "../../../../etc/hosts" in e for e in res.governance_errors),
+            msg=f"Expected path escape Gate 5 error, got: {res.governance_errors}",
+        )
+
+    # --- R2: SPEC-01 Gate 6 scans repo root, scripts/, tests/ ---
+
+    def test_gate6_scans_repo_root_for_venv_and_pycache(self) -> None:
+        _write(self.repo / ".venv" / "bin" / "python", "")
+        _write(self.repo / "__pycache__" / "mod.cpython-311.pyc", "")
+        _write(self.repo / "scripts" / "__pycache__" / "helper.cpython-311.pyc", "")
+
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(
+            any("[Gate 6]" in e and ".venv" in e for e in res.governance_errors),
+            msg=f"Expected repo_root .venv error, got: {res.governance_errors}",
+        )
+        self.assertTrue(
+            any("[Gate 6]" in e and "__pycache__" in e for e in res.governance_errors),
+            msg=f"Expected repo_root __pycache__ error, got: {res.governance_errors}",
+        )
+
+    # --- R2: SPEC-02 Gate 5C titles, angle brackets, subdocs, governance, unquote, // ---
+
+    def test_gate5_extended_markdown_links_and_scope(self) -> None:
+        _write(self.skills / "ob-glossary" / "references" / "file with space.md", "# Space\n")
+        _write(
+            self.skills / "ob-glossary" / "SKILL.md",
+            _make_skill_md(
+                "ob-glossary",
+                disable_model_invocation=None,
+                body=(
+                    "# Glossary\n\n"
+                    "Protocol rel: [cdn](//example.com/lib.js).\n"
+                    "URL encoded: [space](references/file%20with%20space.md).\n"
+                    'Angle ok: [space2](<references/file with space.md> "ok title").\n'
+                    'Dead title: [dead](references/no-such.md "title").\n'
+                    "Dead angle: [dead2](<references/no such file.md>).\n"
+                    "Double backtick: ``[skip](references/ignored.md)``.\n"
+                    "```md\n"
+                    "[skip fence](references/ignored-fence.md)\n"
+                    "~~~\n"
+                    "still in backtick fence [skip2](references/ignored-fence2.md)\n"
+                    "```\n"
+                ),
+            ),
+        )
+        _write(
+            self.skills / "ob-glossary" / "references" / "glossary-spec.md",
+            "# Spec\n\nDead subdoc link: [sub](missing-sub.md).\n",
+        )
+        _write(
+            self.repo / "AGENTS.md",
+            "# Agents\n\nDead AGENTS link: [a](missing-agents.md).\n",
+        )
+        _write(
+            self.repo / "governance" / "RULES.md",
+            "# Rules\n\nDead governance link: [g](missing-gov.md).\n",
+        )
+
+        res = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertEqual(res.exit_code, 1)
+        errs = res.governance_errors
+        # Should catch dead titled, dead angle, subdoc, AGENTS.md, governance/*.md
+        self.assertTrue(any("no-such.md" in e for e in errs), msg=f"Missing titled dead link: {errs}")
+        self.assertTrue(any("no such file.md" in e for e in errs), msg=f"Missing angle dead link: {errs}")
+        self.assertTrue(any("glossary-spec.md" in e and "missing-sub.md" in e for e in errs), msg=f"Missing subdoc dead link: {errs}")
+        self.assertTrue(any("AGENTS.md" in e and "missing-agents.md" in e for e in errs), msg=f"Missing AGENTS.md dead link: {errs}")
+        self.assertTrue(any("governance/RULES.md" in e and "missing-gov.md" in e for e in errs), msg=f"Missing governance dead link: {errs}")
+        # Should NOT false-positive on //, %20, valid angle, double backtick, or mismatched fence
+        self.assertFalse(any("//example.com" in e for e in errs), msg=f"False positive on protocol-relative URL: {errs}")
+        self.assertFalse(any("file%20with%20space.md" in e for e in errs), msg=f"False positive on URL-encoded link: {errs}")
+        self.assertFalse(any("file with space.md" in e for e in errs), msg=f"False positive on valid angle link: {errs}")
+        self.assertFalse(any("ignored.md" in e for e in errs), msg=f"False positive on double backtick inline code: {errs}")
+        self.assertFalse(any("ignored-fence2.md" in e for e in errs), msg=f"False positive on mismatched fence: {errs}")
+
+    # --- R2: SPEC-03 YAML description parser edge cases ---
+
+    def test_parse_frontmatter_description_edge_cases(self) -> None:
+        skill_md = self.skills / "ob-glossary" / "SKILL.md"
+        cases = [
+            # Indentation indicator with chomping in both orders
+            ("description: >2-\n  " + "a" * 100 + "\n  " + "b" * 100, "a" * 100 + " " + "b" * 100),
+            ("description: |2-\n  line1\n  line2", "line1\nline2"),
+            ("description: >+2\n  hello\n  world\n", "hello world\n\n"),
+            ("description: |-2\n  alpha\n  beta", "alpha\nbeta"),
+            # Empty first line followed by indented block
+            ("description:\n  first line\n  second line", "first line second line"),
+            # Multiline plain scalar continuation
+            ("description: first part\n  second part\n  third part", "first part second part third part"),
+            # Single-pass double-quote unescaping ("a\\nb" -> literal backslash + n)
+            ('description: "a\\\\nb"', "a\\nb"),
+            # Trailing comment after quoted string not counted
+            ('description: "short value" # ' + "x" * 300, "short value"),
+        ]
+        for yaml_field, expected in cases:
+            with self.subTest(yaml_field=yaml_field[:40]):
+                _write(skill_md, f"---\nname: ob-glossary\n{yaml_field}\n---\n\n# Body\n")
+                got = check_skills._parse_frontmatter_description(skill_md)
+                self.assertEqual(got, expected)
+
+        # Verify Gate 6 rejects >2- over 280 B and empty-first-line indented over 280 B
+        _write(skill_md, f"---\nname: ob-glossary\ndescription: >2-\n  {'a' * 150}\n  {'b' * 150}\n---\n\n# Body\n")
+        res1 = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertTrue(any("[Gate 6]" in e and "description" in e for e in res1.governance_errors), msg=res1.governance_errors)
+
+        _write(skill_md, f"---\nname: ob-glossary\ndescription:\n  {'中' * 100}\n---\n\n# Body\n")
+        res2 = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertTrue(any("[Gate 6]" in e and "description" in e for e in res2.governance_errors), msg=res2.governance_errors)
+
+        # Trailing comment after quotes must NOT trigger byte-limit failure
+        _write(skill_md, f'---\nname: ob-glossary\ndescription: "short" # {"z" * 300}\n---\n\n# Body\n')
+        res3 = check_skills.run_checks(repo_root=self.repo, skills_root=self.skills, ci=True)
+        self.assertFalse(any("description" in e for e in res3.governance_errors), msg=res3.governance_errors)
 
 
 def _parse_pipe_enum(raw: str) -> Set[str]:

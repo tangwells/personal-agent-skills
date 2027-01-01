@@ -7,7 +7,7 @@ argument-hint: "weekly | monthly | quarterly（或指定 Area ID 进行签核/�
 
 # Obsidian Area 治理巡检与签核
 
-规则权威定义在 [`07_Resource/Area治理设计.md`](07_Resource/Area治理设计.md)；本技能负责执行只读巡检、跨领域语义复核与人审受控写回。
+规则权威定义在 Obsidian Vault 的 `07_Resource/Area治理设计.md`；本技能负责执行只读巡检、跨领域语义复核与人审受控写回。
 
 ## 1. 定位库并运行只读确定性扫描
 

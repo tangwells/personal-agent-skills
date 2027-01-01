@@ -7,21 +7,26 @@ import argparse
 from dataclasses import dataclass, field
 import hashlib
 import json
-import py_compile
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import unquote
 
 
 BASE_DIR = Path(__file__).resolve().parent
 SKILLS_ROOT = (BASE_DIR / "skills") if (BASE_DIR / "skills").is_dir() else BASE_DIR
 GEMINI_SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
+GEMINI_PLUGINS_DIR = Path.home() / ".gemini" / "config" / "plugins"
+GEMINI_CONFIG_PATH = Path.home() / ".gemini" / "config" / "config.json"
 REPO_SKILLS_DIR = Path.home() / "Developer" / "agent-skills" / "skills"
 CC_SKILLS_DIR = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "CC Switch" / "skills"
 IGNORE_NAMES = {".DS_Store", "__pycache__"}
 IGNORE_SUFFIXES = {".pyc", ".pyo"}
+FORBIDDEN_CACHE_DIR_NAMES = frozenset({".venv", "__pycache__"})
+FORBIDDEN_CACHE_SUFFIXES = frozenset({".pyc", ".pyo"})
 
 BAD_SCRIPT_PATH_RE = re.compile(
     r"(?:\b(?:python3|bash|sh|ruby)\s+(?:(?:\.\./[A-Za-z0-9_-]+/)?scripts/|[A-Za-z0-9_-]+\.(?:py|sh|rb)\b)"
@@ -48,7 +53,22 @@ SKILL_REF_RE = re.compile(
 SKILL_POINTER_RE = re.compile(
     r"~/.gemini/config/skills/([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9._/*-]+)"
 )
+MD_INLINE_CODE_RE = re.compile(r"``(?:(?!``).)*``|`[^`]*`")
+MD_LINK_RE = re.compile(
+    r"\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
+)
+URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 SKILL_MD_MAX_LINES = 180
+SKILL_DESCRIPTION_MAX_BYTES = 280
+TEST_TIMEOUT_SECONDS = 60
+_YAML_DQ_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "\\": "\\",
+    '"': '"',
+    " ": " ",
+}
 
 
 @dataclass(frozen=True)
@@ -81,6 +101,8 @@ class CheckContext:
     filter_kw: str = ""
     ci: bool = False
     gemini_skills_dir: Path = GEMINI_SKILLS_DIR
+    gemini_plugins_dir: Path = GEMINI_PLUGINS_DIR
+    gemini_config_path: Path = GEMINI_CONFIG_PATH
 
     def matches_filter(self, *names: str) -> bool:
         if not self.filter_kw:
@@ -197,8 +219,8 @@ def check_py_compile(
             py_files.extend(sorted(scripts_dir.glob("*.py")))
     for py_file in py_files:
         try:
-            py_compile.compile(str(py_file), doraise=True)
-        except py_compile.PyCompileError as exc:
+            compile(py_file.read_bytes(), str(py_file), "exec")
+        except (SyntaxError, ValueError, OSError) as exc:
             errors.append(f"{py_file}: {exc}")
     return errors
 
@@ -252,6 +274,7 @@ def run_tests(
     repo_root: Path = BASE_DIR,
     skills_root: Path = SKILLS_ROOT,
     verbose: bool = True,
+    timeout: int = TEST_TIMEOUT_SECONDS,
 ) -> Tuple[int, int, List[str]]:
     test_entries: List[Tuple[str, Path]] = []
     if repo_root.is_dir():
@@ -271,13 +294,30 @@ def run_tests(
     failed = 0
     failures: List[str] = []
 
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     for label, tf in test_entries:
-        proc = subprocess.run(
-            [sys.executable, str(tf)],
-            cwd=str(tf.parent),
-            capture_output=True,
-            text=True,
-        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-B", str(tf)],
+                cwd=str(tf.parent),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            failed += 1
+            failures.append(f"{label}: timed out after {timeout}s")
+            if verbose:
+                print(f"[FAIL] {label} (timeout after {timeout}s)")
+            continue
+        except OSError as exc:
+            failed += 1
+            failures.append(f"{label}: failed to execute ({exc})")
+            if verbose:
+                print(f"[FAIL] {label} (os error)")
+            continue
         if proc.returncode == 0:
             passed += 1
             if verbose:
@@ -366,20 +406,22 @@ def _parse_yaml_bool(raw: str) -> Optional[bool]:
     return None
 
 
-def _parse_frontmatter_disable_model_invocation(skill_md: Path) -> Tuple[Optional[bool], Optional[str]]:
-    text = skill_md.read_text(encoding="utf-8")
+def _extract_frontmatter_lines(text: str) -> Tuple[Optional[List[str]], Optional[str]]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return None, "missing YAML frontmatter"
-    end_idx: Optional[int] = None
     for idx in range(1, len(lines)):
         if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-    if end_idx is None:
-        return None, "unclosed YAML frontmatter"
+            return lines[1:idx], None
+    return None, "unclosed YAML frontmatter"
 
-    for line in lines[1:end_idx]:
+
+def _parse_frontmatter_disable_model_invocation(skill_md: Path) -> Tuple[Optional[bool], Optional[str]]:
+    fm_lines, err = _extract_frontmatter_lines(skill_md.read_text(encoding="utf-8"))
+    if fm_lines is None:
+        return None, err
+
+    for line in fm_lines:
         if not line or line[0].isspace() or line.lstrip().startswith("#"):
             continue
         m = re.match(r"^disable-model-invocation\s*:\s*(.*)$", line)
@@ -389,6 +431,124 @@ def _parse_frontmatter_disable_model_invocation(skill_md: Path) -> Tuple[Optiona
                 return None, f"invalid boolean for disable-model-invocation: {m.group(1)!r}"
             return val, None
     return None, None
+
+
+def _fold_yaml_lines(lines: List[str]) -> str:
+    paragraphs: List[str] = []
+    buf: List[str] = []
+    for ln in lines:
+        if ln == "":
+            if buf:
+                paragraphs.append(" ".join(buf))
+                buf = []
+            paragraphs.append("")
+        else:
+            buf.append(ln.strip())
+    if buf:
+        paragraphs.append(" ".join(buf))
+    return "\n".join(paragraphs)
+
+
+def _parse_yaml_quoted_scalar(rest: str, quote: str) -> Optional[str]:
+    idx = 1
+    n = len(rest)
+    while idx < n:
+        ch = rest[idx]
+        if quote == '"' and ch == "\\":
+            idx += 2
+            continue
+        if ch == quote:
+            if quote == "'" and idx + 1 < n and rest[idx + 1] == "'":
+                idx += 2
+                continue
+            trailing = rest[idx + 1 :].lstrip()
+            if trailing and not trailing.startswith("#"):
+                return None
+            inner = rest[1:idx]
+            if quote == '"':
+                return re.sub(r'\\([ntr\\" ])', lambda m: _YAML_DQ_ESCAPES[m.group(1)], inner)
+            return inner.replace("''", "'")
+        idx += 1
+    return None
+
+
+def _parse_frontmatter_description_from_text(text: str) -> Optional[str]:
+    fm_lines, _ = _extract_frontmatter_lines(text)
+    if fm_lines is None:
+        return None
+
+    i = 0
+    while i < len(fm_lines):
+        line = fm_lines[i]
+        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        m = re.match(r"^description\s*:\s*(.*)$", line)
+        if not m:
+            i += 1
+            continue
+        rest = m.group(1).strip()
+        block_match = re.fullmatch(
+            r"([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?",
+            rest,
+        )
+        if block_match:
+            style = block_match.group(1)
+            chomp = block_match.group(2) or block_match.group(5) or ""
+            indent_str = block_match.group(3) or block_match.group(4) or ""
+            raw_block: List[str] = []
+            j = i + 1
+            while j < len(fm_lines):
+                nxt = fm_lines[j]
+                if not nxt.strip() or nxt[0].isspace():
+                    raw_block.append(nxt)
+                    j += 1
+                else:
+                    break
+            non_empty = [ln for ln in raw_block if ln.strip()]
+            if not non_empty:
+                return ""
+            if indent_str:
+                base_indent = int(indent_str)
+            else:
+                base_indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty)
+            stripped_lines = [ln[base_indent:] if len(ln) >= base_indent else "" for ln in raw_block]
+            trailing_empty = 0
+            while stripped_lines and stripped_lines[-1] == "":
+                stripped_lines.pop()
+                trailing_empty += 1
+            body = "\n".join(stripped_lines) if style == "|" else _fold_yaml_lines(stripped_lines)
+            if chomp == "-":
+                return body
+            if chomp == "+":
+                return body + ("\n" * (trailing_empty + 1))
+            return body + "\n" if body else ""
+        if rest and rest[0] in ('"', "'"):
+            quoted = _parse_yaml_quoted_scalar(rest, rest[0])
+            if quoted is not None:
+                return quoted
+        # Empty first line or plain scalar (possibly with indented continuation lines)
+        first_line = "" if (not rest or rest.startswith("#")) else re.split(r"\s+#", rest, maxsplit=1)[0].rstrip()
+        cont_lines: List[str] = []
+        j = i + 1
+        while j < len(fm_lines):
+            nxt = fm_lines[j]
+            if not nxt.strip() or nxt[0].isspace():
+                cont_lines.append("" if not nxt.strip() else nxt.strip())
+                j += 1
+            else:
+                break
+        while cont_lines and cont_lines[-1] == "":
+            cont_lines.pop()
+        if not cont_lines:
+            return first_line
+        all_lines = ([first_line] if first_line else []) + cont_lines
+        return _fold_yaml_lines(all_lines)
+    return None
+
+
+def _parse_frontmatter_description(skill_md: Path) -> Optional[str]:
+    return _parse_frontmatter_description_from_text(skill_md.read_text(encoding="utf-8"))
 
 
 def _parse_openai_allow_implicit(openai_yaml: Path) -> Tuple[Optional[bool], Optional[str]]:
@@ -641,29 +801,209 @@ def _check_gate5_ssot_and_pointers(skills: List[SkillNode], ctx: CheckContext) -
                             f"~/.gemini/config/skills/{target_skill}/{rel_path}"
                         )
 
+    # 5C: relative Markdown links in skills/**/*.md and repo docs
+    md_targets: List[Tuple[str, Path]] = []
+    for skill_dir in _iter_skill_dirs(ctx.skills_root, ctx.filter_kw, managed_only=False):
+        for root, dirnames, filenames in os.walk(skill_dir):
+            dirnames[:] = sorted(
+                d for d in dirnames if not d.startswith(".") and not _is_forbidden_cache_dir(d)
+            )
+            root_path = Path(root)
+            for fname in sorted(filenames):
+                if fname.endswith(".md"):
+                    md_file = root_path / fname
+                    rel_display = md_file.relative_to(skill_dir).as_posix()
+                    md_targets.append((f"{skill_dir.name}/{rel_display}", md_file))
+    if not ctx.filter_kw:
+        for root_doc in ("AGENTS.md", "README.md", "AUTHORING.md"):
+            doc_path = ctx.repo_root / root_doc
+            if doc_path.is_file():
+                md_targets.append((root_doc, doc_path))
+        governance_dir = ctx.repo_root / "governance"
+        if governance_dir.is_dir():
+            for gov_doc in sorted(governance_dir.glob("*.md")):
+                if gov_doc.is_file():
+                    md_targets.append((f"governance/{gov_doc.name}", gov_doc))
+
+    repo_resolved = ctx.repo_root.resolve()
+    skills_resolved = ctx.skills_root.resolve()
+    for display_name, md_path in md_targets:
+        md_resolved = md_path.resolve()
+        if md_resolved.is_relative_to(repo_resolved):
+            boundary_root = repo_resolved
+        elif md_resolved.is_relative_to(skills_resolved):
+            boundary_root = skills_resolved
+        else:
+            boundary_root = repo_resolved
+        for lineno, target in _iter_relative_md_links(md_path):
+            rel_part = unquote(target.split("#", 1)[0].split("?", 1)[0])
+            if not rel_part:
+                continue
+            if Path(rel_part).is_absolute():
+                errors.append(
+                    f"[Gate 5] Absolute local path forbidden in {display_name}:{lineno}: {target}"
+                )
+                continue
+            candidate = (md_path.parent / rel_part).resolve()
+            if not candidate.is_relative_to(boundary_root):
+                errors.append(
+                    f"[Gate 5] Relative link escapes repository root in {display_name}:{lineno}: {target}"
+                )
+            elif not candidate.exists():
+                errors.append(f"[Gate 5] Broken relative link in {display_name}:{lineno}: {target}")
+
+    return errors
+
+
+def _iter_relative_md_links(md_path: Path) -> List[Tuple[int, str]]:
+    found: List[Tuple[int, str]] = []
+    fence_marker: Optional[str] = None
+    for lineno, line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.lstrip()
+        if fence_marker is None:
+            if stripped.startswith("```"):
+                fence_marker = "```"
+                continue
+            if stripped.startswith("~~~"):
+                fence_marker = "~~~"
+                continue
+        else:
+            if stripped.startswith(fence_marker):
+                fence_marker = None
+            continue
+        cleaned = MD_INLINE_CODE_RE.sub(" ", line)
+        for m in MD_LINK_RE.finditer(cleaned):
+            target = (m.group(1) or m.group(2) or "").strip()
+            if not target or target.startswith("#") or target.startswith("//") or URL_SCHEME_RE.match(target):
+                continue
+            if any(ch in target for ch in ("<", ">", "*")) or "..." in target:
+                continue
+            rel_part = target.split("#", 1)[0].split("?", 1)[0]
+            if not rel_part:
+                continue
+            found.append((lineno, target))
+    return found
+
+
+def _is_forbidden_cache_dir(name: str) -> bool:
+    return name in FORBIDDEN_CACHE_DIR_NAMES or name.startswith(".venv-")
+
+
+def _scan_forbidden_cache_entries(scan_root: Path, label_prefix: str) -> List[str]:
+    errors: List[str] = []
+    if not scan_root.is_dir():
+        return errors
+    for root, dirnames, filenames in os.walk(scan_root):
+        root_path = Path(root)
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        for dname in sorted(list(dirnames)):
+            if _is_forbidden_cache_dir(dname):
+                rel = (root_path / dname).relative_to(scan_root).as_posix()
+                errors.append(
+                    f"[Gate 6] Forbidden cache/venv directory found in {label_prefix}: {rel}"
+                )
+                dirnames.remove(dname)
+        for fname in sorted(filenames):
+            fpath = root_path / fname
+            if fpath.suffix in FORBIDDEN_CACHE_SUFFIXES:
+                rel = fpath.relative_to(scan_root).as_posix()
+                errors.append(
+                    f"[Gate 6] Forbidden bytecode file found in {label_prefix}: {rel}"
+                )
     return errors
 
 
 def _check_gate6_hygiene_and_length(ctx: CheckContext) -> Tuple[List[str], List[str]]:
     errors: List[str] = []
     warnings: List[str] = []
+    if not ctx.filter_kw:
+        errors.extend(_scan_forbidden_cache_entries(ctx.repo_root, "repository"))
+        if ctx.skills_root.is_dir() and not ctx.skills_root.resolve().is_relative_to(ctx.repo_root.resolve()):
+            errors.extend(_scan_forbidden_cache_entries(ctx.skills_root, "skills/"))
+
     for skill_dir in _iter_skill_dirs(ctx.skills_root, ctx.filter_kw, managed_only=False):
-        for state_file in sorted(skill_dir.rglob("*-state.json")):
-            if any(part in IGNORE_NAMES for part in state_file.parts):
-                continue
-            if state_file.is_file():
-                rel = state_file.relative_to(skill_dir)
-                errors.append(f"[Gate 6] Runtime state file found in skill directory: {skill_dir.name}/{rel}")
+        if ctx.filter_kw:
+            errors.extend(_scan_forbidden_cache_entries(skill_dir, f"skill directory {skill_dir.name}"))
+        for root, dirnames, filenames in os.walk(skill_dir):
+            root_path = Path(root)
+            dirnames[:] = [d for d in sorted(dirnames) if not _is_forbidden_cache_dir(d)]
+            for fname in sorted(filenames):
+                if fname.endswith("-state.json"):
+                    rel = (root_path / fname).relative_to(skill_dir).as_posix()
+                    errors.append(f"[Gate 6] Runtime state file found in skill directory: {skill_dir.name}/{rel}")
 
         skill_md = skill_dir / "SKILL.md"
         if skill_md.is_file():
-            line_count = len(skill_md.read_text(encoding="utf-8").splitlines())
+            md_text = skill_md.read_text(encoding="utf-8")
+            description = _parse_frontmatter_description_from_text(md_text)
+            if description is not None:
+                desc_bytes = len(description.encode("utf-8"))
+                if desc_bytes > SKILL_DESCRIPTION_MAX_BYTES:
+                    errors.append(
+                        f"[Gate 6] {skill_dir.name}/SKILL.md description is {desc_bytes} B "
+                        f"(exceeds {SKILL_DESCRIPTION_MAX_BYTES}-byte limit)"
+                    )
+            line_count = len(md_text.splitlines())
             if line_count > SKILL_MD_MAX_LINES:
                 warnings.append(
                     f"[Gate 6] {skill_dir.name}/SKILL.md has {line_count} lines "
                     f"(exceeds {SKILL_MD_MAX_LINES}-line soft limit)"
                 )
     return errors, warnings
+
+
+def _check_plugin_skill_collisions(ctx: CheckContext) -> List[str]:
+    if ctx.ci:
+        return []
+    errors: List[str] = []
+    plugins_cfg: Dict[str, Any] = {}
+    if ctx.gemini_config_path.is_file():
+        try:
+            raw_cfg = json.loads(ctx.gemini_config_path.read_text(encoding="utf-8"))
+            if isinstance(raw_cfg, dict) and isinstance(raw_cfg.get("plugins"), dict):
+                plugins_cfg = raw_cfg["plugins"]
+        except (OSError, ValueError):
+            plugins_cfg = {}
+
+    global_skills: Set[str] = set()
+    if ctx.gemini_skills_dir.is_dir():
+        for entry in sorted(ctx.gemini_skills_dir.iterdir()):
+            if entry.name.startswith(".") or entry.name in IGNORE_NAMES:
+                continue
+            if entry.is_dir():
+                global_skills.add(entry.name)
+
+    plugin_skills: Dict[str, List[str]] = {}
+    if ctx.gemini_plugins_dir.is_dir():
+        for plugin_dir in sorted(ctx.gemini_plugins_dir.iterdir()):
+            if not plugin_dir.is_dir() or plugin_dir.name.startswith("."):
+                continue
+            plugin_name = plugin_dir.name
+            entry_cfg = plugins_cfg.get(plugin_name)
+            if isinstance(entry_cfg, dict) and entry_cfg.get("enabled") is False:
+                continue
+            p_skills_dir = plugin_dir / "skills"
+            if not p_skills_dir.is_dir():
+                continue
+            for skill_entry in sorted(p_skills_dir.iterdir()):
+                if not skill_entry.is_dir() or skill_entry.name.startswith(".") or skill_entry.name in IGNORE_NAMES:
+                    continue
+                plugin_skills.setdefault(skill_entry.name, []).append(plugin_name)
+
+    for skill_name, owners in sorted(plugin_skills.items()):
+        if not ctx.matches_filter(skill_name, *owners):
+            continue
+        if len(owners) > 1:
+            errors.append(
+                f"[Plugins] Duplicate skill name '{skill_name}' across enabled plugins: {', '.join(owners)}"
+            )
+        if skill_name in global_skills:
+            errors.append(
+                f"[Plugins] Skill '{skill_name}' in global skills dir conflicts with enabled plugin(s): "
+                f"{', '.join(owners)}"
+            )
+    return errors
 
 
 def check_governance(
@@ -673,6 +1013,8 @@ def check_governance(
     filter_kw: str = "",
     ci: bool = False,
     gemini_skills_dir: Path = GEMINI_SKILLS_DIR,
+    gemini_plugins_dir: Path = GEMINI_PLUGINS_DIR,
+    gemini_config_path: Path = GEMINI_CONFIG_PATH,
 ) -> Tuple[List[str], List[str]]:
     # In flat CC Switch runtime dir (no skills/ subdir and no skill-graph.json), skip repo governance gates.
     if repo_root == skills_root and not (repo_root / "skill-graph.json").is_file():
@@ -688,6 +1030,8 @@ def check_governance(
         filter_kw=filter_kw,
         ci=ci,
         gemini_skills_dir=gemini_skills_dir,
+        gemini_plugins_dir=gemini_plugins_dir,
+        gemini_config_path=gemini_config_path,
     )
     errors: List[str] = list(load_errors)
     warnings: List[str] = []
@@ -699,6 +1043,7 @@ def check_governance(
     gate6_errors, gate6_warnings = _check_gate6_hygiene_and_length(ctx)
     errors.extend(gate6_errors)
     warnings.extend(gate6_warnings)
+    errors.extend(_check_plugin_skill_collisions(ctx))
     return errors, warnings
 
 
@@ -710,6 +1055,8 @@ def run_checks(
     ci: bool = False,
     skip_cc_sync: bool = False,
     gemini_skills_dir: Optional[Path] = None,
+    gemini_plugins_dir: Optional[Path] = None,
+    gemini_config_path: Optional[Path] = None,
     cc_skills_dir: Optional[Path] = None,
     verbose: bool = False,
 ) -> CheckResult:
@@ -719,6 +1066,8 @@ def run_checks(
     else:
         resolved_skills = (resolved_repo / "skills") if (resolved_repo / "skills").is_dir() else resolved_repo
     resolved_gemini = Path(gemini_skills_dir).resolve() if gemini_skills_dir is not None else GEMINI_SKILLS_DIR
+    resolved_plugins = Path(gemini_plugins_dir).resolve() if gemini_plugins_dir is not None else GEMINI_PLUGINS_DIR
+    resolved_config = Path(gemini_config_path).resolve() if gemini_config_path is not None else GEMINI_CONFIG_PATH
     resolved_cc = Path(cc_skills_dir).resolve() if cc_skills_dir is not None else CC_SKILLS_DIR
     resolved_sync_repo = (
         resolved_skills if (repo_root is not None or skills_root is not None) else REPO_SKILLS_DIR
@@ -756,6 +1105,8 @@ def run_checks(
         filter_kw=filter_kw,
         ci=ci,
         gemini_skills_dir=resolved_gemini,
+        gemini_plugins_dir=resolved_plugins,
+        gemini_config_path=resolved_config,
     )
     return result
 

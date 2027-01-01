@@ -1,6 +1,6 @@
 ---
 name: ob-glossary
-description: 维护 Obsidian 领域与项目两级术语库（07_Resource/术语/）的单一写入源。作为底层受控词表（Vocabulary underneath），在直接定名、上游 OB 流程（闪念/假设/课题输出/主题思辨/阅读指引）遇到术语冲突或边界词、socratic-tutor 闭卷训练收尾、从现有文档收割候选词，或将项目术语晋升至领域级时调用。
+description: 维护 Obsidian 两级术语库（07_Resource/术语/）单一写入源。在直接定名、OB 五流程（闪念/假设/课题输出/主题思辨/阅读指引）遇冲突或边界词、socratic-tutor 收尾、文档收割或跨层晋升时调用。
 argument-hint: "待定名/修订的术语（可注明领域/项目） | 从 [[文档]] 收割 | 晋升 <术语> 到 <领域ID> | 校验"
 ---
 
