@@ -10,6 +10,8 @@ Supports:
 - done: mark a block-level reading point completed/archived (or --guide to archive all active points of a guide)
 - sync-batch: pre-validate and apply done[] / reschedule[] / upsert[] via one atomic orca-ir-queue sync-batch call
 
+Every add-base/add-snag/sync-batch upsert reads the target guide point line (read-only)
+and passes an optional `sourceAnchor` (block > heading > snippet) into the sync-batch input.
 add-base/add-snag refuse guides with `status: dormant|archived` unless --force is passed.
 """
 
@@ -28,6 +30,9 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scan_guides  # noqa: E402
 
 
 DEFAULT_VAULT = (
@@ -234,6 +239,16 @@ def verify_block_exists_in_file(vault: Path, rel_path: str, block_id: str) -> bo
         return False
     pattern = re.compile(rf"(?:^|\s)\^{re.escape(block_id)}(?:\s|$)", re.MULTILINE)
     return bool(pattern.search(text))
+
+
+def extract_point_source_anchor(
+    vault: Path,
+    rel_path: str,
+    block_id: str,
+) -> Optional[Dict[str, str]]:
+    """Read-only: derive `sourceAnchor` (block > heading > snippet) for a guide point line."""
+    anchor = scan_guides.extract_source_anchor(vault, rel_path, block_id)
+    return scan_guides.normalize_source_anchor(anchor)
 
 
 def assert_guide_activatable(rel_path: str, vault: Path, force: bool = False) -> str:
@@ -598,6 +613,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "priority": int(args.priority),
                 "title": str(args.title),
             }
+            anchor = extract_point_source_anchor(vault, rel_path, bid)
+            if anchor:
+                inp["sourceAnchor"] = anchor
             if args.schedule_date:
                 inp["nextReviewAt"] = parse_date_key(args.schedule_date)
             batch_ops = [
@@ -620,6 +638,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "blockId": bid,
                 "title": item.get("title", args.title),
                 "priority": item.get("priority", int(args.priority)),
+                "sourceAnchor": item.get("sourceAnchor", anchor),
                 "archivedPreviousBase": list(res_entry.get("archivedBaseIds") or []),
                 "guideStatus": guide_status,
             }
@@ -773,6 +792,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "priority": int(item.get("priority", default_prio)),
                     "title": str(item["title"]),
                 }
+                if item.get("sourceAnchor") is not None:
+                    anchor = scan_guides.normalize_source_anchor(item.get("sourceAnchor"))
+                    if anchor is None:
+                        raise ValueError(
+                            "Invalid sourceAnchor; expected {kind: block|heading|snippet, value: <text>}"
+                        )
+                else:
+                    anchor = extract_point_source_anchor(vault, rel_path, bid)
+                if anchor:
+                    inp["sourceAnchor"] = anchor
                 if item.get("scheduleDate"):
                     inp["nextReviewAt"] = parse_date_key(item["scheduleDate"])
                 ops.append(
@@ -782,7 +811,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "replaceActiveBase": bool(kind == "base" and item.get("replace", False)),
                     }
                 )
-                op_meta.append(("upsert", {"guideStatus": guide_status, "kind": kind, "path": rel_path, "blockId": bid}))
+                op_meta.append(
+                    (
+                        "upsert",
+                        {
+                            "guideStatus": guide_status,
+                            "kind": kind,
+                            "path": rel_path,
+                            "blockId": bid,
+                            "sourceAnchor": anchor,
+                        },
+                    )
+                )
 
             if not ops:
                 print(
@@ -821,6 +861,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             "blockId": meta["blockId"],
                             "title": it.get("title"),
                             "priority": it.get("priority"),
+                            "sourceAnchor": it.get("sourceAnchor", meta.get("sourceAnchor")),
                             "archivedPreviousBase": list(res_item.get("archivedBaseIds") or []),
                             "guideStatus": meta["guideStatus"],
                         }

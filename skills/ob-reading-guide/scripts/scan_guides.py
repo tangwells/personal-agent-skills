@@ -29,6 +29,13 @@ HEADING_RE = re.compile(r"^(#{2,4})\s+(.+?)\s*$")
 CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*-\s*\[([ xX])\]\s*(.+?)\s*$")
 TOP_BULLET_RE = re.compile(r"^-\s+(?!\[[ xX]\])(.+?)\s*$")
 BLOCK_ID_RE = re.compile(r"\^([A-Za-z0-9_-]+)\s*$")
+ANCHOR_LINE_END_BLOCK_RE = re.compile(r"(?:^|\s)\^([A-Za-z0-9-]+)\s*$")
+ANCHOR_BLOCK_VALUE_RE = re.compile(r"^[A-Za-z0-9-]+$")
+ANCHOR_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+ANCHOR_LIST_BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])(?:\s+|$)")
+ANCHOR_LIST_CHECKBOX_RE = re.compile(r"^\[([ xX])\](?:\s+|$)")
+ANCHOR_KINDS = ("block", "heading", "snippet")
+ANCHOR_SNIPPET_MAX_CHARS = 80
 SNAG_LIST_RE = re.compile(
     r"^\s*-\s+\*\*(?P<date>[^｜|\*]+?)\s*[｜|]\s*(?P<status>待补读|已反哺|无需补读)\*\*\s*[：:]\s*(?P<body>.+?)\s*$"
 )
@@ -658,6 +665,238 @@ def extract_wikilinks(body: str, body_start_line: int) -> List[Dict[str, Any]]:
                 continue
             links.append({"line": lineno, "raw": raw, "target": target})
     return links
+
+
+def _normalize_note_target(raw_target: str) -> str:
+    target = str(raw_target or "").strip().replace("\\", "/")
+    while target.startswith("./"):
+        target = target[2:]
+    target = target.lstrip("/")
+    if target.lower().endswith(".md"):
+        target = target[:-3]
+    return target
+
+
+def _wikilink_targets_source(raw_target: str, source_path: str) -> bool:
+    """True when a wikilink target refers to the same note as `source_path`."""
+    if not str(raw_target or "").strip():
+        # `[[#Heading]]` / `[[#^block-id]]` is an explicit self-reference.
+        return bool(_normalize_note_target(source_path))
+    target = _normalize_note_target(raw_target)
+    if not target:
+        return False
+    source = _normalize_note_target(source_path).casefold()
+    if not source:
+        return False
+    t = target.casefold()
+    if t == source:
+        return True
+    if "/" not in t and t == source.rsplit("/", 1)[-1]:
+        return True
+    return source.endswith("/" + t)
+
+
+def _strip_anchor_list_prefix(line: str) -> str:
+    """Strip blockquote, list bullet, and checkbox prefixes from a raw markdown line."""
+    text = str(line or "").lstrip()
+    while text.startswith(">"):
+        text = text[1:].lstrip()
+    m_bullet = ANCHOR_LIST_BULLET_RE.match(text)
+    if m_bullet:
+        text = text[m_bullet.end() :]
+    m_checkbox = ANCHOR_LIST_CHECKBOX_RE.match(text)
+    if m_checkbox:
+        text = text[m_checkbox.end() :]
+    return text.strip()
+
+
+def _snippet_from_anchor_line(line: str) -> str:
+    body = _strip_anchor_list_prefix(line)
+    if not body:
+        return ""
+    collapsed = re.sub(r"\s+", " ", body).strip()
+    if len(collapsed) > ANCHOR_SNIPPET_MAX_CHARS:
+        collapsed = collapsed[:ANCHOR_SNIPPET_MAX_CHARS].rstrip()
+    return collapsed
+
+
+def normalize_source_anchor(anchor: Any) -> Optional[Dict[str, str]]:
+    """Validate and normalize `{kind, value}`; return None when not a usable anchor."""
+    if not isinstance(anchor, dict):
+        return None
+    raw_kind = anchor.get("kind")
+    raw_value = anchor.get("value")
+    if not isinstance(raw_kind, str) or not isinstance(raw_value, str):
+        return None
+    kind = raw_kind.strip().lower()
+    if kind not in ANCHOR_KINDS:
+        return None
+    if kind == "block":
+        value = raw_value.strip()
+        if not ANCHOR_BLOCK_VALUE_RE.fullmatch(value):
+            return None
+        return {"kind": kind, "value": value}
+    if "\r" in raw_value or "\n" in raw_value:
+        return None
+    if kind == "heading":
+        value = raw_value.strip()
+        if not value:
+            return None
+        return {"kind": kind, "value": value}
+    # kind == "snippet"
+    value = re.sub(r"\s+", " ", raw_value).strip()
+    if not value or len(value) > ANCHOR_SNIPPET_MAX_CHARS:
+        return None
+    return {"kind": kind, "value": value}
+
+
+def _heading_anchor_text(line: str) -> Optional[str]:
+    m = ANCHOR_HEADING_RE.match(str(line or ""))
+    if not m:
+        return None
+    text = re.sub(r"\s+#+\s*$", "", m.group(2)).strip()
+    return text or None
+
+
+def extract_anchor_from_line(
+    line: str,
+    source_path: str,
+    nearest_heading: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    """Extract the highest-priority Obsidian anchor from one guide markdown line.
+
+    Priority: line-end `^block-id` / same-source wikilink block ref (block) >
+    same-source wikilink heading ref (heading) > list-stripped snippet >
+    nearest heading above > None.
+    """
+    raw_line = str(line or "")
+
+    # Priority 1a: trailing Obsidian block ID on the raw reading point line itself.
+    m_end = ANCHOR_LINE_END_BLOCK_RE.search(raw_line)
+    if m_end:
+        return {"kind": "block", "value": m_end.group(1)}
+
+    # Priority 1b / 2: same-source wikilink references (block refs win over headings).
+    cleaned = INLINE_CODE_RE.sub("", raw_line)
+    heading_ref: Optional[str] = None
+    for m in WIKILINK_RE.finditer(cleaned):
+        inner = m.group(1).strip()
+        link_part = inner.split("|", 1)[0].rstrip("\\").strip()
+        target, sep, fragment = link_part.partition("#")
+        if not sep:
+            continue
+        frag = fragment.strip()
+        if not frag or not _wikilink_targets_source(target, source_path):
+            continue
+        if frag.startswith("^"):
+            bid = frag[1:].strip()
+            if ANCHOR_BLOCK_VALUE_RE.fullmatch(bid):
+                return {"kind": "block", "value": bid}
+            continue
+        if heading_ref is None:
+            heading_ref = frag
+    if heading_ref:
+        return {"kind": "heading", "value": heading_ref}
+
+    # Priority 3: snippet fallback from the original line.
+    snippet = _snippet_from_anchor_line(raw_line)
+    if snippet:
+        return {"kind": "snippet", "value": snippet}
+
+    # Empty after prefix stripping: fall back to the nearest heading above.
+    heading = str(nearest_heading or "").strip()
+    if heading:
+        return {"kind": "heading", "value": heading}
+    return None
+
+
+def _body_lines_with_start(text: str) -> Tuple[List[str], int]:
+    """Return full-text lines plus the 1-based first body line (skips YAML frontmatter)."""
+    raw_text = str(text or "")
+    _, _, body_start_line = parse_frontmatter(raw_text)
+    return raw_text.splitlines(), max(1, int(body_start_line))
+
+
+def find_nearest_heading_above(text: str, line_number: int) -> Optional[str]:
+    """Return the nearest Markdown heading strictly above 1-based `line_number`."""
+    lines, body_start = _body_lines_with_start(text)
+    in_code = False
+    heading: Optional[str] = None
+    upper = min(max(0, int(line_number) - 1), len(lines))
+    for idx in range(body_start - 1, upper):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        parsed = _heading_anchor_text(raw)
+        if parsed:
+            heading = parsed
+    return heading
+
+
+def extract_anchor_for_line(
+    text: str,
+    source_path: str,
+    line_number: int,
+) -> Optional[Dict[str, str]]:
+    """Extract the anchor for a 1-based `line_number` in a guide markdown document."""
+    lines, body_start = _body_lines_with_start(text)
+    if line_number < body_start or line_number > len(lines):
+        return None
+    raw_line = lines[line_number - 1]
+    heading = find_nearest_heading_above(text, line_number)
+    return extract_anchor_from_line(raw_line, source_path, heading)
+
+
+def extract_anchor_for_block(
+    text: str,
+    source_path: str,
+    block_id: str,
+) -> Optional[Dict[str, str]]:
+    """Locate the line defining `^block_id` in guide markdown and extract its anchor."""
+    bid = str(block_id or "").strip().lstrip("^")
+    if not bid:
+        return None
+    lines, body_start = _body_lines_with_start(text)
+    definition_re = re.compile(rf"(?:^|\s)\^{re.escape(bid)}\s*$")
+    in_code = False
+    heading: Optional[str] = None
+    for idx in range(body_start - 1, len(lines)):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        parsed_heading = _heading_anchor_text(raw)
+        if parsed_heading:
+            heading = parsed_heading
+        if definition_re.search(raw):
+            return extract_anchor_from_line(raw, source_path, heading)
+    return None
+
+
+def extract_source_anchor(
+    vault: Path,
+    rel_path: str,
+    block_id: str,
+) -> Optional[Dict[str, str]]:
+    """Read-only: extract the `sourceAnchor` for `^block_id` inside a vault markdown file."""
+    try:
+        fp = safe_resolve_under(vault, rel_path)
+    except (ValueError, OSError):
+        return None
+    if not fp.is_file():
+        return None
+    try:
+        text = fp.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    return extract_anchor_for_block(text, rel_path, block_id)
 
 
 ORCA_CLI_TIMEOUT_SECONDS = 30

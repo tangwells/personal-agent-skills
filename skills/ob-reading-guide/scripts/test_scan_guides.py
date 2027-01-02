@@ -474,6 +474,313 @@ class TestScanGuides(unittest.TestCase):
         self.assertEqual(guides[0]["status"], "active")
         self.assertEqual(guides[0]["projects"], [])
 
+    def test_anchor_priority_1_line_end_block_id(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- [ ] 强绑定导致无解 ^IR-snag0001",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "block", "value": "IR-snag0001"},
+        )
+        # Trailing whitespace is tolerated, and line-end block ID beats wikilink refs.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 卡点 [[20261224-Bridge#^other-block]] [[20261224-Bridge#Sec. 3]] ^IR-self-01   ",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "block", "value": "IR-self-01"},
+        )
+        # Standalone Obsidian block ID lines match Priority 1 block directly.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "^IR-base0001",
+                rel,
+                "2.1 冷启动底座",
+            ),
+            {"kind": "block", "value": "IR-base0001"},
+        )
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "   ^IR-base0002   ",
+                rel,
+                "2.1 冷启动底座",
+            ),
+            {"kind": "block", "value": "IR-base0002"},
+        )
+        # Stripping inline code must not fabricate a trailing block ID on raw lines.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 复杂度 `n`^2",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "snippet", "value": "复杂度 `n`^2"},
+        )
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 说明 ^IR-01 `备注`",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "snippet", "value": "说明 ^IR-01 `备注`"},
+        )
+
+    def test_anchor_priority_1_same_source_wikilink_block_ref(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 卡点见 [[20261224-Bridge#^blk-ref-01|别名]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "block", "value": "blk-ref-01"},
+        )
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 卡点见 [[07_Resource/Personal/20261224-Bridge.md#^blk-ref-02]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "block", "value": "blk-ref-02"},
+        )
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 同页自引用 [[#^blk-self]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "block", "value": "blk-self"},
+        )
+        # A block ref to another note is not eligible; fall through to snippet.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 卡点见 [[OtherNote#^blk-other]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "snippet", "value": "卡点见 [[OtherNote#^blk-other]]"},
+        )
+        # Inline code is not a real wikilink.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 示例 `[[20261224-Bridge#^fake-code]]` 说明",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "snippet", "value": "示例 `[[20261224-Bridge#^fake-code]]` 说明"},
+        )
+
+    def test_anchor_priority_2_same_source_wikilink_heading_ref(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 详见 [[20261224-Bridge#2.2 白天卡点队列]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "heading", "value": "2.2 白天卡点队列"},
+        )
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 详见 [[07_Resource/Personal/20261224-Bridge#3. 路由表|跳转]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "heading", "value": "3. 路由表"},
+        )
+        # Same-source block ref outranks a same-source heading ref.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 见 [[20261224-Bridge#Sec. 3]] 与 [[20261224-Bridge#^blk-win]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "block", "value": "blk-win"},
+        )
+        # A heading link to another note is not eligible; fall through to snippet.
+        self.assertEqual(
+            scan_guides.extract_anchor_from_line(
+                "- 见 [[OtherNote#Sec. 3]]",
+                rel,
+                "2.2 白天卡点队列",
+            ),
+            {"kind": "snippet", "value": "见 [[OtherNote#Sec. 3]]"},
+        )
+        # Degenerate empty-after-normalization targets must not be misclassified as self-refs.
+        for bad_self_link in ("- 见 [[/#H]]", "- 见 [[.md#H]]", "- 见 [[./#H]]"):
+            with self.subTest(line=bad_self_link):
+                self.assertEqual(
+                    scan_guides.extract_anchor_from_line(
+                        bad_self_link,
+                        rel,
+                        "2.2 白天卡点队列",
+                    ),
+                    {"kind": "snippet", "value": bad_self_link.lstrip("- ")},
+                )
+
+    def test_anchor_priority_3_snippet_strips_prefixes_and_collapses_whitespace(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        cases = {
+            "- [ ]   强绑定   导致无解\t边界": "强绑定 导致无解 边界",
+            "- [x] 已完成卡点": "已完成卡点",
+            "- 普通列表卡点": "普通列表卡点",
+            "* 星号列表卡点": "星号列表卡点",
+            "1. 编号列表卡点": "编号列表卡点",
+            "> - [ ] 引用块卡点": "引用块卡点",
+            "[ ] 无项目符号复选框卡点": "无项目符号复选框卡点",
+        }
+        self.assertEqual(len(cases), 7)
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(
+                    scan_guides.extract_anchor_from_line(line, rel, "2.2 白天卡点队列"),
+                    {"kind": "snippet", "value": expected},
+                )
+
+    def test_anchor_snippet_truncates_to_80_chars(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        body = "卡" * 60 + " " + "A" * 40
+        anchor = scan_guides.extract_anchor_from_line(f"- [ ] {body}", rel, "2.2 白天卡点队列")
+        self.assertIsNotNone(anchor)
+        assert anchor is not None
+        self.assertEqual(anchor["kind"], "snippet")
+        self.assertLessEqual(len(anchor["value"]), 80)
+        self.assertEqual(anchor["value"], ("卡" * 60 + " " + "A" * 19))
+
+    def test_anchor_empty_after_prefix_falls_back_to_nearest_heading(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        for empty_line in ("- [ ]", "- [x]   ", "- ", "* ", "1. "):
+            with self.subTest(line=empty_line):
+                self.assertEqual(
+                    scan_guides.extract_anchor_from_line(empty_line, rel, "2.2 白天卡点队列"),
+                    {"kind": "heading", "value": "2.2 白天卡点队列"},
+                )
+
+        guide_text = "\n".join(
+            [
+                "## 2. 行动队列",
+                "### 2.2 白天卡点队列",
+                "- [ ]",
+            ]
+        )
+        self.assertEqual(
+            scan_guides.extract_anchor_for_line(guide_text, rel, 3),
+            {"kind": "heading", "value": "2.2 白天卡点队列"},
+        )
+
+    def test_anchor_none_boundaries(self) -> None:
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        self.assertIsNone(scan_guides.extract_anchor_from_line("- [ ]", rel, None))
+        self.assertIsNone(scan_guides.extract_anchor_from_line("", rel, ""))
+        guide_text = "## 2. 行动队列\n\n- 无锚点说明\n"
+        self.assertIsNone(scan_guides.extract_anchor_for_block(guide_text, rel, "IR-missing"))
+        self.assertIsNone(scan_guides.extract_anchor_for_line(guide_text, rel, 99))
+        fm_guide = "\n".join(
+            [
+                "---",
+                "title: frontmatter 忽略",
+                "guide_format: bridge",
+                "---",
+                "## 2. 行动队列",
+                "- 正文行",
+            ]
+        )
+        self.assertIsNone(scan_guides.extract_anchor_for_line(fm_guide, rel, 1))
+        self.assertIsNone(scan_guides.extract_anchor_for_line(fm_guide, rel, 2))
+        self.assertIsNone(scan_guides.extract_anchor_for_line(fm_guide, rel, 4))
+        self.assertEqual(
+            scan_guides.extract_anchor_for_line(fm_guide, rel, 6),
+            {"kind": "snippet", "value": "正文行"},
+        )
+
+    def test_normalize_source_anchor_strict_validation(self) -> None:
+        self.assertEqual(
+            scan_guides.normalize_source_anchor({"kind": "block", "value": "IR-snag0001"}),
+            {"kind": "block", "value": "IR-snag0001"},
+        )
+        self.assertEqual(
+            scan_guides.normalize_source_anchor({"kind": "heading", "value": "  Sec. 2  "}),
+            {"kind": "heading", "value": "Sec. 2"},
+        )
+        self.assertEqual(
+            scan_guides.normalize_source_anchor({"kind": "snippet", "value": "  强绑定\t 导致无解  "}),
+            {"kind": "snippet", "value": "强绑定 导致无解"},
+        )
+        # Non-string kind/value must be rejected instead of silently coerced with str().
+        invalid_cases = [
+            {"kind": ["block"], "value": "IR-snag0001"},
+            {"kind": "block", "value": ["IR-snag0001"]},
+            {"kind": True, "value": "IR-snag0001"},
+            {"kind": "block", "value": 123},
+            {"kind": "heading", "value": False},
+            {"kind": "snippet", "value": None},
+            # Invalid block IDs
+            {"kind": "block", "value": "^IR-snag0001"},
+            {"kind": "block", "value": "IR_bad"},
+            {"kind": "block", "value": "IR bad"},
+            {"kind": "block", "value": ""},
+            # Multiline or empty headings
+            {"kind": "heading", "value": "line1\nline2"},
+            {"kind": "heading", "value": "line1\rline2"},
+            {"kind": "heading", "value": "   "},
+            # Multiline, empty, or over-length snippets
+            {"kind": "snippet", "value": "a\nb"},
+            {"kind": "snippet", "value": "a\rb"},
+            {"kind": "snippet", "value": "   "},
+            {"kind": "snippet", "value": "x" * 81},
+        ]
+        self.assertEqual(len(invalid_cases), 17)
+        for bad in invalid_cases:
+            with self.subTest(bad=bad):
+                self.assertIsNone(scan_guides.normalize_source_anchor(bad))
+
+    def test_extract_source_anchor_from_vault_file_by_block_id(self) -> None:
+        vault = Path(self.tmp.name) / "anchor-vault"
+        personal = vault / "07_Resource" / "Personal"
+        personal.mkdir(parents=True)
+        guide = personal / "20261224-Bridge.md"
+        guide.write_text(
+            "\n".join(
+                [
+                    "---",
+                    "title: 锚点测试",
+                    "guide_format: bridge",
+                    "status: active",
+                    "---",
+                    "## 2. 行动队列",
+                    "### 2.1 冷启动底座",
+                    "- [ ] 底座卡点说明 ^IR-base0001",
+                    "### 2.2 白天卡点队列",
+                    "- [ ] 卡点说明 ^IR-snag0001",
+                    "- 复杂度 `n`^2",
+                    "- 说明 ^IR-01 `备注`",
+                    "```",
+                    "- 代码块占位 ^IR-code0001",
+                    "```",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        rel = "07_Resource/Personal/20261224-Bridge.md"
+        self.assertEqual(
+            scan_guides.extract_source_anchor(vault, rel, "IR-snag0001"),
+            {"kind": "block", "value": "IR-snag0001"},
+        )
+        self.assertEqual(
+            scan_guides.extract_source_anchor(vault, rel, "^IR-base0001"),
+            {"kind": "block", "value": "IR-base0001"},
+        )
+        self.assertIsNone(scan_guides.extract_source_anchor(vault, rel, "IR-code0001"))
+        self.assertIsNone(scan_guides.extract_source_anchor(vault, rel, "IR-01"))
+        self.assertIsNone(scan_guides.extract_source_anchor(vault, rel, "IR-missing"))
+        self.assertIsNone(
+            scan_guides.extract_source_anchor(vault, "../outside.md", "IR-snag0001")
+        )
+
     def test_index_status_filter_cli(self) -> None:
         guides_dir = Path(self.tmp.name) / "status-filter"
         guides_dir.mkdir()

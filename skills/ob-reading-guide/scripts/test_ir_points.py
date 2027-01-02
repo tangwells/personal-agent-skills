@@ -347,6 +347,8 @@ if cmd == "sync-batch":
                     existing["priority"] = int(inp["priority"])
                 if "nextReviewAt" in inp:
                     existing["nextReviewAt"] = inp["nextReviewAt"]
+                if "sourceAnchor" in inp:
+                    existing["sourceAnchor"] = inp["sourceAnchor"]
                 if "doneReason" in inp:
                     existing["doneReason"] = inp["doneReason"]
                 elif existing.get("status") != "done":
@@ -369,6 +371,8 @@ if cmd == "sync-batch":
                     "doneReason": inp.get("doneReason"),
                     "title": inp.get("title", ""),
                 }
+                if inp.get("sourceAnchor") is not None:
+                    new_it["sourceAnchor"] = inp["sourceAnchor"]
                 draft.append(new_it)
                 results.append({"index": i, "op": op, "item": dict(new_it), "upserted": False, "archivedBaseIds": archived})
         else:
@@ -635,6 +639,211 @@ class TestIrPointsOrcaBackend(unittest.TestCase):
         items = {it["blockId"]: it for it in self.read_items()}
         self.assertEqual(items["IR-snag0001"]["guidePointKind"], "snag")
         self.assertEqual(items["IR-snag0001"]["priority"], 7)
+
+    def test_add_base_extracts_source_anchor_and_keeps_idempotent_upsert(self) -> None:
+        first = self.run_script(
+            "add-base",
+            "--guide",
+            "20261224-Bridge",
+            "--block-id",
+            "IR-base0001",
+            "--title",
+            "底座1刷新",
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        first_data = json.loads(first.stdout)
+        expected_anchor = {"kind": "block", "value": "IR-base0001"}
+        self.assertEqual(first_data["result"]["sourceAnchor"], expected_anchor)
+
+        ops = [c for c in self.read_calls() if c["cmd"] == "sync-batch-ops"][-1]["ops"]
+        self.assertEqual(len(ops), 1)
+        self.assertEqual(ops[0]["op"], "upsert")
+        self.assertEqual(ops[0]["input"]["sourceAnchor"], expected_anchor)
+        # Dedup / pointer identity fields stay unchanged.
+        self.assertEqual(ops[0]["input"]["sourcePath"], "07_Resource/Personal/20261224-Bridge.md")
+        self.assertEqual(ops[0]["input"]["blockId"], "IR-base0001")
+        self.assertEqual(ops[0]["input"]["guidePointKind"], "base")
+        self.assertEqual(ops[0]["input"]["title"], "底座1刷新")
+
+        items = self.read_items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["id"], "ir-0001")
+        self.assertEqual(items[0]["title"], "底座1刷新")
+        self.assertEqual(items[0]["priority"], 5)
+        self.assertEqual(items[0]["sourceAnchor"], expected_anchor)
+
+        second = self.run_script(
+            "add-base",
+            "--guide",
+            "20261224-Bridge",
+            "--block-id",
+            "IR-base0001",
+            "--title",
+            "底座1再次刷新",
+            "--priority",
+            "5",
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        second_data = json.loads(second.stdout)
+        self.assertEqual(second_data["result"]["action"], "updated")
+        self.assertEqual(second_data["result"]["sourceAnchor"], expected_anchor)
+        items_after = self.read_items()
+        self.assertEqual(len(items_after), 1)
+        self.assertEqual(items_after[0]["id"], "ir-0001")
+        self.assertEqual(items_after[0]["title"], "底座1再次刷新")
+        self.assertEqual(items_after[0]["sourceAnchor"], expected_anchor)
+
+    def test_add_snag_extracts_source_anchor_and_omits_when_absent(self) -> None:
+        snag = self.run_script(
+            "add-snag",
+            "--guide",
+            "20261224-Bridge",
+            "--block-id",
+            "IR-snag0001",
+            "--title",
+            "卡点1",
+        )
+        self.assertEqual(snag.returncode, 0, snag.stderr)
+        snag_data = json.loads(snag.stdout)
+        expected_anchor = {"kind": "block", "value": "IR-snag0001"}
+        self.assertEqual(snag_data["result"]["sourceAnchor"], expected_anchor)
+        ops = [c for c in self.read_calls() if c["cmd"] == "sync-batch-ops"][-1]["ops"]
+        self.assertEqual(ops[0]["input"]["sourceAnchor"], expected_anchor)
+        items = {it["blockId"]: it for it in self.read_items()}
+        self.assertEqual(items["IR-snag0001"]["sourceAnchor"], expected_anchor)
+
+        missing = self.run_script(
+            "add-snag",
+            "--guide",
+            "20261224-Bridge",
+            "--block-id",
+            "IR-missing999",
+            "--title",
+            "无锚点卡点",
+            "--skip-anchor-check",
+            "--dry-run",
+        )
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        missing_data = json.loads(missing.stdout)
+        self.assertIsNone(missing_data["result"]["sourceAnchor"])
+        missing_ops = [c for c in self.read_calls() if c["cmd"] == "sync-batch-ops"][-1]["ops"]
+        self.assertNotIn("sourceAnchor", missing_ops[0]["input"])
+
+    def test_sync_batch_upsert_passes_source_anchor_json(self) -> None:
+        spec_path = self.root / "anchor-spec.json"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "upsert": [
+                        {
+                            "guide": "20261224-Bridge",
+                            "blockId": "IR-snag0001",
+                            "title": "批量卡点",
+                            "kind": "snag",
+                        },
+                        {
+                            "guide": "20261224-Bridge",
+                            "blockId": "IR-missing999",
+                            "title": "批量无锚点卡点",
+                            "kind": "snag",
+                        },
+                        {
+                            "guide": "20261224-Bridge",
+                            "blockId": "IR-explicit01",
+                            "title": "批量显式锚点卡点",
+                            "kind": "snag",
+                            "sourceAnchor": {"kind": "heading", "value": "Sec. 2"},
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        proc = self.run_script("sync-batch", "--spec", str(spec_path), "--skip-anchor-check")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(len(data["upserted"]), 3)
+        expected_anchor = {"kind": "block", "value": "IR-snag0001"}
+        self.assertEqual(data["upserted"][0]["sourceAnchor"], expected_anchor)
+        self.assertIsNone(data["upserted"][1]["sourceAnchor"])
+        self.assertEqual(data["upserted"][2]["sourceAnchor"], {"kind": "heading", "value": "Sec. 2"})
+
+        ops = [c for c in self.read_calls() if c["cmd"] == "sync-batch-ops"][-1]["ops"]
+        self.assertEqual(len(ops), 3)
+        self.assertEqual(ops[0]["input"]["sourceAnchor"], expected_anchor)
+        self.assertNotIn("sourceAnchor", ops[1]["input"])
+        self.assertEqual(ops[2]["input"]["sourceAnchor"], {"kind": "heading", "value": "Sec. 2"})
+        items = {it["blockId"]: it for it in self.read_items()}
+        self.assertEqual(items["IR-snag0001"]["sourceAnchor"], expected_anchor)
+        self.assertNotIn("sourceAnchor", items.get("IR-missing999", {}))
+        self.assertEqual(items["IR-explicit01"]["sourceAnchor"], {"kind": "heading", "value": "Sec. 2"})
+
+    def test_sync_batch_rejects_malformed_explicit_source_anchor(self) -> None:
+        bad_anchors = [
+            {"kind": "paragraph", "value": ""},
+            {"kind": ["block"], "value": "IR-snag0001"},
+            {"kind": "block", "value": "^IR-snag0001"},
+            {"kind": "block", "value": "IR_bad"},
+            {"kind": "heading", "value": "line1\nline2"},
+            {"kind": "snippet", "value": "a\nb"},
+            {"kind": "snippet", "value": "x" * 81},
+        ]
+        self.assertEqual(len(bad_anchors), 7)
+        for idx, bad_anchor in enumerate(bad_anchors):
+            with self.subTest(bad_anchor=bad_anchor):
+                spec_path = self.root / f"bad-anchor-spec-{idx}.json"
+                spec_path.write_text(
+                    json.dumps(
+                        {
+                            "upsert": [
+                                {
+                                    "guide": "20261224-Bridge",
+                                    "blockId": "IR-snag0001",
+                                    "title": "坏锚点",
+                                    "kind": "snag",
+                                    "sourceAnchor": bad_anchor,
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                proc = self.run_script("sync-batch", "--spec", str(spec_path))
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("Invalid sourceAnchor", proc.stderr)
+
+    def test_extract_point_source_anchor_handles_heading_and_snippet_fallbacks(self) -> None:
+        rel = "07_Resource/Personal/20261224-Fallback.md"
+        fp = self.guides / "20261224-Fallback.md"
+        fp.write_text(
+            "\n".join(
+                [
+                    "---",
+                    "title: 兜底锚点",
+                    "guide_format: bridge",
+                    "status: active",
+                    "---",
+                    "## 2. 行动队列",
+                    "### 2.2 白天卡点队列",
+                    "- [ ] 同源标题卡点 [[20261224-Fallback#信号边界]] ^IR_heading01",
+                    "- [ ]   普通   列表\t卡点  ^IR_snippet01",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            ir_points.extract_point_source_anchor(self.vault, rel, "IR_heading01"),
+            {"kind": "heading", "value": "信号边界"},
+        )
+        # Underscore IDs are outside the frozen `[A-Za-z0-9-]+` block-ID grammar,
+        # so the line-end block regex does not match and snippet fallback applies.
+        self.assertEqual(
+            ir_points.extract_point_source_anchor(self.vault, rel, "IR_snippet01"),
+            {"kind": "snippet", "value": "普通 列表 卡点 ^IR_snippet01"},
+        )
 
     def test_add_base_refuses_dormant_guide_unless_forced(self) -> None:
         proc = self.run_script(
