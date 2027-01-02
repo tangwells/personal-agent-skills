@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -74,7 +75,14 @@ class TestObTopicPrecheck(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _valid_md(self, extra_body: str = "", publish: bool = False, extra_h2: str = "") -> str:
+    def _valid_md(
+        self,
+        extra_body: str = "",
+        publish: bool = False,
+        extra_h2: str = "",
+        footnote: str = "",
+    ) -> str:
+        footnote_body = footnote or f"[节拍时间](marginnote4app://note/{CARD_A1})"
         return (
             "---\n"
             "tags:\n"
@@ -93,8 +101,343 @@ class TestObTopicPrecheck(unittest.TestCase):
             f"{extra_h2}\n"
             "## 开放问题\n\n"
             "- 待补充实际节拍波动数据。\n\n"
-            f"[^1]: [节拍时间](marginnote4app://note/{CARD_A1})\n"
+            f"[^1]: {footnote_body}\n"
         )
+
+    def _write_moc_cards(self, cards):
+        moc = json.loads(self.moc_path.read_text(encoding="utf-8"))
+        moc["nodes"] = [
+            {
+                "noteid": ROOT_A,
+                "title": "装配线平衡",
+                "role": "概念卡",
+                "parent": None,
+                "children": [card["noteid"] for card in cards],
+                "bodyText": "",
+                "bodyPreview": "",
+            }
+        ] + cards
+        self.moc_path.write_text(
+            json.dumps(moc, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def _run_page_case(self, footnote: str):
+        staged = self.staged_dir / "S26Q4_910.md"
+        staged.write_text(
+            self._valid_md(footnote=footnote),
+            encoding="utf-8",
+        )
+        return precheck.run_precheck(
+            staged_path=staged,
+            target_path=self.vault / "05_Study" / "S26Q4_910.md",
+            vault=self.vault,
+            redact_terms_path=self.redact_file,
+            moc_json=str(self.moc_path),
+            rel_json=str(self.rel_path),
+        )
+
+    @staticmethod
+    def _card(noteid: str, title: str, *, page=None, origin: str = ""):
+        card = {
+            "noteid": noteid,
+            "title": title,
+            "role": "原子卡",
+            "parent": ROOT_A,
+            "children": [],
+            "bodyText": title,
+            "bodyPreview": title,
+            "origin": origin,
+        }
+        if page is not None:
+            card["sourceAnchor"] = {"page": page}
+        return card
+
+    def test_citation_page_exact_single_page_matches(self) -> None:
+        card = self._card(CARD_A1, "单页证据", page=9)
+        self._write_moc_cards([card])
+        res = self._run_page_case(
+            f"PDF p.9 [单页证据](marginnote4app://note/{CARD_A1})"
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(
+            any(err.startswith("[CITATION_PAGE_MISMATCH]") for err in res["blockingErrors"])
+        )
+        staged = self.staged_dir / "S26Q4_910.md"
+        res_moc_only = precheck.run_precheck(
+            staged_path=staged,
+            target_path=self.vault / "05_Study" / "S26Q4_910.md",
+            vault=self.vault,
+            redact_terms_path=self.redact_file,
+            moc_json=str(self.moc_path),
+            offline=True,
+        )
+        self.assertTrue(res_moc_only["ok"], res_moc_only)
+
+    def test_citation_page_ranges_match_all_cited_cards(self) -> None:
+        card_8 = self._card("BBBB0001-0000-0000-0000-000000000001", "第8页", page=8)
+        card_9 = self._card("BBBB0002-0000-0000-0000-000000000002", "第9页", origin="书 · p.9")
+        self._write_moc_cards([card_8, card_9])
+        links = (
+            f"[第8页](marginnote4app://note/{card_8['noteid']})、"
+            f"[第9页](marginnote4app://note/{card_9['noteid']})"
+        )
+        for pages in ("p.8-9", "p.8–9", "p.8—9", "p. 8 - 9"):
+            with self.subTest(pages=pages):
+                res = self._run_page_case(f"{pages} {links}")
+                self.assertTrue(res["ok"], res)
+
+        pdf_cards = [
+            self._card(
+                f"BBBB{i:04X}-0000-0000-0000-{i:012X}",
+                f"第{i}页",
+                page=i,
+            )
+            for i in range(250, 263)
+        ]
+        self._write_moc_cards(pdf_cards)
+        pdf_links = "、".join(
+            f"[第{card['noteid'][4:8]}页](marginnote4app://note/{card['noteid']})"
+            for card in pdf_cards
+        )
+        res = self._run_page_case(f"PDF p.250-262 {pdf_links}")
+        self.assertTrue(res["ok"], res)
+
+    def test_citation_page_extra_page_reports_exact_code(self) -> None:
+        cards = [
+            self._card("BBBB0011-0000-0000-0000-000000000011", "证据甲", page=9),
+            self._card("BBBB0012-0000-0000-0000-000000000012", "证据乙", page=9),
+        ]
+        self._write_moc_cards(cards)
+        links = "、".join(
+            f"[{card['title']}](marginnote4app://note/{card['noteid']})" for card in cards
+        )
+        res = self._run_page_case(f"p.8-9 {links}")
+        self.assertFalse(res["ok"])
+        mismatch = [
+            err
+            for err in res["blockingErrors"]
+            if err.startswith("[CITATION_PAGE_MISMATCH]")
+        ]
+        self.assertEqual(len(mismatch), 1, res["blockingErrors"])
+        self.assertIn("脚注 [^1]", mismatch[0])
+        self.assertIn("标注页码", mismatch[0])
+        self.assertIn("实际卡片页码", mismatch[0])
+        self.assertIn("8", mismatch[0])
+        self.assertIn("9", mismatch[0])
+
+    def test_citation_page_missing_page_reports_exact_code(self) -> None:
+        cards = [
+            self._card("BBBB0021-0000-0000-0000-000000000021", "第8页证据", page=8),
+            self._card("BBBB0022-0000-0000-0000-000000000022", "第9页证据", page=9),
+        ]
+        self._write_moc_cards(cards)
+        links = "、".join(
+            f"[{card['title']}](marginnote4app://note/{card['noteid']})" for card in cards
+        )
+        res = self._run_page_case(f"p.9 {links}")
+        self.assertFalse(res["ok"])
+        mismatch = [
+            err
+            for err in res["blockingErrors"]
+            if err.startswith("[CITATION_PAGE_MISMATCH]")
+        ]
+        self.assertEqual(len(mismatch), 1, res["blockingErrors"])
+        self.assertIn("脚注 [^1]", mismatch[0])
+        self.assertIn("标注页码", mismatch[0])
+        self.assertIn("实际卡片页码", mismatch[0])
+        self.assertIn("8", mismatch[0])
+        self.assertIn("9", mismatch[0])
+
+    def test_citation_page_skips_unpaged_and_mixed_cards_and_section_numbers(self) -> None:
+        no_page = self._card(
+            "BBBB0031-0000-0000-0000-000000000031",
+            "网页剪藏",
+            origin="网页剪藏 · 无页码",
+        )
+        self._write_moc_cards([no_page])
+        res = self._run_page_case(
+            f"§2.7.6, p.9 [网页剪藏](marginnote4app://note/{no_page['noteid']})"
+        )
+        self.assertTrue(res["ok"], res)
+
+        known = self._card(
+            "BBBB0032-0000-0000-0000-000000000032",
+            "有页码卡",
+            page=9,
+        )
+        self._write_moc_cards([known, no_page])
+        links = (
+            f"[有页码卡](marginnote4app://note/{known['noteid']})、"
+            f"[网页剪藏](marginnote4app://note/{no_page['noteid']})"
+        )
+        res_mixed = self._run_page_case(f"p.8-9 {links}")
+        self.assertTrue(res_mixed["ok"], res_mixed)
+
+        # Paged card citing only section number §2.7.6 without page range should not false-positive
+        res_section_only = self._run_page_case(
+            f"§2.7.6 [有页码卡](marginnote4app://note/{known['noteid']})"
+        )
+        self.assertTrue(res_section_only["ok"], res_section_only)
+
+    def test_citation_page_moc_only_fallback_on_system_exit_and_offline_mismatch(self) -> None:
+        card = self._card(CARD_A1, "单页证据", page=9)
+        self._write_moc_cards([card])
+        staged = self.staged_dir / "S26Q4_911.md"
+        staged.write_text(
+            self._valid_md(footnote=f"p.8 [单页证据](marginnote4app://note/{CARD_A1})"),
+            encoding="utf-8",
+        )
+        target = self.vault / "05_Study" / "S26Q4_911.md"
+
+        # offline=False, moc_json only, resolve_data_source raises SystemExit -> falls back to local moc_json
+        with mock.patch.object(
+            precheck.sync_check,
+            "resolve_data_source",
+            side_effect=SystemExit("未检测到 MarginNote Bridge 凭据"),
+        ) as mocked_resolve:
+            res_fallback = precheck.run_precheck(
+                staged_path=staged,
+                target_path=target,
+                vault=self.vault,
+                redact_terms_path=self.redact_file,
+                moc_json=str(self.moc_path),
+                rel_json=None,
+                offline=False,
+            )
+        self.assertEqual(mocked_resolve.call_count, 1)
+        self.assertFalse(res_fallback["ok"])
+        self.assertTrue(
+            any(err.startswith("[CITATION_PAGE_MISMATCH]") for err in res_fallback["blockingErrors"]),
+            res_fallback["blockingErrors"],
+        )
+
+        # offline=True with moc_json also catches mismatch
+        res_offline = precheck.run_precheck(
+            staged_path=staged,
+            target_path=target,
+            vault=self.vault,
+            redact_terms_path=self.redact_file,
+            moc_json=str(self.moc_path),
+            offline=True,
+        )
+        self.assertFalse(res_offline["ok"])
+        self.assertTrue(
+            any(err.startswith("[CITATION_PAGE_MISMATCH]") for err in res_offline["blockingErrors"]),
+            res_offline["blockingErrors"],
+        )
+
+    def test_citation_page_online_live_mn_mock_and_no_duplicate_fetch(self) -> None:
+        moc_data = {
+            "studySet": "知识树",
+            "topicid": "T-1",
+            "nodes": [
+                {"noteid": ROOT_A, "title": "装配线平衡", "role": "概念卡", "parent": None, "children": [CARD_A1], "bodyText": "", "bodyPreview": ""},
+                self._card(CARD_A1, "单页证据", page=9),
+            ],
+        }
+        staged = self.staged_dir / "S26Q4_912.md"
+        staged.write_text(
+            self._valid_md(footnote=f"p.8 [单页证据](marginnote4app://note/{CARD_A1})"),
+            encoding="utf-8",
+        )
+        target = self.vault / "05_Study" / "S26Q4_912.md"
+        with mock.patch.object(
+            precheck.sync_check,
+            "resolve_data_source",
+            return_value=(None, None, {"mode": "live-bridge"}),
+        ), mock.patch.object(
+            precheck.sync_check,
+            "load_indices",
+            return_value=(moc_data, {"relations": []}),
+        ) as mocked_load:
+            res_live = precheck.run_precheck(
+                staged_path=staged,
+                target_path=target,
+                vault=self.vault,
+                redact_terms_path=self.redact_file,
+                offline=False,
+            )
+        self.assertEqual(mocked_load.call_count, 1)
+        self.assertFalse(res_live["ok"])
+        self.assertTrue(
+            any(err.startswith("[CITATION_PAGE_MISMATCH]") for err in res_live["blockingErrors"]),
+            res_live["blockingErrors"],
+        )
+
+        # When live fetch fails once with SystemExit and needs_digest_graph=True, do not retry a second time
+        with mock.patch.object(
+            precheck.sync_check,
+            "resolve_data_source",
+            side_effect=SystemExit("Bridge down"),
+        ) as mocked_resolve:
+            res_fail = precheck.run_precheck(
+                staged_path=staged,
+                target_path=target,
+                vault=self.vault,
+                redact_terms_path=self.redact_file,
+                offline=False,
+            )
+        self.assertEqual(mocked_resolve.call_count, 1)
+        self.assertTrue(any("Bridge down" in w for w in res_fail["warnings"]), res_fail["warnings"])
+
+    def test_citation_page_comma_dunhao_lists_and_malformed_ranges(self) -> None:
+        self.assertEqual(precheck._parse_page_ranges("pp. 8, 12"), [(8, 8), (12, 12)])
+        self.assertEqual(precheck._parse_page_ranges("p.8、12"), [(8, 8), (12, 12)])
+        self.assertEqual(precheck._parse_page_ranges("pp. 8, 10-12"), [(8, 8), (10, 12)])
+
+        c8 = self._card("BBBB0041-0000-0000-0000-000000000041", "第8页", page=8)
+        c12 = self._card("BBBB0042-0000-0000-0000-000000000042", "第12页", page=12)
+        self._write_moc_cards([c8, c12])
+        links = (
+            f"[第8页](marginnote4app://note/{c8['noteid']})、"
+            f"[第12页](marginnote4app://note/{c12['noteid']})"
+        )
+        for text in ("pp. 8, 12", "p.8、12"):
+            with self.subTest(text=text):
+                res = self._run_page_case(f"{text} {links}")
+                self.assertTrue(res["ok"], res)
+
+        # Malformed reversed / zero page ranges must fail with CITATION_PAGE_MISMATCH
+        for bad in ("p.12-8", "p.0"):
+            with self.subTest(bad=bad):
+                res_bad = self._run_page_case(
+                    f"{bad} [第8页](marginnote4app://note/{c8['noteid']})"
+                )
+                self.assertFalse(res_bad["ok"], res_bad)
+                self.assertTrue(
+                    any(err.startswith("[CITATION_PAGE_MISMATCH]") for err in res_bad["blockingErrors"]),
+                    res_bad["blockingErrors"],
+                )
+
+    def test_citation_page_ignores_code_blocks_inline_code_and_http_urls(self) -> None:
+        c9 = self._card(CARD_A1, "第9页", page=9)
+        self._write_moc_cards([c9])
+        fn = (
+            f"p.9 `p.1` https://example.com/?p.1=2 "
+            f"[第9页](marginnote4app://note/{CARD_A1})\n"
+            "  ```\n"
+            "  p.1\n"
+            "  ```\n"
+        )
+        res = self._run_page_case(fn)
+        self.assertTrue(res["ok"], res)
+
+    def test_card_page_unicode_digit_bare_range_and_non_dict_moc(self) -> None:
+        # Unicode superscript digit must not raise ValueError
+        node_uni = self._card(CARD_A1, "上标测试", page="²")
+        self.assertEqual(precheck._card_page_ranges(node_uni), [])
+
+        # Bare range string without "p." prefix is supported
+        node_bare = self._card(CARD_A1, "裸范围", page="8-9")
+        self.assertEqual(precheck._card_page_ranges(node_bare), [(8, 9)])
+
+        # Non-dict JSON in _load_local_moc_graph returns error tuple without AttributeError
+        bad_moc = self.tmp / "bad-moc.json"
+        bad_moc.write_text('["not-a-dict"]', encoding="utf-8")
+        graph, err = precheck._load_local_moc_graph(str(bad_moc))
+        self.assertIsNone(graph)
+        self.assertTrue(err)
 
     def test_catches_glossary_avoid_long_sentence_indent_and_redaction(self) -> None:
         long_sent = "这是一个用于验证单句超长硬拦截规则的测试句子，" + "非常详细的机理描述和约束条件推导" * 8 + "。"

@@ -11,7 +11,7 @@ disable-model-invocation: true
 ## 按需参考
 
 - **携带具体 `05_Study/` 课题或 `07_Resource/Personal/` 阅读指引问下一步** → 先读 `~/.gemini/config/skills/ask-knowledge/references/learning-state-machines.md`（S0–S4 / G0–G2 确定性落位与三层复习分工）。
-- **涉及阶段切换交接物、`## 开放问题` 三分流、MN 实时源/术语库全局规则，或接入外部节点 `socratic-tutor` / `deep-research`** → 先读 `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`（唯一协议与 Adapter 契约）。
+- **涉及阶段切换交接物、`## 开放问题` 三分流、MN 实时源/术语库全局规则、小微补拆快轨，或接入外部节点 `socratic-tutor` / `deep-research`** → 先读 `~/.gemini/config/skills/ask-knowledge/references/shared-protocols.md`（唯一协议与 Adapter 契约）。
 
 ## 主地图
 
@@ -81,10 +81,11 @@ MarginNote 原书 / 文献（由 `MN与Anki负责人` 承接，私有技能目�
 4. 推荐的主对话模型、思考等级及子代理分流（对照当前模型：已满足则无需切换）；
 5. 需用户确认或切到其他应用完成的动作。
 
-给出一站后即停止，不自动串跑整条链路；所有写入遵循目标 skill 的确认边界。
+除命中共享协议 §3「小微补拆快轨」的默认串联授权外，给出一站后即停止，不自动串跑整条链路；所有写入遵循目标 skill 的确认边界。
 
 - **口语“下一个待处理阅读点”默认口径**：当用户询问“下一个待处理的阅读点是啥”或类似口语化问题时，默认运行 `~/.gemini/config/skills/ask-knowledge/scripts/socratic_ir.py queue`（经 `orca-ir-queue` CLI），取截至今日到期的活跃 `study` 与 `guide` 主列表，严格按 `(-businessPriority, nextReviewAt, itemId)` 返回榜首；到期 S3 课题只在 `dueS3[]` 单列，不混入主列表。
 - **拆书早触发并行反哺**：`mn-dissect` 经 `知识质检官` 签章落库后，不等下游 `mn-distill` 完成，即刻并行回传深链触发 `ob-reading-guide` 反哺、`orca-ir-queue` 归档与精简候选 `05_Study/` 课题清单。
+- **概念卡壳双查**：主人反馈某张 MN/Anki 卡中的概念看不懂、疑似缺前置时，先用 `~/.gemini/config/skills/ob-topic-output/scripts/mn_live_query.py` 与 Vault 检索将每个陌生概念一分为二：已入库但跨语境断联，直接白话唤起 + 指向既有课题，不重复建卡；库内真缺口，先查 `07_Resource/Clips/` 与 MN 存量原文有无现成段落，优先走小微补拆快轨定点补拆，不盲目外部搜新书。
 
 ## 模型推荐与治理分层
 

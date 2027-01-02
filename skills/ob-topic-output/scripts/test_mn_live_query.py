@@ -24,6 +24,7 @@ CARD_B1 = "22222222-2222-2222-2222-222222222222"
 ROOT_C = "22222222-3333-3333-3333-333333333331"
 ROOT_INBOX = "99999999-9999-9999-9999-999999999991"
 CARD_INBOX = "99999999-9999-9999-9999-999999999992"
+TARGET_2027 = "77777777-7777-7777-7777-777777777777"
 
 
 def make_live_moc():
@@ -183,6 +184,29 @@ def make_live_rel():
     }
 
 
+def make_study_moc(study_set, *, include_target=False):
+    nodes = []
+    if include_target:
+        nodes.append(
+            {
+                "noteid": TARGET_2027,
+                "parent": None,
+                "depth": 0,
+                "title": f"{study_set} 跨集目标",
+                "role": "概念卡",
+                "bodyText": "",
+                "bodyPreview": "",
+                "parts": [],
+                "origin": "",
+            }
+        )
+    return {"studySet": study_set, "topicid": study_set, "nodes": nodes}
+
+
+def make_study_rel(study_set):
+    return {"studySet": study_set, "topicid": study_set, "relations": []}
+
+
 class TestMnLiveQuery(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -294,6 +318,327 @@ class TestMnLiveQuery(unittest.TestCase):
             rc_amb = query.main([*self.base_args, "--note", "22222222"])
         self.assertEqual(rc_amb, 1)
         self.assertIn(CARD_B1, err.getvalue())
+
+    def test_note_session_json_without_credentials_never_touches_live_bridge(self):
+        err = io.StringIO()
+        with mock.patch.object(sync_check, "bridge_credentials_exist", return_value=False), \
+             mock.patch.object(query, "list_available_study_sets") as list_sets, \
+             redirect_stderr(err):
+            rc = query.main([*self.base_args, "--note", TARGET_2027])
+        self.assertEqual(rc, 1)
+        list_sets.assert_not_called()
+        self.assertIn("找不到匹配", err.getvalue())
+
+    def test_note_ambiguous_8char_prefix_stops_cross_study_set_fallback(self):
+        amb_1 = "ABCD1234-1111-1111-1111-111111111111"
+        amb_2 = "ABCD1234-2222-2222-2222-222222222222"
+        other = "ABCD1234-3333-3333-3333-333333333333"
+        calls = []
+
+        def fake_load(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            calls.append(study_set)
+            if study_set == "知识树":
+                nodes = [
+                    {"noteid": amb_1, "parent": None, "depth": 0, "title": "知识树候选一", "role": "原子卡", "bodyText": "", "bodyPreview": "", "parts": [], "origin": ""},
+                    {"noteid": amb_2, "parent": None, "depth": 0, "title": "知识树候选二", "role": "原子卡", "bodyText": "", "bodyPreview": "", "parts": [], "origin": ""},
+                ]
+            else:
+                nodes = [
+                    {"noteid": other, "parent": None, "depth": 0, "title": "他集误命中卡", "role": "原子卡", "bodyText": "", "bodyPreview": "", "parts": [], "origin": ""},
+                ]
+            return (
+                {"studySet": study_set, "topicid": study_set, "nodes": nodes},
+                make_study_rel(study_set),
+                {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+            )
+
+        err = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load), \
+             mock.patch.object(query, "list_available_study_sets", return_value=[{"title": "2027", "topicid": "y27"}]) as list_sets, \
+             redirect_stderr(err):
+            rc = query.main(["--note", "ABCD1234"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, ["知识树"])
+        list_sets.assert_not_called()
+        self.assertIn(amb_1, err.getvalue())
+        self.assertIn(amb_2, err.getvalue())
+        self.assertNotIn(other, err.getvalue())
+
+    def test_note_fallback_reports_load_errors_and_fails_fast_on_fatal_error(self):
+        # Transient error on 2027 is surfaced in stderr when all sets miss
+        calls = []
+
+        def fake_load_timeout(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            calls.append(study_set)
+            if study_set == "2027":
+                raise SystemExit("执行 mn_moc_index.py 超时（超过 120 秒）")
+            return (
+                make_study_moc(study_set),
+                make_study_rel(study_set),
+                {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+            )
+
+        err = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load_timeout), \
+             mock.patch.object(
+                 query,
+                 "list_available_study_sets",
+                 return_value=[{"title": "2027", "topicid": "y27"}, {"title": "2026", "topicid": "y26"}],
+             ), \
+             redirect_stderr(err):
+            rc = query.main(["--note", TARGET_2027])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, ["知识树", "2027", "2026"])
+        self.assertIn("2027", err.getvalue())
+        self.assertIn("超时", err.getvalue())
+
+        # Fatal missing-credentials error fails fast without calling list_available_study_sets
+        fatal_calls = []
+
+        def fake_load_fatal(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            fatal_calls.append(study_set)
+            raise SystemExit("未检测到 MarginNote Bridge 凭据（~/.config/mn-bridge/token）")
+
+        err_fatal = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load_fatal), \
+             mock.patch.object(
+                 query,
+                 "list_available_study_sets",
+                 return_value=[{"title": "2027", "topicid": "y27"}, {"title": "2026", "topicid": "y26"}],
+             ) as list_sets, \
+             redirect_stderr(err_fatal):
+            rc_fatal = query.main(["--note", TARGET_2027])
+        self.assertEqual(rc_fatal, 1)
+        self.assertEqual(fatal_calls, ["知识树"])
+        list_sets.assert_not_called()
+        self.assertIn("MarginNote Bridge 凭据", err_fatal.getvalue())
+
+        # Fatal missing-script error fails fast without iterating remaining study sets
+        script_calls = []
+
+        def fake_load_missing_script(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            script_calls.append(study_set)
+            if study_set == "2027":
+                raise SystemExit("找不到依赖脚本：/missing/mn_moc_index.py")
+            return (
+                make_study_moc(study_set),
+                make_study_rel(study_set),
+                {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+            )
+
+        err_script = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load_missing_script), \
+             mock.patch.object(
+                 query,
+                 "list_available_study_sets",
+                 return_value=[{"title": "2027", "topicid": "y27"}, {"title": "2026", "topicid": "y26"}],
+             ), \
+             redirect_stderr(err_script):
+            rc_script = query.main(["--note", TARGET_2027])
+        self.assertEqual(rc_script, 1)
+        self.assertEqual(script_calls, ["知识树", "2027"])
+        self.assertIn("找不到依赖脚本", err_script.getvalue())
+
+    def test_list_available_study_sets_stops_on_cursor_cycle_and_non_dict(self):
+        pages = {
+            "/library/study-sets": {"items": [{"title": "2027", "topicid": "y27"}], "nextCursor": "c1"},
+            "/library/study-sets?cursor=c1": {"items": [{"title": "2026", "topicid": "y26"}], "nextCursor": "c2"},
+            "/library/study-sets?cursor=c2": {"items": [{"title": "2025", "topicid": "y25"}], "nextCursor": "c1"},
+        }
+        call_count = 0
+
+        def fake_bridge(base, auth, path, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count > 10:
+                raise AssertionError("cursor cycle caused repeated requests")
+            return pages[path]
+
+        with mock.patch.object(
+            card_images, "load_bridge_config", return_value=("http://bridge/v1", "cred")
+        ), mock.patch.object(
+            card_images, "bridge_json", side_effect=fake_bridge
+        ):
+            available = query.list_available_study_sets()
+        self.assertEqual([item["title"] for item in available], ["2027", "2026", "2025"])
+
+        with mock.patch.object(
+            card_images, "load_bridge_config", return_value=("http://bridge/v1", "cred")
+        ), mock.patch.object(
+            card_images, "bridge_json", return_value=["not-a-dict"]
+        ):
+            self.assertEqual(query.list_available_study_sets(), [])
+
+    def test_list_available_study_sets_orders_years_then_rest_deterministically(self):
+        pages = {
+            "/library/study-sets": {
+                "items": [
+                    {"title": "Zeta", "topicid": "z"},
+                    {"title": "2024", "topicid": "y24"},
+                    {"title": "Alpha", "topicid": "a"},
+                    {"title": "2027", "topicid": "y27"},
+                    {"title": "2026", "topicid": "y26"},
+                ],
+                "nextCursor": "page 2",
+            },
+            "/library/study-sets?cursor=page%202": {
+                "items": [{"title": "2025", "topicid": "y25"}],
+            },
+        }
+        with mock.patch.object(
+            card_images, "load_bridge_config", return_value=("http://bridge/v1", "token")
+        ), mock.patch.object(
+            card_images, "bridge_json", side_effect=lambda base, token, path, **kwargs: pages[path]
+        ) as bridge_json:
+            available = query.list_available_study_sets()
+        self.assertEqual(
+            [item["title"] for item in available],
+            ["2027", "2026", "2025", "2024", "Alpha", "Zeta"],
+        )
+        self.assertEqual(
+            [call.args[2] for call in bridge_json.call_args_list],
+            ["/library/study-sets", "/library/study-sets?cursor=page%202"],
+        )
+
+    def test_note_default_study_set_hit_does_not_fallback(self):
+        def fake_load(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            return make_live_moc(), make_live_rel(), {
+                "mode": "live-bridge",
+                "studySet": study_set,
+                "generatedAt": "",
+            }
+
+        out_json = self.root / "note-default.json"
+        buf = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load) as load, \
+             mock.patch.object(query, "list_available_study_sets") as list_sets, \
+             redirect_stdout(buf):
+            rc = query.main(["--note", CARD_A1[:8], "--json-out", str(out_json)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            [call.kwargs.get("study_set") for call in load.call_args_list],
+            ["知识树"],
+        )
+        list_sets.assert_not_called()
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["source"]["studySet"], "知识树")
+        self.assertIn("`知识树`", buf.getvalue())
+
+    def test_note_omitted_study_set_falls_back_and_labels_year_study_set(self):
+        calls = []
+
+        def fake_load(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            calls.append(study_set)
+            return (
+                make_study_moc(study_set, include_target=study_set == "2027"),
+                make_study_rel(study_set),
+                {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+            )
+
+        available = [
+            {"title": "2027", "topicid": "y27"},
+            {"title": "2026", "topicid": "y26"},
+            {"title": "Alpha", "topicid": "a"},
+            {"title": "知识树", "topicid": "tree"},
+        ]
+        out_json = self.root / "note-fallback.json"
+        buf = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load), \
+             mock.patch.object(query, "list_available_study_sets", return_value=available) as list_sets, \
+             redirect_stdout(buf):
+            rc = query.main(["--note", TARGET_2027, "--json-out", str(out_json)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, ["知识树", "2027"])
+        list_sets.assert_called_once_with()
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["note"]["noteid"], TARGET_2027)
+        self.assertEqual(data["source"]["studySet"], "2027")
+        self.assertIn("数据源：MarginNote 实时数据（`2027`", buf.getvalue())
+
+    def test_note_auto_study_set_accepts_prefix_and_reports_source(self):
+        calls = []
+
+        def fake_load(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            calls.append(study_set)
+            return (
+                make_study_moc(study_set, include_target=study_set == "2026"),
+                make_study_rel(study_set),
+                {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+            )
+
+        available = [
+            {"title": "2027", "topicid": "y27"},
+            {"title": "2026", "topicid": "y26"},
+            {"title": "知识树", "topicid": "tree"},
+        ]
+        out_json = self.root / "note-auto.json"
+        buf = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load), \
+             mock.patch.object(query, "list_available_study_sets", return_value=available), \
+             redirect_stdout(buf):
+            rc = query.main(
+                ["--study-set", "auto", "--note", TARGET_2027[:8], "--json-out", str(out_json)]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, ["知识树", "2027", "2026"])
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["note"]["noteid"], TARGET_2027)
+        self.assertEqual(data["source"]["studySet"], "2026")
+        self.assertIn("（`2026`", buf.getvalue())
+
+    def test_note_explicit_study_set_never_falls_back(self):
+        for study_set in ("2026", "知识树"):
+            with self.subTest(study_set=study_set):
+                calls = []
+
+                def fake_load(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+                    calls.append(study_set)
+                    return (
+                        make_study_moc(study_set),
+                        make_study_rel(study_set),
+                        {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+                    )
+
+                err = io.StringIO()
+                with mock.patch.object(query, "load_live_indices", side_effect=fake_load), \
+                     mock.patch.object(query, "list_available_study_sets") as list_sets, \
+                     redirect_stderr(err):
+                    rc = query.main(["--study-set", study_set, "--note", TARGET_2027])
+                self.assertEqual(rc, 1)
+                self.assertEqual(calls, [study_set])
+                list_sets.assert_not_called()
+                self.assertIn("找不到匹配", err.getvalue())
+
+    def test_note_auto_all_misses_lists_every_tried_study_set(self):
+        calls = []
+
+        def fake_load(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
+            calls.append(study_set)
+            return (
+                make_study_moc(study_set),
+                make_study_rel(study_set),
+                {"mode": "live-bridge", "studySet": study_set, "generatedAt": ""},
+            )
+
+        available = [
+            {"title": "2027", "topicid": "y27"},
+            {"title": "2026", "topicid": "y26"},
+            {"title": "Alpha", "topicid": "a"},
+            {"title": "知识树", "topicid": "tree"},
+        ]
+        out_json = self.root / "note-miss.json"
+        err = io.StringIO()
+        with mock.patch.object(query, "load_live_indices", side_effect=fake_load), \
+             mock.patch.object(query, "list_available_study_sets", return_value=available), \
+             redirect_stderr(err):
+            rc = query.main(["--note", TARGET_2027, "--json-out", str(out_json)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, ["知识树", "2027", "2026", "Alpha"])
+        self.assertIn("知识树", err.getvalue())
+        self.assertIn("2027", err.getvalue())
+        self.assertIn("2026", err.getvalue())
+        self.assertIn("Alpha", err.getvalue())
+        self.assertFalse(out_json.exists())
 
     def test_search_excludes_inbox_by_default(self):
         out_json = self.root / "search.json"

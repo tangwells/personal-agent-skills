@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
@@ -30,6 +31,278 @@ import qa_verify  # noqa: E402
 OB_TOPIC_APPLY_PY = str(Path(__file__).resolve().parent / "ob_topic_apply.py")
 DEFAULT_REDACT_TERMS = str(qa_verify.DEFAULT_REDACT_TERMS)
 
+_FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]\r\n]+)\]:[ \t]*(.*)$")
+_ASCII_INT_RE = re.compile(r"[0-9]+")
+_PAGE_ITEM_RE = re.compile(r"([0-9]+)(?:[ \t]*[–—-][ \t]*([0-9]+))?")
+_BARE_PAGE_LIST_RE = re.compile(
+    r"^[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?(?:[ \t]*[,，、][ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?)*$"
+)
+_PAGE_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9/])pp?\.[ \t]*([0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?(?:[ \t]*[,，、][ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?)*)",
+    re.IGNORECASE,
+)
+_INLINE_CODE_RE = re.compile(r"`[^`\r\n]*`")
+_HTTP_URL_RE = re.compile(r"https?://[^\s)>\]\"']+", re.IGNORECASE)
+
+
+def _strip_code_and_http_urls(text: str) -> str:
+    kept: List[str] = []
+    in_fence = False
+    for raw_line in (text or "").splitlines():
+        if study_lint.FENCE_RE.match(raw_line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        cleaned = _INLINE_CODE_RE.sub(" ", raw_line)
+        cleaned = _HTTP_URL_RE.sub(" ", cleaned)
+        kept.append(cleaned)
+    return "\n".join(kept)
+
+
+def _normalize_page_ranges(ranges: Sequence[tuple[int, int]]) -> List[tuple[int, int]]:
+    normalized: List[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if start <= 0 or end < start:
+            continue
+        if normalized and start <= normalized[-1][1] + 1:
+            normalized[-1] = (normalized[-1][0], max(normalized[-1][1], end))
+        else:
+            normalized.append((start, end))
+    return normalized
+
+
+def _parse_page_list_fragment(fragment: str) -> tuple[List[tuple[int, int]], List[str]]:
+    valid: List[tuple[int, int]] = []
+    invalid: List[str] = []
+    for item in _PAGE_ITEM_RE.finditer(fragment or ""):
+        start_s = item.group(1)
+        end_s = item.group(2)
+        if len(start_s) > 9 or (end_s is not None and len(end_s) > 9):
+            invalid.append(item.group(0).strip())
+            continue
+        start = int(start_s)
+        end = int(end_s) if end_s is not None else start
+        if start <= 0 or end < start:
+            invalid.append(item.group(0).strip())
+            continue
+        valid.append((start, end))
+    return valid, invalid
+
+
+def _parse_page_ranges_with_invalid(text: str) -> tuple[List[tuple[int, int]], List[str]]:
+    ranges: List[tuple[int, int]] = []
+    invalid: List[str] = []
+    for match in _PAGE_RANGE_RE.finditer(text or ""):
+        valid_part, invalid_part = _parse_page_list_fragment(match.group(1))
+        ranges.extend(valid_part)
+        invalid.extend(invalid_part)
+    return _normalize_page_ranges(ranges), invalid
+
+
+def _parse_page_ranges(text: str) -> List[tuple[int, int]]:
+    valid, _ = _parse_page_ranges_with_invalid(text)
+    return valid
+
+
+def _format_page_ranges(ranges: Sequence[tuple[int, int]]) -> str:
+    normalized = _normalize_page_ranges(ranges)
+    total = sum(end - start + 1 for start, end in normalized)
+    if total <= 24:
+        pages = [
+            str(page)
+            for start, end in normalized
+            for page in range(start, end + 1)
+        ]
+        return "{" + ",".join(pages) + "}"
+    return "{" + ",".join(
+        f"{start}-{end}" if start != end else str(start)
+        for start, end in normalized
+    ) + "}"
+
+
+def _ranges_are_subset(
+    inner: Sequence[tuple[int, int]],
+    outer: Sequence[tuple[int, int]],
+) -> bool:
+    inner_norm = _normalize_page_ranges(inner)
+    outer_norm = _normalize_page_ranges(outer)
+    for inner_start, inner_end in inner_norm:
+        cursor = inner_start
+        for outer_start, outer_end in outer_norm:
+            if outer_end < cursor:
+                continue
+            if outer_start > cursor:
+                break
+            if outer_end >= inner_end:
+                cursor = inner_end + 1
+                break
+            cursor = outer_end + 1
+        if cursor <= inner_end:
+            return False
+    return True
+
+
+def _extract_footnote_blocks(body: str) -> List[tuple[str, str]]:
+    lines = body.splitlines()
+    blocks: List[tuple[str, str]] = []
+    index = 0
+    while index < len(lines):
+        match = _FOOTNOTE_DEF_RE.match(lines[index])
+        if not match:
+            index += 1
+            continue
+        footnote_id = match.group(1)
+        content = [match.group(2)]
+        index += 1
+        while index < len(lines):
+            line = lines[index]
+            if line.startswith((" ", "\t")):
+                content.append(line.lstrip())
+                index += 1
+                continue
+            if not line.strip():
+                next_index = index + 1
+                if next_index < len(lines) and lines[next_index].startswith((" ", "\t")):
+                    content.append("")
+                    index += 1
+                    continue
+            break
+        blocks.append((footnote_id, "\n".join(content)))
+    return blocks
+
+
+def _extract_page_citations(
+    body: str,
+) -> List[tuple[str, List[tuple[int, int]], List[str], List[str]]]:
+    citations = []
+    for footnote_id, text in _extract_footnote_blocks(body):
+        cleaned = _strip_code_and_http_urls(text)
+        annotated, invalid_tokens = _parse_page_ranges_with_invalid(cleaned)
+        if not annotated and not invalid_tokens:
+            continue
+        cited_ids = []
+        for match in sync_check.MN_LINK_RE.finditer(cleaned):
+            note_id = match.group(1).upper()
+            if note_id not in cited_ids:
+                cited_ids.append(note_id)
+        if cited_ids:
+            citations.append((footnote_id, annotated, cited_ids, invalid_tokens))
+    return citations
+
+
+def _card_page_ranges(node: Dict[str, Any]) -> List[tuple[int, int]]:
+    anchor = node.get("sourceAnchor")
+    anchor = anchor if isinstance(anchor, dict) else {}
+    raw_page = anchor.get("page")
+    numeric_start: Optional[int] = None
+    if isinstance(raw_page, int) and not isinstance(raw_page, bool):
+        numeric_start = raw_page
+    elif isinstance(raw_page, str):
+        raw_page = raw_page.strip()
+        if _ASCII_INT_RE.fullmatch(raw_page) and len(raw_page) <= 9:
+            numeric_start = int(raw_page)
+        else:
+            parsed = _parse_page_ranges(raw_page)
+            if not parsed and _BARE_PAGE_LIST_RE.fullmatch(raw_page):
+                valid_bare, _ = _parse_page_list_fragment(raw_page)
+                parsed = _normalize_page_ranges(valid_bare)
+            if parsed:
+                return parsed
+    if numeric_start is not None:
+        raw_page_end = anchor.get("pageEnd")
+        if (
+            isinstance(raw_page_end, str)
+            and _ASCII_INT_RE.fullmatch(raw_page_end.strip())
+            and len(raw_page_end.strip()) <= 9
+        ):
+            raw_page_end = int(raw_page_end.strip())
+        if (
+            isinstance(raw_page_end, int)
+            and not isinstance(raw_page_end, bool)
+            and raw_page_end >= numeric_start
+        ):
+            page_ranges = _normalize_page_ranges([(numeric_start, raw_page_end)])
+        else:
+            page_ranges = _normalize_page_ranges([(numeric_start, numeric_start)])
+        if page_ranges:
+            return page_ranges
+    return _parse_page_ranges(str(node.get("origin") or ""))
+
+
+def _citation_page_errors(
+    stem: str,
+    citations: Sequence[tuple],
+    graph: Dict[str, Any],
+) -> List[str]:
+    errors: List[str] = []
+    nodes_by_id = graph.get("nodes_by_id") or {}
+    for citation in citations:
+        footnote_id, annotated_ranges, cited_ids = citation[0], citation[1], citation[2]
+        invalid_tokens = citation[3] if len(citation) > 3 else []
+        if invalid_tokens:
+            errors.append(
+                f"[CITATION_PAGE_MISMATCH] {stem}: 脚注 [^{footnote_id}] "
+                f"含无效页码范围 {','.join(invalid_tokens)}"
+            )
+            continue
+        actual_ranges: List[tuple[int, int]] = []
+        all_cards_have_pages = True
+        for note_id in cited_ids:
+            page_ranges = _card_page_ranges(nodes_by_id.get(note_id) or {})
+            if page_ranges:
+                actual_ranges.extend(page_ranges)
+            else:
+                all_cards_have_pages = False
+        if not actual_ranges:
+            continue
+        actual = _normalize_page_ranges(actual_ranges)
+        annotated = _normalize_page_ranges(annotated_ranges)
+        matches = (
+            actual == annotated
+            if all_cards_have_pages
+            else _ranges_are_subset(actual, annotated)
+        )
+        if not matches:
+            errors.append(
+                f"[CITATION_PAGE_MISMATCH] {stem}: 脚注 [^{footnote_id}] "
+                f"标注页码 {_format_page_ranges(annotated)} 与实际卡片页码 "
+                f"{_format_page_ranges(actual)} 不一致"
+            )
+    return errors
+
+
+def _load_staged_mn_graph(
+    *,
+    study_set: str,
+    moc_json: Optional[str],
+    rel_json: Optional[str],
+) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+    try:
+        moc_path, rel_path_mn, _ = sync_check.resolve_data_source(moc_json, rel_json)
+        moc_data, rel_data = sync_check.load_indices(moc_path, rel_path_mn, study_set)
+        return sync_check.build_mn_graph(moc_data, rel_data), None
+    except (Exception, SystemExit) as exc:
+        if isinstance(exc, SystemExit):
+            code = exc.code
+            msg = str(code) if code is not None else "SystemExit"
+        else:
+            msg = str(exc)
+        return None, msg
+
+
+def _load_local_moc_graph(moc_json: Optional[str]) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not moc_json:
+        return None, "未传入 --moc-json"
+    try:
+        moc_path = Path(moc_json).expanduser()
+        moc_data = json.loads(moc_path.read_text(encoding="utf-8"))
+        if not isinstance(moc_data, dict):
+            return None, "moc-index.json 顶层必须为 JSON 对象"
+        return sync_check.build_mn_graph(moc_data, {"relations": []}), None
+    except (OSError, ValueError) as exc:
+        return None, str(exc)
+
 
 def _compute_staged_mn_digest(
     staged_meta: Dict[str, Any],
@@ -39,6 +312,8 @@ def _compute_staged_mn_digest(
     moc_json: Optional[str],
     rel_json: Optional[str],
     offline: bool,
+    graph: Optional[Dict[str, Any]] = None,
+    graph_error: Optional[str] = None,
 ) -> tuple[Optional[str], List[str], List[str]]:
     """Compute live mn_cited_digest for staged draft using ob_mn_sync_check helpers.
 
@@ -48,12 +323,16 @@ def _compute_staged_mn_digest(
     if not mn_roots or offline:
         return None, [], []
 
-    try:
-        moc_path, rel_path_mn, _ = sync_check.resolve_data_source(moc_json, rel_json)
-        moc_data, rel_data = sync_check.load_indices(moc_path, rel_path_mn, study_set)
-        graph = sync_check.build_mn_graph(moc_data, rel_data)
-    except Exception as exc:
-        return None, [f"mn_cited_digest 实时计算跳过（MN 数据不可用）：{exc}"], []
+    if graph is None:
+        if graph_error:
+            return None, [f"mn_cited_digest 实时计算跳过（MN 数据不可用）：{graph_error}"], []
+        graph, graph_error = _load_staged_mn_graph(
+            study_set=study_set,
+            moc_json=moc_json,
+            rel_json=rel_json,
+        )
+        if graph is None:
+            return None, [f"mn_cited_digest 实时计算跳过（MN 数据不可用）：{graph_error}"], []
 
     nodes_by_id = graph["nodes_by_id"]
     edges = graph["edges"]
@@ -303,6 +582,27 @@ def run_precheck(
 
     details = study_lint.extract_body_details(staged_body)
     fm_line_offset = study_lint._frontmatter_line_offset(staged_text)
+    page_citations = _extract_page_citations(staged_body)
+    needs_digest_graph = not offline and bool(staged_meta.get("mn_roots"))
+    mn_graph: Optional[Dict[str, Any]] = None
+    mn_graph_error: Optional[str] = None
+    page_graph: Optional[Dict[str, Any]] = None
+    if needs_digest_graph:
+        mn_graph, mn_graph_error = _load_staged_mn_graph(
+            study_set=study_set,
+            moc_json=moc_json,
+            rel_json=rel_json,
+        )
+        page_graph = mn_graph
+    if page_citations:
+        if page_graph is None and moc_json:
+            page_graph, _ = _load_local_moc_graph(moc_json)
+        elif page_graph is None and not offline and not needs_digest_graph:
+            page_graph, _ = _load_staged_mn_graph(
+                study_set=study_set,
+                moc_json=moc_json,
+                rel_json=rel_json,
+            )
 
     # 2. Core body rules for 生长中 / 常青
     staged_status = staged_meta.get("status") or ""
@@ -368,6 +668,15 @@ def run_precheck(
         blocking_errors.append(
             f"[ORPHAN_FOOTNOTE_DEF] {stem}: 孤立脚注定义 {','.join(orphan)}"
         )
+    if page_graph is not None and page_citations:
+        blocking_errors.extend(_citation_page_errors(stem, page_citations, page_graph))
+    elif page_citations:
+        for footnote_id, _, _, invalid_tokens in page_citations:
+            if invalid_tokens:
+                blocking_errors.append(
+                    f"[CITATION_PAGE_MISMATCH] {stem}: 脚注 [^{footnote_id}] "
+                    f"含无效页码范围 {','.join(invalid_tokens)}"
+                )
     for h in details["headings"]:
         if h["level"] == 2 and h["text"] != "开放问题" and len(h["text"]) > max_h2_len:
             blocking_errors.append(
@@ -566,6 +875,8 @@ def run_precheck(
         moc_json=moc_json,
         rel_json=rel_json,
         offline=offline,
+        graph=mn_graph,
+        graph_error=mn_graph_error,
     )
     warnings.extend(digest_warnings)
     if broken_mn:

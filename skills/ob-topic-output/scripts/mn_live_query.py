@@ -11,6 +11,7 @@ import collections
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -20,6 +21,44 @@ import ob_mn_sync_check as sync_check  # noqa: E402
 
 UUID_FULL_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 HEX_PREFIX_RE = re.compile(r"^[0-9A-Fa-f-]{8,}$")
+STUDY_SET_YEAR_RE = re.compile(r"^((?:19|20)\d{2})(?:\D|$)")
+
+
+def _study_set_sort_key(item):
+    title = str(item.get("title") or "").strip()
+    topic_id = str(item.get("topicid") or "")
+    year_match = STUDY_SET_YEAR_RE.match(title)
+    if year_match:
+        return (0, -int(year_match.group(1)), title.casefold(), topic_id)
+    return (1, 0, title.casefold(), topic_id)
+
+
+def list_available_study_sets():
+    """List MNBridge study sets, ordered by year descending then deterministically."""
+    bridge_cfg = card_images.load_bridge_config()
+    base = bridge_cfg[0]
+    auth = bridge_cfg[1]
+    items = []
+    cursor = None
+    seen_cursors = set()
+    while True:
+        path = "/library/study-sets"
+        if cursor is not None:
+            seen_cursors.add(cursor)
+            path += "?cursor=" + urllib.parse.quote(str(cursor), safe="")
+        payload = card_images.bridge_json(base, auth, path, timeout=30)
+        if not isinstance(payload, dict):
+            break
+        items.extend(
+            item
+            for item in (payload.get("items") or [])
+            if isinstance(item, dict) and str(item.get("title") or "").strip()
+        )
+        next_cursor = payload.get("nextCursor")
+        if not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
+            break
+        cursor = next_cursor
+    return sorted(items, key=_study_set_sort_key)
 
 
 def load_live_indices(study_set="知识树", moc_json_arg=None, rel_json_arg=None):
@@ -209,6 +248,81 @@ def select_note(selector, graph):
             return matches[0], matches
         return None, matches
     return None, []
+
+
+_FATAL_LOAD_ERROR_MARKERS = (
+    "MarginNote Bridge 凭据",
+    "mn-bridge/token",
+    "找不到依赖脚本",
+)
+
+
+def _is_fatal_load_error(message):
+    text = str(message or "")
+    return any(marker in text for marker in _FATAL_LOAD_ERROR_MARKERS)
+
+
+def resolve_note_with_fallback(
+    selector,
+    *,
+    moc_json_arg=None,
+    rel_json_arg=None,
+):
+    """Resolve --note in 知识树, then ordered MNBridge study sets when allowed."""
+    tried = []
+    candidates = []
+    load_errors = []
+
+    def attempt(study_set, *, use_session_json):
+        tried.append(study_set)
+        try:
+            moc_data, rel_data, source_meta = load_live_indices(
+                study_set=study_set,
+                moc_json_arg=moc_json_arg if use_session_json else None,
+                rel_json_arg=rel_json_arg if use_session_json else None,
+            )
+        except SystemExit as exc:
+            err_msg = str(exc.code if exc.code is not None else exc)
+            load_errors.append(f"{study_set}: {err_msg}")
+            return None, None, None, [], err_msg
+        graph = sync_check.build_mn_graph(moc_data, rel_data)
+        node, matches = select_note(selector, graph)
+        if node is not None:
+            return node, graph, source_meta, matches, None
+        if matches:
+            return None, graph, source_meta, matches, None
+        return None, None, None, [], None
+
+    node, graph, source_meta, matches, err_msg = attempt("知识树", use_session_json=True)
+    if node is not None:
+        return node, graph, source_meta, tried, matches, load_errors
+    if matches:
+        return None, None, None, tried, matches, load_errors
+    if err_msg and _is_fatal_load_error(err_msg):
+        return None, None, None, tried, candidates, load_errors
+
+    try:
+        available = list_available_study_sets()
+    except (Exception, SystemExit) as exc:
+        code = exc.code if isinstance(exc, SystemExit) else exc
+        err_text = str(code if code is not None else exc)
+        load_errors.append(f"study-sets: {err_text}")
+        return None, None, None, tried, candidates, load_errors
+
+    seen = {"知识树"}
+    for item in available:
+        study_set = str(item.get("title") or "").strip()
+        if not study_set or study_set in seen:
+            continue
+        seen.add(study_set)
+        node, graph, source_meta, matches, err_msg = attempt(study_set, use_session_json=False)
+        if node is not None:
+            return node, graph, source_meta, tried, matches, load_errors
+        if matches:
+            return None, None, None, tried, matches, load_errors
+        if err_msg and _is_fatal_load_error(err_msg):
+            return None, None, None, tried, candidates, load_errors
+    return None, None, None, tried, candidates, load_errors
 
 
 def query_list_roots(graph, source_meta):
@@ -898,7 +1012,11 @@ def format_candidates(candidates):
 def main(argv=None):
     sync_check.configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="只读实时查询 MarginNote 知识树并提取课题证据包")
-    ap.add_argument("--study-set", default="知识树", help="MarginNote 学习集名称（默认：知识树）")
+    ap.add_argument(
+        "--study-set",
+        default=None,
+        help="MarginNote 学习集名称；默认先查知识树，--note 未命中时自动跨集回退；auto 显式启用同一回退",
+    )
     ap.add_argument("--moc-json", help="同一次在线会话中刚生成的 moc-index.json 路径（可选）")
     ap.add_argument("--rel-json", help="同一次在线会话中刚生成的 relations.json 路径（可选）")
 
@@ -928,18 +1046,56 @@ def main(argv=None):
     has_mode = any([args.list_roots, args.suggest_new, args.root, args.roots, args.note, args.search])
     if not has_mode and not args.delta_for:
         ap.error("必须指定查询模式（--list-roots / --suggest-new / --root / --roots / --note / --search）或 --delta-for")
+    if args.study_set == "auto" and not args.note:
+        ap.error("--study-set auto 仅支持与 --note 查询配合使用")
 
     delta_state = None
     if args.delta_for:
         vault = sync_check.resolve_vault(args.vault)
         delta_state = load_ob_note_delta_state(args.delta_for, vault=vault)
 
-    moc_data, rel_data, source_meta = load_live_indices(
-        study_set=args.study_set,
-        moc_json_arg=args.moc_json,
-        rel_json_arg=args.rel_json,
+    auto_note_fallback = bool(
+        args.note
+        and (
+            args.study_set == "auto"
+            or (args.study_set is None and not (args.moc_json and args.rel_json))
+        )
     )
-    graph = sync_check.build_mn_graph(moc_data, rel_data)
+    note_node = None
+    note_candidates = []
+    if auto_note_fallback:
+        note_node, graph, source_meta, tried, note_candidates, note_load_errors = resolve_note_with_fallback(
+            args.note,
+            moc_json_arg=args.moc_json,
+            rel_json_arg=args.rel_json,
+        )
+        if note_node is None:
+            tried_desc = "、".join(tried)
+            err_suffix = ""
+            if note_load_errors:
+                err_suffix = "\n加载失败详情：\n" + "\n".join(
+                    f"  - {item}" for item in note_load_errors
+                )
+            if note_candidates:
+                print(
+                    f"卡片选择器 {args.note!r} 在已查学习集中命中多个候选，请改用完整 UUID：\n"
+                    f"{format_candidates(note_candidates)}\n已查学习集：{tried_desc}{err_suffix}",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"找不到匹配 {args.note!r} 的卡片（已查学习集：{tried_desc}）。{err_suffix}",
+                    file=sys.stderr,
+                )
+            return 1
+    else:
+        requested_study_set = args.study_set or "知识树"
+        moc_data, rel_data, source_meta = load_live_indices(
+            study_set=requested_study_set,
+            moc_json_arg=args.moc_json,
+            rel_json_arg=args.rel_json,
+        )
+        graph = sync_check.build_mn_graph(moc_data, rel_data)
 
     if args.list_roots:
         payload = query_list_roots(graph, source_meta)
@@ -993,7 +1149,9 @@ def main(argv=None):
         if delta_state:
             payload = apply_delta_filter(payload, delta_state)
     elif args.note:
-        note_node, candidates = select_note(args.note, graph)
+        candidates = note_candidates
+        if not auto_note_fallback:
+            note_node, candidates = select_note(args.note, graph)
         if not note_node:
             if candidates:
                 print(
@@ -1048,13 +1206,23 @@ def main(argv=None):
 
     if args.quiet and args.json_out:
         img_cnt = payload.get("imageCount", 0)
+        source = payload.get("source") or {}
+        if not source and payload.get("bundles"):
+            source = payload["bundles"][0].get("source") or {}
+        study_set = source.get("studySet") or ""
         if payload.get("mode") == "roots":
             card_cnt = sum(b.get("cardCount", 0) for b in payload.get("bundles") or [])
-            summary = f"mode=roots bundles={payload.get('bundleCount', 0)} cards={card_cnt} images={img_cnt}"
+            summary = (
+                f"mode=roots studySet={study_set} bundles={payload.get('bundleCount', 0)} "
+                f"cards={card_cnt} images={img_cnt}"
+            )
         elif payload.get("mode") == "root":
-            summary = f"mode=root cards={payload.get('cardCount', 0)} rels={payload.get('relationCount', 0)} images={img_cnt}"
+            summary = (
+                f"mode=root studySet={study_set} cards={payload.get('cardCount', 0)} "
+                f"rels={payload.get('relationCount', 0)} images={img_cnt}"
+            )
         else:
-            summary = f"mode={payload.get('mode')}"
+            summary = f"mode={payload.get('mode')} studySet={study_set}"
         sys.stdout.write(f"[saved] {args.json_out} ({summary})\n")
         return 0
 
