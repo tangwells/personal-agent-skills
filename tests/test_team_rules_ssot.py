@@ -13,7 +13,15 @@ ROUTING_PATH = REPO_ROOT / "governance" / "RULE_ROUTING_TABLE.json"
 AGENTS_PATH = REPO_ROOT / "AGENTS.md"
 README_PATH = REPO_ROOT / "README.md"
 
-EXPECTED_RULE_IDS = ("TR-001", "TR-002", "TR-003", "TR-004", "TR-005", "TR-006")
+EXPECTED_RULE_IDS = (
+    "TR-001",
+    "TR-002",
+    "TR-003",
+    "TR-004",
+    "TR-005",
+    "TR-006",
+    "TR-007",
+)
 EXPECTED_COORDINATION_BOTS = (
     "小秘",
     "项目管理主管",
@@ -464,6 +472,118 @@ class TestTeamRulesSSOT(unittest.TestCase):
         bot_rules = {b["name"]: set(b.get("rules", [])) for b in data["bots"]}
         self.assertIn("TR-006", bot_rules["工程主管"])
         self.assertIn("TR-006", bot_rules["工程质检官"])
+
+    def test_tr007_decision_timeout_and_morning_risk_summary_clauses(self) -> None:
+        ssot = self._load_ssot()
+        data = self._load_routing()
+        by_id = {r["rule_id"]: r for r in data["rules"]}
+        self.assertIn("TR-007", by_id)
+        tr007 = by_id["TR-007"]
+
+        title = "决策推荐项 1 小时超时自动推进与早间风险汇总规范"
+        anchor = "tr-007-decision-timeout-auto-proceed"
+        self.assertEqual(tr007.get("title"), title)
+        self.assertEqual(tr007.get("anchor"), anchor)
+        self.assertEqual(tr007.get("applies_to"), ["all"])
+        self.assertEqual(tr007.get("coordination_soul_sync"), [])
+
+        approval_header = ssot.split("## 规则总览", 1)[0]
+        self.assertIn("2027-01-02 在 Item 203 批复新增 `TR-007`", approval_header)
+        self.assertRegex(
+            ssot,
+            rf"(?m)^\| `TR-007` \| {re.escape(title)} \| `#{re.escape(anchor)}` \| 全团队 11 Bot \| — \|$",
+        )
+
+        section_match = re.search(
+            rf'<a\s+id="{re.escape(anchor)}"\s*></a>\s*##\s+TR-007\b.*?(?=\n---\n|\Z)',
+            ssot,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(section_match, "Missing TR-007 section in TEAM_RULES_SSOT.md")
+        section = section_match.group(0)
+
+        for snippet in (
+            "全团队 11 Bot",
+            "`Needs you` 决策卡",
+            "`--recommended <n>`",
+            "清晰推荐理由",
+            "可逆过程/方案选型类",
+            "`--once`",
+            "1 小时",
+            "严禁轮询",
+            "若 1 小时内主人未批复，直接按推荐项推进执行",
+            "对应 Item 留言留痕",
+            "「1 小时超时自动采用推荐项」",
+            "供质检官汇总",
+            "代码与产物留在独立特性/集成分支内",
+            "严禁私自合入 `main`",
+            "严禁删除任务最终集成分支及对应子工作区（Worktree）",
+            "多切片并行已汇入集成分支的中间切片临时工作区可按现行流程清理",
+            "不可逆/外发单向门永不自动执行",
+            "必须等待主人显式确认",
+            "合入 `main`",
+            "删除最终子工作区/分支",
+            "推远端（`git push`）",
+            "公网发布/对外发送",
+            "破坏性删除（含外部数据/知识库删除）",
+            "使用跳过质检的逃生开关（`--owner-override-receipt`）",
+            "`工程质检官`（每日 `09:00`）",
+            "`知识质检官`（每日 `09:30`）",
+            "过去 24 小时内的「超时自动采用推荐项的决策点」",
+            "红/黄灯风险评估",
+            "汇总推送给主人审阅",
+            "待质检官复核并经主人最终确认后",
+            "再执行合入 `main` 与清理最终子工作区",
+            "若主人已在 1 小时内批复，以主人批复为准并取消/忽略超时推进",
+            "遇到高危阻断或不可逆单向门仍按既有红灯机制即时上报，不拖延至次日早间推送",
+        ):
+            self.assertIn(snippet, section)
+
+        bot_rules = {b["name"]: b.get("rules", []) for b in data["bots"]}
+        self.assertEqual(set(bot_rules), set(EXPECTED_ALL_BOTS))
+        for bot_name in EXPECTED_ALL_BOTS:
+            self.assertIn("TR-007", bot_rules[bot_name], f"{bot_name} must include TR-007")
+
+        role_table = ssot.split("## 全团队 11 Bot 角色与分层清单", 1)[1].split(
+            "## 变更与验收", 1
+        )[0]
+        for bot_name in EXPECTED_ALL_BOTS:
+            row_match = re.search(
+                rf"^\| `{re.escape(bot_name)}` \| `[^`]+` \| ([^|]+) \|$",
+                role_table,
+                re.MULTILINE,
+            )
+            self.assertIsNotNone(row_match, f"Missing role-table row for {bot_name}")
+            self.assertIn(
+                "TR-007",
+                row_match.group(1),
+                f"{bot_name} role-table row must include TR-007",
+            )
+
+        patterns = [re.compile(p) for p in tr007.get("dedup_keywords", [])]
+        for probe in (
+            "1 小时超时自动推进",
+            "推荐项与推荐理由",
+            "早间汇总推送风险决策点",
+            "不可逆单向门禁用自动执行",
+            "最终集成分支与最终子工作区保留",
+        ):
+            self.assertTrue(
+                any(pattern.search(probe) for pattern in patterns),
+                f"TR-007 dedup_keywords do not cover canonical clause: {probe}",
+            )
+
+        nested_quantifier_re = re.compile(r"\((?:\?:)?[^()]*[*+][^()]*\)[*+{]")
+        unsafe_patterns = [
+            pattern
+            for pattern in tr007.get("dedup_keywords", [])
+            if nested_quantifier_re.search(pattern)
+        ]
+        self.assertEqual(
+            unsafe_patterns,
+            [],
+            f"TR-007 dedup_keywords contain nested unbounded quantifiers: {unsafe_patterns}",
+        )
 
     def test_bot_rule_references_have_no_dangling_ids(self) -> None:
         data = self._load_routing()
