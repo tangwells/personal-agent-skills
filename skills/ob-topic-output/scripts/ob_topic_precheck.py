@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -41,8 +42,103 @@ _PAGE_RANGE_RE = re.compile(
     r"(?<![A-Za-z0-9/])pp?\.[ \t]*([0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?(?:[ \t]*[,，、][ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?)*)",
     re.IGNORECASE,
 )
+_PDF_CHINESE_PAGE_RANGE_RE = re.compile(
+    r"PDF[ \t]*第[ \t]*([0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?(?:[ \t]*[,，、][ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?)*)[ \t]*页",
+    re.IGNORECASE,
+)
+_PRINT_PAGE_RE = re.compile(
+    r"(?:原书[ \t]*)?印刷[ \t]*((?:第[ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?(?:[ \t]*[,，、][ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?)*[ \t]*页|pp?\.[ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?(?:[ \t]*[,，、][ \t]*[0-9]+(?:[ \t]*[–—-][ \t]*[0-9]+)?)*))",
+    re.IGNORECASE,
+)
+_PDF_PHYSICAL_PAGE_LABEL_RE = re.compile(
+    r"(?:PDF[ \t]*(?:物理(?:页|页码)?|p\.|第)|物理(?:页|页码))",
+    re.IGNORECASE,
+)
+_MN_START_ANCHOR_LABEL_RE = re.compile(
+    r"(?:MN|MarginNote)[^\n。；]{0,48}(?:起始[ \t]*)?锚点",
+    re.IGNORECASE,
+)
 _INLINE_CODE_RE = re.compile(r"`[^`\r\n]*`")
 _HTTP_URL_RE = re.compile(r"https?://[^\s)>\]\"']+", re.IGNORECASE)
+
+DEFAULT_CITATION_PAGE_EXEMPT_TERMS = (
+    "经父摘录核正",
+    "跨页合并",
+    "MN 历史卡原生元数据",
+    "实查原书",
+    "父摘录未标页",
+)
+DEFAULT_CITATION_PAGE_EXEMPT_TERMS_PATH = (
+    Path.home() / ".config" / "knowledge-qa" / "citation-page-exempt-terms.json"
+)
+CITATION_PAGE_EXEMPT_TERMS_ENV = "KNOWLEDGE_QA_CITATION_PAGE_EXEMPT_TERMS"
+
+
+def _load_citation_page_exempt_terms(
+    path: Optional[Path] = None,
+) -> tuple[List[str], Optional[str]]:
+    explicit = False
+    if path is not None:
+        resolved = path.expanduser()
+        explicit = True
+    else:
+        env_path = os.environ.get(CITATION_PAGE_EXEMPT_TERMS_ENV, "").strip()
+        if env_path:
+            resolved = Path(env_path).expanduser()
+            explicit = True
+        else:
+            resolved = DEFAULT_CITATION_PAGE_EXEMPT_TERMS_PATH
+    if not resolved.is_file():
+        if explicit:
+            return (
+                [],
+                f"[CITATION_PAGE_EXEMPT_TERMS_MISSING] 找不到显式指定的脚注页码豁免词表：{resolved}",
+            )
+        return list(DEFAULT_CITATION_PAGE_EXEMPT_TERMS), None
+    try:
+        payload = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return (
+            [],
+            f"[CITATION_PAGE_EXEMPT_TERMS_INVALID] 无法读取或解析脚注页码豁免词表 {resolved}：{exc}",
+        )
+    if not isinstance(payload, dict):
+        return (
+            [],
+            f"[CITATION_PAGE_EXEMPT_TERMS_INVALID] 豁免词表 {resolved} 顶层必须为 JSON 对象",
+        )
+    schema_version = payload.get("schemaVersion")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+    ):
+        return (
+            [],
+            f"[CITATION_PAGE_EXEMPT_TERMS_INVALID] 豁免词表 {resolved} schemaVersion 必须为整数 1",
+        )
+    raw_terms = payload.get("exemptTerms")
+    if not isinstance(raw_terms, list) or not raw_terms:
+        return (
+            [],
+            f"[CITATION_PAGE_EXEMPT_TERMS_INVALID] 豁免词表 {resolved} exemptTerms 必须为非空字符串数组",
+        )
+    terms: List[str] = []
+    for raw_term in raw_terms:
+        if not isinstance(raw_term, str):
+            return (
+                [],
+                f"[CITATION_PAGE_EXEMPT_TERMS_INVALID] 豁免词表 {resolved} exemptTerms 含非字符串元素",
+            )
+        term = raw_term.strip()
+        if not term:
+            return (
+                [],
+                f"[CITATION_PAGE_EXEMPT_TERMS_INVALID] 豁免词表 {resolved} exemptTerms 含空字符串元素",
+            )
+        if term not in terms:
+            terms.append(term)
+    return terms, None
 
 
 def _strip_code_and_http_urls(text: str) -> str:
@@ -105,6 +201,35 @@ def _parse_page_ranges(text: str) -> List[tuple[int, int]]:
     return valid
 
 
+def _strip_print_page_mentions(text: str) -> str:
+    return _PRINT_PAGE_RE.sub(" ", text or "")
+
+
+def _parse_pdf_chinese_page_ranges_with_invalid(
+    text: str,
+) -> tuple[List[tuple[int, int]], List[str]]:
+    ranges: List[tuple[int, int]] = []
+    invalid: List[str] = []
+    for match in _PDF_CHINESE_PAGE_RANGE_RE.finditer(text or ""):
+        valid_part, invalid_part = _parse_page_list_fragment(match.group(1))
+        ranges.extend(valid_part)
+        invalid.extend(invalid_part)
+    return _normalize_page_ranges(ranges), invalid
+
+
+def _parse_pdf_chinese_page_ranges(text: str) -> List[tuple[int, int]]:
+    valid, _ = _parse_pdf_chinese_page_ranges_with_invalid(text)
+    return valid
+
+
+def _parse_print_page_ranges(text: str) -> List[tuple[int, int]]:
+    ranges: List[tuple[int, int]] = []
+    for match in _PRINT_PAGE_RE.finditer(text or ""):
+        valid, _ = _parse_page_list_fragment(match.group(1))
+        ranges.extend(valid)
+    return _normalize_page_ranges(ranges)
+
+
 def _format_page_ranges(ranges: Sequence[tuple[int, int]]) -> str:
     normalized = _normalize_page_ranges(ranges)
     total = sum(end - start + 1 for start, end in normalized)
@@ -121,26 +246,59 @@ def _format_page_ranges(ranges: Sequence[tuple[int, int]]) -> str:
     ) + "}"
 
 
-def _ranges_are_subset(
+def _subtract_page_ranges(
     inner: Sequence[tuple[int, int]],
     outer: Sequence[tuple[int, int]],
-) -> bool:
+) -> List[tuple[int, int]]:
     inner_norm = _normalize_page_ranges(inner)
     outer_norm = _normalize_page_ranges(outer)
+    diff: List[tuple[int, int]] = []
     for inner_start, inner_end in inner_norm:
         cursor = inner_start
         for outer_start, outer_end in outer_norm:
             if outer_end < cursor:
                 continue
-            if outer_start > cursor:
+            if outer_start > inner_end:
                 break
+            if outer_start > cursor:
+                diff.append((cursor, outer_start - 1))
             if outer_end >= inner_end:
                 cursor = inner_end + 1
                 break
             cursor = outer_end + 1
         if cursor <= inner_end:
-            return False
-    return True
+            diff.append((cursor, inner_end))
+    return _normalize_page_ranges(diff)
+
+
+def _intersect_page_ranges(
+    left: Sequence[tuple[int, int]],
+    right: Sequence[tuple[int, int]],
+) -> List[tuple[int, int]]:
+    left_norm = _normalize_page_ranges(left)
+    right_norm = _normalize_page_ranges(right)
+    overlaps: List[tuple[int, int]] = []
+    i = 0
+    j = 0
+    while i < len(left_norm) and j < len(right_norm):
+        ls, le = left_norm[i]
+        rs, re_ = right_norm[j]
+        start = max(ls, rs)
+        end = min(le, re_)
+        if start <= end:
+            overlaps.append((start, end))
+        if le < re_:
+            i += 1
+        else:
+            j += 1
+    return _normalize_page_ranges(overlaps)
+
+
+def _ranges_are_subset(
+    inner: Sequence[tuple[int, int]],
+    outer: Sequence[tuple[int, int]],
+) -> bool:
+    return not _subtract_page_ranges(inner, outer)
 
 
 def _extract_footnote_blocks(body: str) -> List[tuple[str, str]]:
@@ -174,11 +332,18 @@ def _extract_footnote_blocks(body: str) -> List[tuple[str, str]]:
 
 def _extract_page_citations(
     body: str,
-) -> List[tuple[str, List[tuple[int, int]], List[str], List[str]]]:
+) -> List[tuple[str, List[tuple[int, int]], List[str], List[str], str]]:
     citations = []
     for footnote_id, text in _extract_footnote_blocks(body):
         cleaned = _strip_code_and_http_urls(text)
-        annotated, invalid_tokens = _parse_page_ranges_with_invalid(cleaned)
+        physical_text = _strip_print_page_mentions(cleaned)
+        annotated, invalid_tokens = _parse_page_ranges_with_invalid(physical_text)
+        pdf_cn_ranges, pdf_cn_invalid = _parse_pdf_chinese_page_ranges_with_invalid(
+            physical_text
+        )
+        annotated.extend(pdf_cn_ranges)
+        invalid_tokens.extend(pdf_cn_invalid)
+        annotated = _normalize_page_ranges(annotated)
         if not annotated and not invalid_tokens:
             continue
         cited_ids = []
@@ -187,7 +352,9 @@ def _extract_page_citations(
             if note_id not in cited_ids:
                 cited_ids.append(note_id)
         if cited_ids:
-            citations.append((footnote_id, annotated, cited_ids, invalid_tokens))
+            citations.append(
+                (footnote_id, annotated, cited_ids, invalid_tokens, cleaned)
+            )
     return citations
 
 
@@ -230,21 +397,187 @@ def _card_page_ranges(node: Dict[str, Any]) -> List[tuple[int, int]]:
     return _parse_page_ranges(str(node.get("origin") or ""))
 
 
+def _card_source_anchor_page_ranges(node: Dict[str, Any]) -> List[tuple[int, int]]:
+    anchor = node.get("sourceAnchor")
+    anchor = anchor if isinstance(anchor, dict) else {}
+    raw_page = anchor.get("page")
+    numeric_start: Optional[int] = None
+    if isinstance(raw_page, int) and not isinstance(raw_page, bool):
+        numeric_start = raw_page
+    elif isinstance(raw_page, str):
+        raw_page = raw_page.strip()
+        if _ASCII_INT_RE.fullmatch(raw_page) and len(raw_page) <= 9:
+            numeric_start = int(raw_page)
+        else:
+            parsed = _parse_page_ranges(raw_page)
+            if not parsed and _BARE_PAGE_LIST_RE.fullmatch(raw_page):
+                valid_bare, _ = _parse_page_list_fragment(raw_page)
+                parsed = _normalize_page_ranges(valid_bare)
+            if parsed:
+                return parsed
+    if numeric_start is None or numeric_start <= 0:
+        return []
+    raw_page_end = anchor.get("pageEnd")
+    if (
+        isinstance(raw_page_end, str)
+        and _ASCII_INT_RE.fullmatch(raw_page_end.strip())
+        and len(raw_page_end.strip()) <= 9
+    ):
+        raw_page_end = int(raw_page_end.strip())
+    if (
+        isinstance(raw_page_end, int)
+        and not isinstance(raw_page_end, bool)
+        and raw_page_end >= numeric_start
+    ):
+        return _normalize_page_ranges([(numeric_start, raw_page_end)])
+    return [(numeric_start, numeric_start)]
+
+
+def _declared_page_endpoints(ranges: Sequence[tuple[int, int]]) -> Set[int]:
+    pages: Set[int] = set()
+    for start, end in ranges:
+        pages.add(start)
+        pages.add(end)
+    return pages
+
+
+def _page_is_covered(page: int, ranges: Sequence[tuple[int, int]]) -> bool:
+    return any(start <= page <= end for start, end in ranges)
+
+
+def _citation_out_of_range_errors(
+    stem: str,
+    citations: Sequence[tuple],
+    graph: Dict[str, Any],
+    exempt_terms: Sequence[str] = (),
+) -> List[str]:
+    errors: List[str] = []
+    nodes_by_id = graph.get("nodes_by_id") or {}
+    for citation in citations:
+        footnote_id = citation[0]
+        declared_ranges = citation[1]
+        cited_ids = citation[2]
+        invalid_tokens = citation[3]
+        footnote_text = citation[4] if len(citation) > 4 else ""
+        if invalid_tokens or not declared_ranges:
+            continue
+        if any(term in footnote_text for term in exempt_terms if term):
+            continue
+        actual_ranges: List[tuple[int, int]] = []
+        for note_id in cited_ids:
+            actual_ranges.extend(
+                _card_source_anchor_page_ranges(nodes_by_id.get(note_id) or {})
+            )
+        actual_ranges = _normalize_page_ranges(actual_ranges)
+        if not actual_ranges:
+            continue
+        missing_ranges = _subtract_page_ranges(declared_ranges, actual_ranges)
+        if missing_ranges:
+            errors.append(
+                f"[CITATION_PAGE_OUT_OF_RANGE] {stem}: 脚注 [^{footnote_id}] "
+                f"显式页码/区间 {_format_page_ranges(missing_ranges)} 不在所引 MN 卡片原生 "
+                f"sourceAnchor.page 集合 {_format_page_ranges(actual_ranges)} 内"
+            )
+    return errors
+
+
+def _citation_unanchored_page_errors(
+    stem: str,
+    citations: Sequence[tuple],
+    graph: Dict[str, Any],
+    exempt_terms: Sequence[str] = (),
+) -> List[str]:
+    errors: List[str] = []
+    nodes_by_id = graph.get("nodes_by_id") or {}
+    for citation in citations:
+        footnote_id = citation[0]
+        declared_ranges = citation[1]
+        cited_ids = citation[2]
+        invalid_tokens = citation[3]
+        footnote_text = citation[4] if len(citation) > 4 else ""
+        if invalid_tokens or not declared_ranges:
+            continue
+        if any(term in footnote_text for term in exempt_terms if term):
+            continue
+        declared_pages = _declared_page_endpoints(declared_ranges)
+        is_single_page = len(declared_pages) == 1 and all(
+            start == end for start, end in declared_ranges
+        )
+        if not is_single_page:
+            continue
+        has_native_anchor = any(
+            _card_source_anchor_page_ranges(nodes_by_id.get(note_id) or {})
+            for note_id in cited_ids
+        )
+        if has_native_anchor:
+            continue
+        page = next(iter(declared_pages))
+        errors.append(
+            f"[CITATION_UNANCHORED_PAGE_INFERRED] {stem}: 脚注 [^{footnote_id}] "
+            f"推定具体单页 p.{page}，但所引 MN 卡片均缺失有效原生 "
+            "sourceAnchor.page，且未附受控核正声明"
+        )
+    return errors
+
+
+def _citation_dual_page_warnings(
+    stem: str,
+    citations: Sequence[tuple],
+    graph: Dict[str, Any],
+) -> List[str]:
+    warnings: List[str] = []
+    nodes_by_id = graph.get("nodes_by_id") or {}
+    for citation in citations:
+        footnote_id = citation[0]
+        physical_ranges = citation[1]
+        cited_ids = citation[2]
+        footnote_text = citation[4] if len(citation) > 4 else ""
+        print_ranges = _parse_print_page_ranges(footnote_text)
+        if not physical_ranges or not print_ranges:
+            continue
+        actual_ranges: List[tuple[int, int]] = []
+        for note_id in cited_ids:
+            actual_ranges.extend(
+                _card_source_anchor_page_ranges(nodes_by_id.get(note_id) or {})
+            )
+        actual_ranges = _normalize_page_ranges(actual_ranges)
+        overlap_ranges = _intersect_page_ranges(physical_ranges, actual_ranges)
+        if not overlap_ranges:
+            continue
+        explicitly_distinguished = bool(
+            _PDF_PHYSICAL_PAGE_LABEL_RE.search(footnote_text)
+            and _MN_START_ANCHOR_LABEL_RE.search(footnote_text)
+        )
+        if explicitly_distinguished:
+            continue
+        warnings.append(
+            f"[CITATION_DUAL_PAGE_CONFLATION_WARN] {stem}: 脚注 [^{footnote_id}] "
+            f"同时写有 PDF/正文页码 {_format_page_ranges(overlap_ranges)} 与"
+            f"原书印刷页 {_format_page_ranges(print_ranges)}，且前者与 MN 卡片"
+            "原生 sourceAnchor.page 重合；请显式区分 PDF 物理页与 MN 起始锚点"
+        )
+    return warnings
+
+
 def _citation_page_errors(
     stem: str,
     citations: Sequence[tuple],
     graph: Dict[str, Any],
+    exempt_terms: Sequence[str] = (),
 ) -> List[str]:
     errors: List[str] = []
     nodes_by_id = graph.get("nodes_by_id") or {}
     for citation in citations:
         footnote_id, annotated_ranges, cited_ids = citation[0], citation[1], citation[2]
         invalid_tokens = citation[3] if len(citation) > 3 else []
+        footnote_text = citation[4] if len(citation) > 4 else ""
         if invalid_tokens:
             errors.append(
                 f"[CITATION_PAGE_MISMATCH] {stem}: 脚注 [^{footnote_id}] "
                 f"含无效页码范围 {','.join(invalid_tokens)}"
             )
+            continue
+        if any(term in footnote_text for term in exempt_terms if term):
             continue
         actual_ranges: List[tuple[int, int]] = []
         all_cards_have_pages = True
@@ -299,6 +632,47 @@ def _load_local_moc_graph(moc_json: Optional[str]) -> tuple[Optional[Dict[str, A
         moc_data = json.loads(moc_path.read_text(encoding="utf-8"))
         if not isinstance(moc_data, dict):
             return None, "moc-index.json 顶层必须为 JSON 对象"
+        if not isinstance(moc_data.get("nodes"), list):
+            evidence_cards: List[Dict[str, Any]] = []
+            if isinstance(moc_data.get("note"), dict):
+                evidence_cards.append(moc_data["note"])
+            if isinstance(moc_data.get("root"), dict):
+                evidence_cards.append(moc_data["root"])
+            if isinstance(moc_data.get("cards"), list):
+                evidence_cards.extend(
+                    card for card in moc_data["cards"] if isinstance(card, dict)
+                )
+            bundles = moc_data.get("bundles")
+            if isinstance(bundles, list):
+                for bundle in bundles:
+                    if not isinstance(bundle, dict):
+                        continue
+                    if isinstance(bundle.get("root"), dict):
+                        evidence_cards.append(bundle["root"])
+                    if isinstance(bundle.get("cards"), list):
+                        evidence_cards.extend(
+                            card
+                            for card in bundle["cards"]
+                            if isinstance(card, dict)
+                        )
+            if evidence_cards:
+                nodes_by_id: Dict[str, Dict[str, Any]] = {}
+                for card in evidence_cards:
+                    note_id = str(card.get("noteid") or "").strip().upper()
+                    if note_id and note_id not in nodes_by_id:
+                        nodes_by_id[note_id] = dict(card)
+                source_meta = moc_data.get("source")
+                evidence_study_set = (
+                    source_meta.get("studySet")
+                    if isinstance(source_meta, dict)
+                    else ""
+                )
+                moc_data = {
+                    "studySet": moc_data.get("studySet") or evidence_study_set or "",
+                    "nodes": list(nodes_by_id.values()),
+                }
+            else:
+                return None, "moc-index.json 缺少 nodes，且不是 mn_live_query 证据包"
         return sync_check.build_mn_graph(moc_data, {"relations": []}), None
     except (OSError, ValueError) as exc:
         return None, str(exc)
@@ -492,6 +866,7 @@ def run_precheck(
     target_path: Path,
     vault: Optional[Path] = None,
     redact_terms_path: Optional[Path] = None,
+    citation_page_exempt_terms_path: Optional[Path] = None,
     study_set: str = "知识树",
     moc_json: Optional[str] = None,
     rel_json: Optional[str] = None,
@@ -668,10 +1043,43 @@ def run_precheck(
         blocking_errors.append(
             f"[ORPHAN_FOOTNOTE_DEF] {stem}: 孤立脚注定义 {','.join(orphan)}"
         )
+    citation_page_exempt_terms, exempt_terms_error = _load_citation_page_exempt_terms(
+        citation_page_exempt_terms_path
+    )
+    if exempt_terms_error:
+        blocking_errors.append(exempt_terms_error)
     if page_graph is not None and page_citations:
-        blocking_errors.extend(_citation_page_errors(stem, page_citations, page_graph))
+        blocking_errors.extend(
+            _citation_page_errors(
+                stem,
+                page_citations,
+                page_graph,
+                exempt_terms=citation_page_exempt_terms,
+            )
+        )
+        blocking_errors.extend(
+            _citation_out_of_range_errors(
+                stem,
+                page_citations,
+                page_graph,
+                exempt_terms=citation_page_exempt_terms,
+            )
+        )
+        blocking_errors.extend(
+            _citation_unanchored_page_errors(
+                stem,
+                page_citations,
+                page_graph,
+                exempt_terms=citation_page_exempt_terms,
+            )
+        )
+        warnings.extend(
+            _citation_dual_page_warnings(stem, page_citations, page_graph)
+        )
     elif page_citations:
-        for footnote_id, _, _, invalid_tokens in page_citations:
+        for citation in page_citations:
+            footnote_id = citation[0]
+            invalid_tokens = citation[3]
             if invalid_tokens:
                 blocking_errors.append(
                     f"[CITATION_PAGE_MISMATCH] {stem}: 脚注 [^{footnote_id}] "
@@ -945,6 +1353,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=DEFAULT_REDACT_TERMS,
         help="公网脱敏词表 JSON 路径",
     )
+    ap.add_argument(
+        "--citation-page-exempt-terms",
+        default=None,
+        help=(
+            "脚注页码受控核正关键词 L1 JSON 路径"
+            f"（默认 {DEFAULT_CITATION_PAGE_EXEMPT_TERMS_PATH}；"
+            f"可用环境变量 {CITATION_PAGE_EXEMPT_TERMS_ENV} 覆盖）"
+        ),
+    )
     ap.add_argument("--vault", default=None, help="Obsidian Vault 根目录（默认从 --target 推断）")
     ap.add_argument("--study-set", default="知识树", help="MarginNote 学习集名称")
     ap.add_argument("--moc-json", default=None, help="离线 moc-index.json 路径（可选）")
@@ -965,6 +1382,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         target_path=Path(args.target),
         vault=Path(args.vault) if args.vault else None,
         redact_terms_path=Path(args.redact_terms) if args.redact_terms else None,
+        citation_page_exempt_terms_path=(
+            Path(args.citation_page_exempt_terms)
+            if args.citation_page_exempt_terms
+            else None
+        ),
         study_set=args.study_set,
         moc_json=args.moc_json,
         rel_json=args.rel_json,
