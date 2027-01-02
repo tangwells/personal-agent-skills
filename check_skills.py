@@ -1054,6 +1054,7 @@ def run_checks(
     filter_kw: str = "",
     ci: bool = False,
     skip_cc_sync: bool = False,
+    skip_tests: bool = False,
     gemini_skills_dir: Optional[Path] = None,
     gemini_plugins_dir: Optional[Path] = None,
     gemini_config_path: Optional[Path] = None,
@@ -1093,12 +1094,13 @@ def run_checks(
             repo_skills_dir=resolved_sync_repo,
             cc_skills_dir=resolved_cc,
         )
-    result.passed, result.failed, result.test_failures = run_tests(
-        filter_kw,
-        repo_root=resolved_repo,
-        skills_root=resolved_skills,
-        verbose=verbose,
-    )
+    if not skip_tests:
+        result.passed, result.failed, result.test_failures = run_tests(
+            filter_kw,
+            repo_root=resolved_repo,
+            skills_root=resolved_skills,
+            verbose=verbose,
+        )
     result.governance_errors, result.governance_warnings = check_governance(
         repo_root=resolved_repo,
         skills_root=resolved_skills,
@@ -1157,6 +1159,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--filter", default="", help="Only check skills matching substring")
     parser.add_argument("--ci", action="store_true", help="CI mode: skip local ~/.gemini symlinks and CC Switch drift check")
     parser.add_argument("--skip-cc-sync", action="store_true", help="Skip repo vs CC Switch drift check")
+    parser.add_argument(
+        "--skip-tests",
+        action="store_true",
+        help="Fast core mode: run syntax, path, and governance gates without nested skill unit tests",
+    )
     args = parser.parse_args(argv)
 
     result = run_checks(
@@ -1165,6 +1172,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         filter_kw=args.filter,
         ci=args.ci,
         skip_cc_sync=args.skip_cc_sync,
+        skip_tests=args.skip_tests,
         verbose=True,
     )
     print_report(result)
