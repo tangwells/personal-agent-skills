@@ -25,18 +25,17 @@ EXPECTED_RULE_IDS = (
 EXPECTED_COORDINATION_BOTS = (
     "小秘",
     "项目管理主管",
-    "工程主管",
     "知识管理主管",
 )
 EXPECTED_ALL_BOTS = (
     "小秘",
     "项目管理主管",
-    "工程主管",
     "知识管理主管",
     "财务主管",
     "算法工程师",
     "IE工程师",
-    "前端工程师",
+    "软件工程师",
+    "前端设计",
     "MN与Anki负责人",
     "工程质检官",
     "知识质检官",
@@ -88,6 +87,14 @@ class TestTeamRulesSSOT(unittest.TestCase):
         self.assertEqual(len(bot_names), len(EXPECTED_ALL_BOTS))
         self.assertEqual(set(bot_names), set(EXPECTED_ALL_BOTS))
         self.assertEqual(len(set(bot_names)), len(bot_names))
+
+        bot_tiers = {b.get("name"): b.get("tier") for b in bots}
+        self.assertEqual(
+            {name for name, tier in bot_tiers.items() if tier == "coordination"},
+            set(EXPECTED_COORDINATION_BOTS),
+        )
+        self.assertEqual(bot_tiers.get("软件工程师"), "execution")
+        self.assertEqual(bot_tiers.get("前端设计"), "execution")
 
         allowed_bot_keys = {"name", "tier", "rules"}
         unexpected_keys = [
@@ -143,11 +150,11 @@ class TestTeamRulesSSOT(unittest.TestCase):
         )
         self.assertEqual(
             set(by_id["TR-006"].get("coordination_soul_sync", [])),
-            {"工程主管"},
+            {"软件工程师"},
         )
         self.assertEqual(
             set(by_id["TR-006"].get("applies_to", [])),
-            {"工程主管", "工程质检官"},
+            {"软件工程师", "工程质检官"},
         )
 
     def test_ssot_and_routing_table_one_to_one_anchors(self) -> None:
@@ -200,7 +207,9 @@ class TestTeamRulesSSOT(unittest.TestCase):
             "红灯中止",
             "--chat new --type handoff",
             "工程质检官",
-            "工程主管",
+            "软件工程师",
+            "四方平级执行角色",
+            "互不承担对彼此的统筹或上下属管理",
             "每周一 09:00",
             "Shift Left",
             "去重",
@@ -440,7 +449,7 @@ class TestTeamRulesSSOT(unittest.TestCase):
             "最终签章 `PASS` 结案",
             "红灯中止",
             "工程质检官",
-            "工程主管",
+            "软件工程师",
             "--chat new --type handoff",
             "/retro",
             "台账/笔记标明",
@@ -452,7 +461,7 @@ class TestTeamRulesSSOT(unittest.TestCase):
             "不再自动链式派发第 2+ 层独立 `/retro` 代码加固",
             "轻量化审视",
             "真实生产故障或安全漏洞",
-            "本规范适用于 `工程主管` 与 `工程质检官`",
+            "本规范适用于 `软件工程师` 与 `工程质检官`",
         ):
             self.assertIn(snippet, section)
 
@@ -470,7 +479,7 @@ class TestTeamRulesSSOT(unittest.TestCase):
         )
 
         bot_rules = {b["name"]: set(b.get("rules", [])) for b in data["bots"]}
-        self.assertIn("TR-006", bot_rules["工程主管"])
+        self.assertIn("TR-006", bot_rules["软件工程师"])
         self.assertIn("TR-006", bot_rules["工程质检官"])
 
     def test_tr007_decision_timeout_and_morning_risk_summary_clauses(self) -> None:

@@ -22,8 +22,8 @@
       "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005", "TR-007"]
     },
     {
-      "name": "工程主管",
-      "tier": "coordination",
+      "name": "软件工程师",
+      "tier": "execution",
       "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005", "TR-006", "TR-007"]
     },
     {
@@ -47,7 +47,7 @@
       "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005", "TR-007"]
     },
     {
-      "name": "前端工程师",
+      "name": "前端设计",
       "tier": "execution",
       "rules": ["TR-001", "TR-002", "TR-003", "TR-004", "TR-005", "TR-007"]
     },
@@ -121,7 +121,6 @@
       "coordination_soul_sync": [
         "小秘",
         "项目管理主管",
-        "工程主管",
         "知识管理主管"
       ],
       "dedup_keywords": [
@@ -148,8 +147,8 @@
       "rule_id": "TR-006",
       "title": "单 Spec 多次返工结案后主动触发 `/retro` 规范",
       "anchor": "tr-006-post-close-retro-trigger",
-      "applies_to": ["工程主管", "工程质检官"],
-      "coordination_soul_sync": ["工程主管"],
+      "applies_to": ["软件工程师", "工程质检官"],
+      "coordination_soul_sync": ["软件工程师"],
       "dedup_keywords": [
         "累计返工或追加\\s*FIX\\s*轮次.*3\\s*轮",
         "RED_ESCALATE.*追加修复",
